@@ -49,15 +49,15 @@ describe("Inbox", () => {
     const { rerender } = render(<Inbox task={taskDetail({ inbox_count: 1500 })} {...props} />);
     await screen.findByText(/1000 loaded/);
     // Show every card loaded, then the next page.
-    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByText(/Show more/));
-    fireEvent.click(await screen.findByText(/Load more/));
-    await waitFor(() => { expect(screen.queryByText(/loaded;/)).toBeNull(); }); // all 1500 loaded
+    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByText(/^Show \d+ more$/));
+    fireEvent.click(await screen.findByText(/^Load \d+ more$/));
+    await waitFor(() => { expect(screen.queryByText(/, \d+ loaded/)).toBeNull(); }); // all 1500 loaded
     inbox.mockClear();
     rerender(<Inbox task={taskDetail({ inbox_count: 1500, revision: 4 })} {...props} />);
     await waitFor(() => { expect(inbox).toHaveBeenCalledTimes(2); });
     expect(inbox.mock.calls.map((c) => c[2])).toEqual([0, 1000]);
     await new Promise((r) => setTimeout(r, 10));
-    expect(screen.queryByText(/Load more/)).toBeNull();
+    expect(screen.queryByText(/^Load \d+ more$/)).toBeNull();
   }, 20000); // renders 1500 cards: slow on a busy machine
 });
 

@@ -4,6 +4,9 @@ import type { Prediction, TaskDetail } from "./api";
 import App from "./App";
 import { taskDetail } from "./test-data";
 
+/** The undo/redo toast (the header has its own Undo and Redo buttons). */
+const toastEl = () => document.querySelector<HTMLElement>(".toast") ?? document.body;
+
 /** One request the App made. */
 interface Call { method: string; url: string; body: unknown; signal: AbortSignal | null }
 type Answer = Response | Promise<Response>;
@@ -148,7 +151,7 @@ describe("App", () => {
     const input = container.querySelector<HTMLInputElement>("input[type=file]");
     if (!input) throw new Error("no file input");
     fireEvent.change(input, { target: { files: [new File(["x"], "a.png", { type: "image/png" })] } });
-    await screen.findByText(/Unknown \(closest: cat\)/);
+    await screen.findByText(/Unknown, closest cat/);
     const adds = () => calls.filter((c) => c.method === "POST" && c.url.endsWith("/examples"));
     fireEvent.keyDown(document.body, { key: "Enter" });
     await new Promise((r) => setTimeout(r, 20));
@@ -177,7 +180,7 @@ describe("App", () => {
     await open("#/birds/examples");
     expect(upload?.signal?.aborted).toBe(false); // the server may store it: it is waited for and counted
     act(() => { held.release(); });
-    expect(await screen.findByText("Upload to “pets” stopped: 100 of 150 added")).toBeDefined();
+    expect(await screen.findByText("Upload to pets stopped: 100 of 150 added")).toBeDefined();
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
   });
 
@@ -190,7 +193,7 @@ describe("App", () => {
     await screen.findByText(/Uploading 0 \/ 250/);
     act(() => { server.release(); });
     await screen.findByText(/Uploading 100 \/ 250/);
-    expect(screen.getByRole("button", { name: "↶ Undo" }).title).toBe("Stop the upload and undo it (Ctrl+Z)");
+    expect(screen.getByRole("button", { name: "Undo" }).title).toBe("Stop the upload and undo it (Ctrl+Z)");
     fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
     await screen.findByText(/Stopping 100 \/ 250/);
     expect(calls.some((c) => c.url.endsWith("/undo"))).toBe(false); // not before the batch in flight lands
@@ -200,7 +203,7 @@ describe("App", () => {
     expect(posts).toEqual(["/api/tasks/pets/examples", "/api/tasks/pets/examples", "/api/tasks/pets/undo"]);
     expect(server.steps).toEqual([]);
     // The toast offers Redo, until the task changes again (then it would redo nothing).
-    expect(screen.getByRole("button", { name: "Redo" })).toBeDefined();
+    expect(within(toastEl()).getByRole("button", { name: "Redo" })).toBeDefined();
   });
 
   it("Ctrl+Z during uploads to two classes at once undoes both", async () => {
@@ -311,9 +314,9 @@ describe("App", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "cat" });
     fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
-    await screen.findByRole("button", { name: "Redo" });
+    await waitFor(() => { within(toastEl()).getByRole("button", { name: "Redo" }); });
     fireEvent.click(screen.getByRole("button", { name: "Delete example" }));
-    await waitFor(() => { expect(screen.queryByRole("button", { name: "Redo" })).toBeNull(); });
+    await waitFor(() => { expect(within(toastEl()).queryByRole("button", { name: "Redo" })).toBeNull(); });
     expect(screen.getByText(/Undid/)).toBeDefined();
   });
 });

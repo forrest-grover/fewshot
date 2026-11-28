@@ -91,9 +91,6 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
     <div>
       <div className="row">
         <button onClick={() => { void go(); }} disabled={busy || task.examples.length < 2}>{busy ? "Evaluating…" : report ? "Re-run evaluation" : "Run evaluation"}</button>
-        <span className="muted">
-          Cross-validates the current settings on this task's examples: each image is predicted by a classifier fitted without it.
-        </span>
       </div>
       {job && (
         <div className="row job">
@@ -103,36 +100,33 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
         </div>
       )}
       {report && report.n_scored === 0 && (
-        <p className="hint">
-          Nothing could be scored: each example is predicted by a classifier trained on the others, so a class needs at least two
-          examples (and the task two classes, or one class for an outlier detector) before any prediction can be checked.
-        </p>
+        <p className="hint">Nothing to score. Each class needs at least two examples.</p>
       )}
-      {stale && <p className="hint">The task changed since this evaluation ran. Re-run it to see the effect.</p>}
-      {report?.warnings.map((w) => <p key={w} className="hint warn">⚠ {w}</p>)}
+      {stale && <p className="hint">The task has changed since this ran.</p>}
+      {report?.warnings.map((w) => <p key={w} className="hint warn">{w}</p>)}
       {report && (
         <>
-          <div className="stats">
-            <div className="stat"><div className="stat-value">{pct(report.accuracy)}</div><div className="muted">accuracy</div></div>
-            <div className="stat"><div className="stat-value">{pct(report.macro_f1)}</div><div className="muted" title="Mean F1 over classes: weighs small classes as much as large ones">macro-F1</div></div>
+          <dl className="summary">
+            <div><dt>Accuracy</dt><dd className="lead">{pct(report.accuracy)}</dd></div>
+            <div><dt>Macro-F1</dt><dd>{pct(report.macro_f1)}</dd></div>
             {Object.entries(report.top_k_accuracy).map(([k, v]) => (
-              <div key={k} className="stat"><div className="stat-value">{pct(v)}</div><div className="muted" title={`The true class is among the ${k} most likely`}>top-{k}</div></div>
+              <div key={k}><dt>Top-{k}</dt><dd>{pct(v)}</dd></div>
             ))}
-            <div className="stat"><div className="stat-value">{report.n_scored}</div><div className="muted">examples scored</div></div>
-            <div className="stat"><div className="stat-value">{report.mistakes.length}</div><div className="muted">mistakes</div></div>
-            <div className="stat"><div className="stat-value small">{report.method}</div><div className="muted">method</div></div>
-          </div>
-          <div className="row"><button className="ghost small" onClick={exportCsv}>Export predictions as CSV</button></div>
+            <div><dt>Scored</dt><dd>{report.n_scored}</dd></div>
+            <div><dt>Mistakes</dt><dd>{report.mistakes.length}</dd></div>
+            <div><dt>Method</dt><dd className="method">{report.method}</dd></div>
+          </dl>
+          <div className="row"><button className="ghost small" onClick={exportCsv}>Export CSV</button></div>
           {report.calibration && (
             <p className="row calibration">
               <span>
                 Confidence calibration error {pct(report.calibration.ece)}
                 {report.calibration.temperature_helps
-                  ? `; with temperature ${String(report.calibration.temperature)} it would be ${pct(report.calibration.ece_calibrated)}.`
-                  : " (no temperature would make it noticeably better)."}
+                  ? `. Temperature ${String(report.calibration.temperature)} brings it to ${pct(report.calibration.ece_calibrated)}.`
+                  : "."}
               </span>
               {report.calibration.temperature_helps && report.calibration.temperature !== (task.temperature ?? 1) && (
-                <button className="small" title="Makes a confidence of 0.9 mean right about 90% of the time; predictions don't change"
+                <button className="small"
                   onClick={() => { void fix(api.updateTask(task.name, { temperature: report.calibration?.temperature })); }}>
                   Apply temperature
                 </button>
@@ -140,19 +134,12 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
             </p>
           )}
 
-          <h3>Reject threshold <span className="muted">(similarity of each held-out image to its best match)</span></h3>
-          <p className="muted">
-            Images unlike every class score low. A threshold just below most correct predictions turns outsiders into “unknown”
-            while keeping real members; the suggestion keeps 95% of the correct ones.
-          </p>
+          <h3>Reject threshold</h3>
+          <p className="muted">Similarity of each held-out image to its best match. The suggestion keeps 95% of correct predictions.</p>
           <Threshold key={`${task.name}\u0000${String(rev)}`} predictions={report.predictions} current={task.reject_below} suggested={report.suggested_reject_below}
             onSet={(v) => { void setThreshold(api.updateTask(task.name, { reject_below: v })); }} />
 
           <h3>Per class</h3>
-          <p className="muted">
-            Classes differ in how tightly their images cluster, so each can have its own reject threshold, overriding the one above.
-            The suggestion keeps 95% of the class's correct predictions (given for classes with at least 5).
-          </p>
           <div className="scroll-x">
           <table className="table">
             <thead><tr><th>Class</th><th>Examples</th><th>Recall</th><th>Precision</th><th>Threshold</th><th>Suggested</th></tr></thead>
@@ -194,7 +181,8 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
             </p>
           )}
 
-          <h3>Confusion matrix <span className="muted">(rows: true class, columns: predicted; click a cell to list its examples)</span></h3>
+          <h3>Confusion matrix</h3>
+          <p className="muted">Rows are true classes, columns predictions. Click a cell to list its images.</p>
           <div className="scroll-x">
             <table className="confusion">
               <thead><tr><th />{report.classes.map((c) => <th key={c} title={c}><span>{c}</span></th>)}<th className="total">Total</th></tr></thead>
@@ -218,8 +206,8 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
           {(report.mistakes.length > 0 || filter) && (
             <>
               {filter
-                ? <h3>{filter.t} predicted as {filter.p} <span className="muted">({listed.length}, most confident first)</span></h3>
-                : <h3>Mistakes <span className="muted">(most confident first; these are often mislabeled examples)</span></h3>}
+                ? <h3>{filter.t} predicted as {filter.p} <span className="muted">{listed.length}</span></h3>
+                : <h3>Mistakes <span className="muted">{report.mistakes.length}</span></h3>}
               {filter && (
                 <p className="row">
                   <button className="ghost small" onClick={() => { setCell(null); }}>Show all mistakes</button>
@@ -235,7 +223,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
                         onClick={() => { setViewing(i); }}
                         role="button" onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setViewing(i); } }} />
                       <figcaption className="col">
-                        <span><b>{m.true}</b>{m.correct ? " ✓" : ` → ${m.pred}`} ({prob(m.confidence)})</span>
+                        <span><b>{m.true}</b>{m.correct ? "" : `, predicted ${m.pred}`} {prob(m.confidence)}</span>
                         {exists && exists.label === m.true ? (
                           <span className="row">
                             {m.true !== m.pred && <button className="small secondary" onClick={() => { void fix(api.relabel(task.name, m.id, m.pred)); }}>Relabel as {m.pred}</button>}
@@ -249,7 +237,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
               </div>
               {listed.length > nShown && (
                 <button className="secondary more" onClick={() => { setShown({ of: listId, n: nShown + LISTED * 4 }); }}>
-                  Show more ({listed.length - nShown} hidden)
+                  Show {listed.length - nShown} more
                 </button>
               )}
             </>
@@ -260,7 +248,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
       {viewing !== null && listed.length > 0 && (
         <Lightbox
           items={listed.map((m) => ({
-            url: api.imageUrl(task.name, m.id, 1024), title: m.correct ? `${m.true} ✓` : `${m.true} → predicted ${m.pred}`,
+            url: api.imageUrl(task.name, m.id, 1024), title: m.correct ? m.true : `${m.true}, predicted ${m.pred}`,
             details: [`Confidence ${prob(m.confidence)}, similarity ${sim(m.similarity)}`],
           }))}
           index={Math.min(viewing, listed.length - 1)} onIndex={setViewing} onClose={() => { setViewing(null); }} />
@@ -273,7 +261,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
         <button className="secondary" disabled={finding || task.examples.length < 2} onClick={() => { void findDupes(); }}>
           {finding ? "Searching…" : "Find near-duplicate examples"}
         </button>
-        <span className="muted">Pairs of examples that look almost the same (similarity 0.95 or more). Pairs with different labels are often labelling mistakes.</span>
+        <span className="muted">Similarity 0.95 or more.</span>
       </div>
       {pairs && pairs.length === 0 && <p className="muted">No near-duplicates.</p>}
       {pairs && pairs.length > 0 && (

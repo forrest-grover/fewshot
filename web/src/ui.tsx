@@ -100,3 +100,12 @@ export function ErrorBox({ error, onClose }: { error: string | null; onClose: ()
     </div>
   );
 }
+
+/** A 12 px pencil, drawn in the current text colour. */
+export function EditIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className="icon">
+      <path d="M8.5 1.5l2 2L4 10H2V8z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+    </svg>
+  );
+}

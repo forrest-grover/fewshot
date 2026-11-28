@@ -75,7 +75,7 @@ export default function TagEditor({ title, allTags, tags, note, onSave, onClose 
           {removed.map((t) => (
             <span key={t} className="chip removed" title="Will be removed">
               {t}
-              <button type="button" className="ghost small" aria-label={`Keep tag ${t}`} onClick={() => { setKept((k) => [...k, t]); }}>↺</button>
+              <button type="button" className="ghost small" aria-label={`Keep tag ${t}`} onClick={() => { setKept((k) => [...k, t]); }}>Keep</button>
             </span>
           ))}
           {!chips.length && !removed.length && <span className="muted">No tags</span>}

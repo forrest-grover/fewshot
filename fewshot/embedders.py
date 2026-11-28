@@ -50,41 +50,37 @@ PRESETS: list[EmbedderInfo] = [
         "openclip:PE-Core-B-16@meta",
         "PE Core B/16 (Meta)",
         True,
-        "Default: fast, and the most accurate base-size model here (78% at 1 example per class, 89% at "
-        "16, averaged over six datasets). Supports text descriptions.",
+        "Default. Fast and accurate. Supports text descriptions.",
     ),
     EmbedderInfo(
         "openclip:PE-Core-L-14-336@meta",
         "PE Core L/14, 336 px (Meta)",
         True,
-        "Most accurate (83% at 1 example per class, 92% at 16), about 4x slower to embed than B/16. "
-        "Supports text descriptions.",
+        "Most accurate. About 4x slower than PE Core B/16. Supports text descriptions.",
     ),
     EmbedderInfo(
         "openclip:ViT-B-16-SigLIP2-256@webli",
         "SigLIP 2 B/16, 256 px (WebLI)",
         True,
-        "Close to PE Core B/16, and reads descriptions in many languages. Needs `pip install transformers` "
-        "for its tokenizer.",
+        "Close to PE Core B/16. Reads descriptions in many languages. Needs `pip install transformers`.",
     ),
     EmbedderInfo(
         "openclip:ViT-B-32@laion2b_s34b_b79k",
         "CLIP ViT-B/32 (LAION-2B)",
         True,
-        "Smallest download; the previous default. About 10 points less accurate than PE Core B/16.",
+        "Smallest download. Less accurate than PE Core B/16.",
     ),
     EmbedderInfo(
         "timm:vit_small_patch14_dinov2.lvd142m",
         "DINOv2 ViT-S/14",
         False,
-        "Image-only and small. On the benchmark photos it trails PE Core even without descriptions; it may "
-        "suit images unlike web photos.",
+        "Image-only, small. Can suit images unlike web photos.",
     ),
     EmbedderInfo(
         "timm:vit_large_patch14_dinov2.lvd142m",
         "DINOv2 ViT-L/14",
         False,
-        "Image-only. Larger DINOv2; on the benchmark it trails PE Core B/16 by 2 to 3 points at 16 examples.",
+        "Image-only, large.",
     ),
 ]
 

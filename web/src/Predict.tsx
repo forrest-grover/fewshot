@@ -145,8 +145,8 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
   const ready = task.classes.length >= 1;
   const fail = (message: string) => { void run(Promise.reject(new Error(message))); };
   usePasteImages((fs) => {
-    if (!ready) fail("Add classes on the Examples tab before classifying images.");
-    else if (busy) fail("Still classifying the last images: paste again when they are done.");
+    if (!ready) fail("Add a class on the Examples tab first.");
+    else if (busy) fail("Still classifying. Paste again when it finishes.");
     else void classify(fs);
   });
 
@@ -176,16 +176,16 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
 
   return (
     <div>
-      {!ready && <p className="hint">Add classes on the Examples tab first (one class works too, with a reject threshold, to tell members from outsiders).</p>}
+      {!ready && <p className="hint">Add a class on the Examples tab first.</p>}
       <DropZone disabled={!ready || busy} onFiles={(fs) => { void classify(fs); }}>
         {busy
-          ? `Classifying${results.progress && results.progress.total > 1 ? ` ${progressText(results.progress)}` : ""}… (the first run loads the model, which can take several seconds)`
+          ? `Classifying${results.progress && results.progress.total > 1 ? ` ${progressText(results.progress)}` : ""}…`
           : "Drop images to classify, click to choose, or paste"}
       </DropZone>
       {busy && <div className="row"><button className="ghost small" onClick={state.cancel}>Cancel</button></div>}
       {urlFetch && (
         <form className="row url-form" onSubmit={(e) => { e.preventDefault(); void classifyUrls(); }}>
-          <input value={urlText} onChange={(e) => { setUrlText(e.target.value); }} className="url-input" placeholder="Or image URLs (https://…), separated by spaces"
+          <input value={urlText} onChange={(e) => { setUrlText(e.target.value); }} className="url-input" placeholder="Image URLs"
             aria-label="Image URLs to classify" disabled={!ready || busy} />
           <button type="submit" className="secondary" disabled={!ready || busy || urlsIn(urlText).length === 0}>Classify URLs</button>
         </form>
@@ -193,18 +193,12 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
       {items.length > 0 && (
         <>
           <div className="row" style={{ justifyContent: "space-between", margin: "12px 0 4px" }}>
-            <span className="muted">{items.length} result{items.length === 1 ? "" : "s"}. Add correct or corrected images as examples to improve the task.</span>
+            <span className="muted">{items.length} result{items.length === 1 ? "" : "s"}</span>
             <span className="row">
               <button className="ghost small" onClick={exportCsv}>Export CSV</button>
               <button className="ghost small" onClick={clear}>Clear</button>
             </span>
           </div>
-          {current && (
-            <p className="muted keys">
-              Keys for the highlighted result: <kbd>1</kbd>–<kbd>{Math.min(9, task.classes.length)}</kbd> add it as that class,{" "}
-              {current.pred.rejected ? "" : <><kbd>Enter</kbd> accepts the prediction, </>}<kbd>↑</kbd>/<kbd>↓</kbd> move.
-            </p>
-          )}
         </>
       )}
       <div className="results">
@@ -236,7 +230,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
               <div className="result-body">
                 <div className="result-head">
                   <strong className={it.pred.rejected ? "unknown" : ""} title={it.pred.rejected ? REJECT_HELP : undefined}>
-                    {it.pred.rejected ? `Unknown (closest: ${it.pred.top_label ?? "?"})` : it.pred.label}
+                    {it.pred.rejected ? `Unknown, closest ${it.pred.top_label ?? "?"}` : it.pred.label}
                   </strong>
                   <span className="muted" title={SIM_HELP}>
                     sim {sim(it.pred.similarity)}
@@ -244,13 +238,13 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
                 </div>
                 <div className="muted file">{it.name}</div>
                 {also.length > 0 && (
-                  <div className="also" title="Other classes whose similarity also reaches the reject threshold">
+                  <div className="also">
                     {it.pred.rejected ? "Matches" : "Also matches"}: {also.join(", ")}
                   </div>
                 )}
                 {top.map(([c, v], i) => <Bar key={c} label={c} value={v} strong={i === 0} />)}
                 {it.pred.evidence.length > 0 && (
-                  <div className="evidence" title="The labelled examples most like this image">
+                  <div className="evidence">
                     <span className="muted">Most like</span>
                     {it.pred.evidence.map((e) => (
                       <figure key={e.id} title={`${e.label}, similarity ${sim(e.similarity)}`}>

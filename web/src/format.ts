@@ -20,7 +20,6 @@ export const sim = (v: number | null | undefined) => (v == null ? "–" : v.toFi
 export const thr = (v: number) => v.toFixed(3);
 
 /** What the similarity and the relative score mean, for tooltips. */
-export const SIM_HELP = "Cosine similarity to the closest class (its examples, or its description): low values mean the image fits none of the classes well.";
-export const SCORE_HELP = "Relative score: compares the known classes only, so it is high even for an image that belongs to none of them. "
-  + "It is not calibrated unless a temperature is set (Settings).";
-export const REJECT_HELP = "Images whose similarity to every class is below the reject threshold are called “unknown” (API and CLI: reject_below).";
+export const SIM_HELP = "Similarity to the closest class. Low means the image fits no class well.";
+export const SCORE_HELP = "Score relative to the other classes. High even for an image that fits none of them.";
+export const REJECT_HELP = "Images below the reject threshold for every class are labelled unknown.";

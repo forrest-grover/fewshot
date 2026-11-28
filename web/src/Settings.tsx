@@ -68,18 +68,18 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
           <option value="__custom">Custom spec…</option>
         </select>
         {!isPreset && <input value={embedder} onChange={(e) => { edit({ embedder: e.target.value }); }} placeholder="openclip:ViT-B-16@laion2b_s34b_b88k or timm:<model>" />}
-        <small className="muted">{presets.find((p) => p.spec === embedder)?.notes ?? "Any open_clip (openclip:<arch>@<pretrained>) or timm (timm:<model>) model."} Switching embedders re-embeds every example once; results are cached.</small>
+        <small className="muted">{presets.find((p) => p.spec === embedder)?.notes ?? "Any open_clip (openclip:<arch>@<pretrained>) or timm (timm:<model>) model."}</small>
       </label>
 
       <label>
         <span>Classifier</span>
         <select value={classifier} onChange={(e) => { const c = e.target.value; setEdits((old) => pickClassifier(old, task, c)); }}>
-          <option value="gda">GDA: class means and shared spread, tuned per task</option>
-          <option value="prototype">Prototype: nearest class centroid</option>
-          <option value="knn">kNN: vote of nearest examples</option>
-          <option value="logreg">Logistic regression (linear probe)</option>
+          <option value="gda">GDA</option>
+          <option value="prototype">Nearest centroid</option>
+          <option value="knn">k nearest neighbours</option>
+          <option value="logreg">Logistic regression</option>
         </select>
-        <small className="muted">GDA is the most accurate from 1 to 16+ examples per class (by about 10 points at 16 on held-out benchmarks), with or without descriptions; the others are kept for comparison and older tasks.</small>
+        <small className="muted">GDA is the most accurate.</small>
       </label>
 
       {(PARAMS[classifier] ?? []).map((p) => (
@@ -96,19 +96,17 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
         <input type="range" min={0} max={3} step={0.05} value={textWeight} disabled={!supportsText}
           onChange={(e) => { edit({ textWeight: Number(e.target.value) }); }} />
         <small className="muted">{supportsText
-          ? "How much class descriptions count relative to example images. 0 ignores descriptions."
-          : "Only CLIP embedders use text descriptions."}</small>
+          ? "Weight of class descriptions against example images. 0 ignores them."
+          : "This embedder doesn't read text."}</small>
       </label>
 
       <label>
         <span>Reject below similarity</span>
         <input type="text" inputMode="decimal" value={reject} placeholder="off" onChange={(e) => { edit({ reject: e.target.value }); }} />
         <small className="muted">
-          Images whose best similarity falls below this value are returned as "unknown". Start near 0.7 for image examples, and tune it
-          with the similarity values shown on the Predict tab, or use the value the Evaluate tab suggests. Several classes above it are
-          all listed (multi-label). With a single class, this is what separates members from everything else.
+          Images below this are labelled unknown. Evaluate suggests a value.
           {task.classes.some((c) => c.reject_below !== null) && (
-            <> Classes with their own threshold (set on the Evaluate tab) use that instead: {task.classes
+            <> Overridden for {task.classes
               .filter((c) => c.reject_below !== null).map((c) => `${c.name} ${String(c.reject_below)}`).join(", ")}.</>
           )}
         </small>
@@ -118,29 +116,26 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
         <span>Reject below similarity, zero-shot</span>
         <input type="text" inputMode="decimal" value={rejectZero} placeholder="off" disabled={!supportsText}
           onChange={(e) => { edit({ rejectZero: e.target.value }); }} />
-        <small className="muted">
-          The same, for a task with descriptions but no example images. Image-to-text similarities are much lower (about 0.2–0.35
-          for CLIP), so this needs its own value, e.g. 0.22.
-        </small>
+        <small className="muted">For classes with a description and no images. Usually around 0.2.</small>
       </label>
 
       <label>
         <span>Confidence temperature</span>
         <input type="text" inputMode="decimal" value={temperature} placeholder="none (1)" onChange={(e) => { edit({ temperature: e.target.value }); }} />
-        <small className="muted">Calibrates confidence so that 0.9 means right about 90% of the time; the Evaluate tab suggests a value. Predictions don't change.</small>
+        <small className="muted">Rescales confidence without changing predictions. Evaluate suggests a value.</small>
       </label>
 
       <label className="check">
         <input type="checkbox" checked={flip} onChange={(e) => { edit({ flip: e.target.checked }); }} />
         <span>Average each image with its mirror image</span>
-        <small className="muted check-help">Often a little more accurate when left and right don't matter (most photos). Embedding takes twice as long.</small>
+        <small className="muted check-help">Slightly more accurate for most photos. Embedding takes twice as long.</small>
       </label>
 
       {supportsText && (
         <label className="check">
           <input type="checkbox" checked={names} onChange={(e) => { edit({ names: e.target.checked }); }} />
           <span>Use class names as descriptions</span>
-          <small className="muted check-help">A class without a description is described as "a photo of a &lt;name&gt;.", which helps a lot with few examples when names are real words (about 20 points at one example per class). Names that don't match the examples, such as codes, are ignored automatically.</small>
+          <small className="muted check-help">Helps when names are real words and there are few examples.</small>
         </label>
       )}
 
@@ -182,15 +177,13 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
         </label>
         <button type="submit" className="secondary" disabled={!copyName.trim()}>Duplicate</button>
       </form>
-      <p className="muted">A copy is a safe place to try another embedder or classifier; images are shared, not stored twice.</p>
       <div className="row">
         <a className="button secondary" href={api.exportUrl(task.name)} download={`${task.name}.zip`}>Export as zip</a>
-        <span className="muted">Settings, classes, labels and images, for backup or to import into another workspace.</span>
       </div>
       <hr />
       <div className="row">
         <button className="danger" onClick={() => {
-          if (confirm(`Delete task "${task.name}" and all ${String(task.examples.length)} images? This cannot be undone (export it first to keep a copy).`)) {
+          if (confirm(`Delete task "${task.name}" and all ${String(task.examples.length)} images? This cannot be undone.`)) {
             void run(api.deleteTask(task.name).then(() => true)).then((ok) => { if (ok) onDeleted(); });
           }
         }}>Delete task</button>

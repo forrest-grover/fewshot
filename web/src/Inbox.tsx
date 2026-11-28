@@ -15,9 +15,9 @@ interface Props {
 }
 
 const SORTS: Record<InboxSort, string> = {
-  uncertain: "Most useful to label first (the model is least sure)",
-  confident: "Most confident first (to accept in bulk)",
-  novel: "Least like any example first (new kinds of image)",
+  uncertain: "Least sure first",
+  confident: "Most sure first",
+  novel: "Most unusual first",
   added: "Oldest first",
 };
 const PAGE = 60; // cards rendered at first, and added by each "Show more"
@@ -194,7 +194,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
   return (
     <div className="inbox">
       <DropZone disabled={uploading !== null} onFiles={(fs) => { void upload(fs); }}>
-        {uploading ? `${uploading.stopping ? "Stopping" : "Uploading"} ${progressText(uploading)}…` : saving ? "Saving…" : "Drop unlabelled images here (or click) to sort them with the model's suggestions"}
+        {uploading ? `${uploading.stopping ? "Stopping" : "Uploading"} ${progressText(uploading)}…` : saving ? "Saving…" : "Drop unlabelled images, or click to choose"}
       </DropZone>
       <span className="sr-only" role="status">{uploading ? `${uploading.stopping ? "Stopping" : "Uploading"} to the inbox: ${progressText(uploading)}` : ""}</span>
       {uploading && <div className="row"><button className="ghost small" disabled={uploading.stopping} onClick={uploading.cancel}>Cancel upload</button></div>}
@@ -213,10 +213,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
           }} />
       )}
       {task.inbox_count === 0 ? (
-        <p className="hint">
-          The inbox holds images that aren't labelled yet. Add a batch, then label them from the model's suggestions: the
-          ones it is least sure about teach it the most, and confident ones can be accepted all at once.
-        </p>
+        <p className="muted">Inbox is empty.</p>
       ) : (
         <>
           <div className="row inbox-bar">
@@ -238,9 +235,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
             </button>
           </div>
           <p className="muted keys">
-            {task.inbox_count} waiting{unloaded ? ` (${String(list.length)} loaded; accepting only acts on those)` : ""}. Keys for the highlighted image: <kbd>Enter</kbd> accepts the suggestion,{" "}
-            <kbd>1</kbd>–<kbd>{Math.min(9, Math.max(1, task.classes.length))}</kbd> label it as that class, <kbd>Delete</kbd> dismisses it,
-            {" "}<kbd>←</kbd>/<kbd>→</kbd> move.
+            {task.inbox_count} waiting{unloaded ? `, ${String(list.length)} loaded` : ""}
           </p>
           {selection.length > 0 && (
             <div className="bulk-bar" role="toolbar" aria-label="Selected inbox images">
@@ -269,7 +264,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
                   aria-current={cur?.id === i.id ? "true" : undefined}
                   tabIndex={cur?.id === i.id ? 0 : -1} ref={(el) => { if (el) cards.current.set(i.id, el); else cards.current.delete(i.id); }}
                   onClick={() => { setCurrentNow(i.id); }} onFocus={() => { if (currentNow.current !== i.id) setCurrentNow(i.id); }}>
-                  <label className="inbox-pick" title="Tick to select">
+                  <label className="inbox-pick">
                     <input type="checkbox" checked={picked.has(i.id)} aria-label={`Select ${i.source || i.id}`}
                       onChange={() => {
                         setPicked((old) => {
@@ -280,15 +275,15 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
                       }} />
                   </label>
                   <img className="inbox-img zoomable" src={api.imageUrl(task.name, i.id, THUMB_SIZE)} alt={i.source || i.id}
-                    loading={n < 12 ? "eager" : "lazy"} onDoubleClick={() => { setViewing(n); }} title="Double-click (or Space) to view full size" />
+                    loading={n < 12 ? "eager" : "lazy"} onDoubleClick={() => { setViewing(n); }} />
                   <div className="inbox-body">
                     {p ? (
                       <span className={s ? "" : "unknown"}>
-                        {s ?? `Unknown (closest: ${p.top_label ?? "?"})`} <span className="muted" title={SCORE_HELP}>{prob(p.confidence)}</span>
+                        {s ?? `Unknown, closest ${p.top_label ?? "?"}`} <span className="muted" title={SCORE_HELP}>{prob(p.confidence)}</span>
                       </span>
                     ) : <span className="muted">No classes yet</span>}
                     <div className="row">
-                      {s && <button className="small" onClick={(e) => { e.stopPropagation(); label({ [i.id]: s }); }}>✓ {s}</button>}
+                      {s && <button className="small" onClick={(e) => { e.stopPropagation(); label({ [i.id]: s }); }}>Accept</button>}
                       <ClassSelect className="small" classes={classNames} numbered placeholder="Label as…" aria-label="Label as"
                         onPick={(c) => { label({ [i.id]: c }); }} />
                       <button className="ghost small danger" aria-label="Dismiss" title="Dismiss (Delete)"
@@ -300,11 +295,11 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
             })}
           </div>
           {list.length > shown && (
-            <button className="secondary more" onClick={() => { setShown((v) => v + PAGE * 4); }}>Show more ({list.length - shown} hidden)</button>
+            <button className="secondary more" onClick={() => { setShown((v) => v + PAGE * 4); }}>Show {list.length - shown} more</button>
           )}
           {list.length <= shown && unloaded > 0 && (
             <button className="secondary more" disabled={loadingMore || stale} onClick={() => { void loadMore(); }}>
-              {loadingMore ? "Loading…" : `Load more (${String(unloaded)} not loaded yet)`}
+              {loadingMore ? "Loading…" : `Load ${String(unloaded)} more`}
             </button>
           )}
         </>

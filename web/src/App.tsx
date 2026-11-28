@@ -98,7 +98,7 @@ export default function App() {
       if (e instanceof HttpError && [400, 404, 409, 412].includes(e.status)) {
         reloadTask();
         if (e.status === 404) {
-          setError(`That is no longer there (${e.message}): it was probably changed in another tab or by the CLI. The task now shows as it is.`);
+          setError(`${e.message}. The task changed elsewhere and has been reloaded.`);
         }
       }
       return undefined;
@@ -195,7 +195,7 @@ export default function App() {
 
   /** An upload stopped part-way: say how much of it got in (of a task the user has left, too). */
   const uploadStopped = ({ task: name, added, total, error }: UploadStop) => {
-    const text = `Upload${name === currentTask.current ? "" : ` to “${name}”`} stopped: ${String(added)} of ${String(total)} added`;
+    const text = `Upload${name === currentTask.current ? "" : ` to ${name}`} stopped: ${String(added)} of ${String(total)} added`;
     if (error instanceof HttpError && error.status === 401) setMissed((m) => [...m, `${text}; add the other ${String(total - added)} again`]);
     else if (error) setError(`${error.message}. ${text}`);
     else setToast({ text, key: Date.now() });
@@ -221,7 +221,7 @@ export default function App() {
       const [a, b] = await Promise.all([exampleUploads.stop(), inboxUploads.stop()]);
       const batches = new Map([...a, ...b]);
       if (currentTask.current !== shown.name) return;
-      if (!batches.size) { setToast({ text: "Stopped the upload; none of it had been added", key: Date.now() }); return; }
+      if (!batches.size) { setToast({ text: "Upload stopped. Nothing was added.", key: Date.now() }); return; }
       const fresh = await run(api.task(shown.name)); // with every batch that landed
       if (!fresh) return;
       updateTask(fresh);
@@ -317,9 +317,9 @@ export default function App() {
             </a>
           ))}
         </nav>
-        <button className="secondary" onClick={() => { go(null); }}>+ New task</button>
-        <button className="ghost small" onClick={() => { setHelp(true); }} title="Keyboard shortcuts (?)">Keyboard shortcuts <kbd>?</kbd></button>
-        {authRequired && <button className="ghost small" onClick={logOut} title="End this session (in every tab)">Log out</button>}
+        <button className="secondary" onClick={() => { go(null); }}>New task</button>
+        <button className="ghost small" onClick={() => { setHelp(true); }}>Shortcuts</button>
+        {authRequired && <button className="ghost small" onClick={logOut}>Log out</button>}
       </aside>
 
       <main>
@@ -327,7 +327,7 @@ export default function App() {
         {!route.task && <Dashboard tasks={tasks} />}
         {!route.task && <NewTask models={models} run={run} onCreated={(t) => { void refreshTasks(); go(t.name); }} />}
         {route.task && !task && (loadFailed
-          ? <p className="muted">Task “{route.task}” could not be loaded. <a href="#">Back to tasks</a></p>
+          ? <p className="muted">Couldn't load {route.task}. <a href="#">Back to tasks</a></p>
           : <p className="muted">Loading…</p>)}
         {task && (
           <>
@@ -339,9 +339,9 @@ export default function App() {
               <span className="spacer" />
               <button className="ghost small" disabled={!task.can_undo && !exampleUploads.busy && !inboxUploads.busy} onClick={() => { void undo(); }}
                 title={exampleUploads.busy || inboxUploads.busy ? "Stop the upload and undo it (Ctrl+Z)" : `Undo ${task.undo_label || "the last change"} (Ctrl+Z)`}
-                onMouseEnter={reloadTask} onFocus={reloadTask}>↶ Undo</button>
+                onMouseEnter={reloadTask} onFocus={reloadTask}>Undo</button>
               <button className="ghost small" disabled={!task.can_redo} onClick={() => { void step("redo"); }}
-                title={`Redo ${task.redo_label || "the last undone change"} (Ctrl+Shift+Z)`} onMouseEnter={reloadTask} onFocus={reloadTask}>↷ Redo</button>
+                title={`Redo ${task.redo_label || "the last undone change"} (Ctrl+Shift+Z)`} onMouseEnter={reloadTask} onFocus={reloadTask}>Redo</button>
             </header>
             <div className="tabs" role="tablist" aria-label="Task views" onKeyDown={(e) => {
               // Arrow keys, Home and End move between tabs (the WAI-ARIA tabs pattern).

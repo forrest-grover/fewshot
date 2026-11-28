@@ -43,13 +43,9 @@ export default function Compare({ task, models, setTask, run, state, setState }:
   return (
     <section aria-labelledby="compare-h">
       <h3 id="compare-h">Compare models</h3>
-      <p className="muted">
-        Cross-validates this task's examples with other embedders (the current settings otherwise), to pick a model on your own
-        images. A model not used before is downloaded first, which can take a few minutes.
-      </p>
       {others.length > 0 && (
         <fieldset className="compare-pick" disabled={busy}>
-          <legend className="muted">Compare {label(task.embedder)} (current) with:</legend>
+          <legend className="muted">Compare {label(task.embedder)} with</legend>
           {others.map((e) => (
             <label key={e.spec} className="check" title={e.notes}>
               <input type="checkbox" checked={picked.has(e.spec)} onChange={() => { toggle(e.spec); }} />

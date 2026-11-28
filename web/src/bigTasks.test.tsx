@@ -53,8 +53,8 @@ describe("Examples on a big task", () => {
     fireEvent.click(screen.getByLabelText("Select c0-1.jpg"));
     expect(screen.getByText("1 selected")).toBeDefined();
     fireEvent.change(screen.getByLabelText("Search examples"), { target: { value: "c1-" } });
-    expect(screen.getByText("5 examples (5 shown)")).toBeDefined(); // c1
-    expect(screen.getAllByText("5 examples (0 shown)")).toHaveLength(19);
+    expect(screen.getByText("5 examples, 5 shown")).toBeDefined(); // c1
+    expect(screen.getAllByText("5 examples, 0 shown")).toHaveLength(19);
   });
 });
 
@@ -72,7 +72,7 @@ describe("Evaluate on a big task", () => {
       state={{ ...NO_EVAL, report, rev: 3 }} setState={vi.fn()} compare={null} setCompare={vi.fn()} />);
     const listedImgs = () => container.querySelectorAll(".thumb.wide img").length;
     expect(listedImgs()).toBe(60);
-    fireEvent.click(screen.getByRole("button", { name: "Show more (440 hidden)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show 440 more" }));
     expect(listedImgs()).toBe(300);
   });
 });

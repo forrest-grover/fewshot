@@ -109,8 +109,7 @@ export default function Threshold({ predictions, current, suggested, onSet }: Pr
         </label>
         {value !== null && Number.isFinite(value) && (
           <span>
-            {picked === null ? "(suggested) " : ""}{below(true)} of {nCorrect} correct and {below(false)} of {nWrong} wrong
-            predictions would become “unknown”.
+            Rejects {below(true)} of {nCorrect} correct and {below(false)} of {nWrong} wrong predictions.
           </span>
         )}
       </div>

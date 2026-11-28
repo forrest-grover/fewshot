@@ -20,13 +20,13 @@ const show = (report: EvalReport) => render(<Evaluate task={taskDetail()} setTas
 describe("Evaluate's calibration advice", () => {
   it("offers the temperature when the evaluation says it helps", () => {
     show(withCalibration(0.2, 0.05, true));
-    expect(screen.getByText(/with temperature 2 it would be/)).toBeDefined();
+    expect(screen.getByText(/Temperature 2 brings it to/)).toBeDefined();
     expect(screen.getByRole("button", { name: "Apply temperature" })).toBeDefined();
   });
 
   it("offers nothing when the improvement is too small to matter, as the CLI does", () => {
     show(withCalibration(0.2, 0.198, false));
-    expect(screen.getByText(/no temperature would make it noticeably better/)).toBeDefined();
+    expect(screen.getByText(/^Confidence calibration error [\d.]+%\.$/)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Apply temperature" })).toBeNull();
   });
 });

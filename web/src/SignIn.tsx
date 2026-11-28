@@ -28,8 +28,7 @@ export default function SignIn({ again, onSignedIn }: { again: boolean; onSigned
         >
           <h3 className="modal-title" id="sign-in-title">Sign in</h3>
           <p className="muted">
-            {again ? "Your session has ended (it lasts 30 days, and ends when you log out or the server's token changes). " : ""}
-            This fewshot server needs its access token (the one it was started with, <code>fewshot serve --token</code>).
+            {again ? "Your session has ended. " : ""}Enter the token the server was started with.
           </p>
           <ErrorBox error={error} onClose={() => { setError(null); }} />
           <label>

@@ -6,7 +6,7 @@ import type { Uploads } from "./useUploads";
 import { THUMB_SIZE } from "./images";
 import Lightbox from "./Lightbox";
 import TagEditor, { type TagEdit } from "./TagEditor";
-import { ClassSelect, DropZone } from "./ui";
+import { ClassSelect, DropZone, EditIcon } from "./ui";
 import { progressText } from "./upload";
 
 interface Props {
@@ -36,7 +36,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
    * shows as it lands, and Cancel (or opening another task) stops the rest. A class takes one
    * upload at a time. */
   const upload = async (label: string, files: File[]) => {
-    if (uploads.slots[label]?.progress) { fail(`Still adding images to ${label}: wait for it or cancel it first.`); return; }
+    if (uploads.slots[label]?.progress) { fail(`Still uploading to ${label}.`); return; }
     await uploads.start(label, files, (fs, signal, group, t) => api.addExamples(t, label, fs, signal, group));
   };
   /** Run a mutation and show its result; resolves to whether it succeeded. */
@@ -121,7 +121,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
       ? pointed.current
       : task.classes.length === 1 ? task.classes[0].name : null;
     if (target) void upload(target, fs);
-    else fail("To paste images, first point at (or click in) the class they belong to.");
+    else fail("Point at a class to paste into it.");
   });
   // With examples ticked: 1-9 move them to that class, Delete removes them, Escape unticks.
   useShortcuts((e) => {
@@ -154,7 +154,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
         // From this page, or another tab (maybe another task): only this task's examples move.
         const mine = draggedIds(ids).filter((id) => labelOf.has(id));
         if (mine.length) void move(mine, c);
-        else fail("Only this task's examples can be dragged here.");
+        else fail("Only this task's examples can be dropped here.");
       } else if (e.dataTransfer.types.includes("Files")) {
         e.preventDefault(); // files dropped anywhere on the card, not only on its drop zone
         void filesFromDrop(e.dataTransfer).then((fs) => {
@@ -237,7 +237,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                 {task.classes.map((k, i) => <option key={k.name} value={k.name}>{i < 9 ? `${String(i + 1)} · ` : ""}{k.name}</option>)}
               </select>
               <button className="small ghost" onClick={() => { annotate(shownEx); }}>Tags and note</button>
-              <button className="small ghost danger" onClick={() => { void save(api.deleteExample(task.name, shownEx.id)); }}>Delete <kbd>Del</kbd></button>
+              <button className="small ghost danger" onClick={() => { void save(api.deleteExample(task.name, shownEx.id)); }}>Delete</button>
             </div>
           )}
         />
@@ -262,10 +262,10 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
           <button
             type="button"
             className="secondary"
-            title="Fill empty descriptions from the class names. CLIP uses them as text prompts."
+            title="Fill empty descriptions from the class names"
             onClick={() => {
               // Several templates, separated by "|", become several prompts per class.
-              const tpl = prompt("Description template ({} = class name; separate several with |). Naming the kind of thing helps, e.g. \"a photo of a {}, a type of bird\".", "a photo of a {} | a close-up photo of a {}")
+              const tpl = prompt("Description template. {} is the class name; | separates prompts.", "a photo of a {} | a close-up photo of a {}")
                 ?.split("|").map((x) => x.trim()).filter(Boolean).join("\n");
               if (tpl) void save(api.describe(task.name, tpl, false));
             }}
@@ -276,14 +276,11 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
       </form>
 
       {task.classes.length === 0 && (
-        <p className="hint">
-          Add at least two classes, then drop a few example images on each. One to five images per class is often enough.
-          {task.supports_text && " With CLIP, a class can also work from its text description alone."}
-        </p>
+        <p className="muted">No classes.</p>
       )}
       {task.examples.length > 0 && (
         <div className="row tag-filter">
-          <input type="search" className="search" value={query} placeholder="Search file names, tags, notes…" aria-label="Search examples"
+          <input type="search" className="search" value={query} placeholder="Search" aria-label="Search examples"
             onChange={(e) => { setQuery(e.target.value); setPicked(new Set()); }} />
           {allTags.length > 0 && (
             <label className="inline">
@@ -293,7 +290,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                 setPicked(new Set()); // bulk actions must not reach examples the filter hides
               }}>
                 <option value="">all examples</option>
-                {allTags.map((t) => <option key={t} value={t}>tagged “{t}”</option>)}
+                {allTags.map((t) => <option key={t} value={t}>tagged {t}</option>)}
               </select>
             </label>
           )}
@@ -316,12 +313,6 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
           )}
         </div>
       )}
-      {task.examples.length > 0 && selection.length === 0 && (
-        <p className="muted keys">
-          Drag a thumbnail onto another class to move it. Tick several (Shift+click for a range) to move or delete them
-          together; <kbd>1</kbd>–<kbd>9</kbd> then move them to that class. Paste (<kbd>Ctrl</kbd>+<kbd>V</kbd>) adds images to the class under the pointer.
-        </p>
-      )}
       {selection.length > 0 && (
         <div className="bulk-bar" role="toolbar" aria-label="Selected examples">
           <strong>{selection.length} selected</strong>
@@ -331,7 +322,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
           </select>
           <button className="small secondary" onClick={() => { tagSelection(selection); }}>Tag…</button>
           <button className="small danger" onClick={() => { void remove(selection); }}>Delete</button>
-          <button className="ghost small" onClick={() => { setPicked(new Set()); }}>Clear selection <kbd>Esc</kbd></button>
+          <button className="ghost small" onClick={() => { setPicked(new Set()); }}>Clear selection</button>
         </div>
       )}
 
@@ -358,9 +349,9 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
             <header>
               <button className="ghost small fold" aria-expanded={!folded.has(c.name)} aria-label={`${folded.has(c.name) ? "Expand" : "Collapse"} ${c.name}`}
                 onClick={() => { fold(c.name); }}>{folded.has(c.name) ? "▸" : "▾"}</button>
-              {ci < 9 && <kbd title={`Press ${String(ci + 1)} to move ticked examples here`}>{ci + 1}</kbd>}
+              {ci < 9 && <kbd title={`Press ${String(ci + 1)} to move selected examples here`}>{ci + 1}</kbd>}
               <h3>{c.name}</h3>
-              <span className="muted">{c.count} example{c.count === 1 ? "" : "s"}{filter || q ? ` (${String(list.length)} shown)` : ""}</span>
+              <span className="muted">{c.count} example{c.count === 1 ? "" : "s"}{filter || q ? `, ${String(list.length)} shown` : ""}</span>
               <span className="spacer" />
               {list.length > 0 && (
                 <button className="ghost small" onClick={() => {
@@ -369,7 +360,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                     list.forEach((e) => { if (allPicked) next.delete(e.id); else next.add(e.id); });
                     return next;
                   });
-                }}>{allPicked ? "Untick all" : "Tick all"}</button>
+                }}>{allPicked ? "Deselect all" : "Select all"}</button>
               )}
               {/* Not while images are uploaded to the class: its later batches would bring the old name back. */}
               <button className="ghost small" disabled={!!up} title={up ? "Wait for the upload to this class, or cancel it" : undefined} onClick={() => {
@@ -377,7 +368,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                 if (n && n !== c.name) void save(api.patchClass(task.name, c.name, { name: n }));
               }}>Rename</button>
               <button className="ghost small danger" disabled={!!up} title={up ? "Wait for the upload to this class, or cancel it" : undefined} onClick={() => {
-                if (confirm(`Delete class "${c.name}" and its ${String(c.count)} example(s)?`)) void save(api.deleteClass(task.name, c.name));
+                if (confirm(`Delete class ${c.name} and its ${String(c.count)} example${c.count === 1 ? "" : "s"}?`)) void save(api.deleteClass(task.name, c.name));
               }}>Delete</button>
             </header>
             {!folded.has(c.name) && task.supports_text && (
@@ -386,7 +377,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                 key={c.description}
                 defaultValue={c.description}
                 rows={Math.max(1, c.description.split("\n").length)}
-                placeholder="Text description used as a CLIP prompt, e.g. 'a photo of a cracked weld' (optional; one prompt per line, Shift+Enter for a new line)"
+                placeholder="Description (optional)"
                 onBlur={(e) => {
                   if (e.target.value !== c.description) void save(api.patchClass(task.name, c.name, { description: e.target.value }));
                 }}
@@ -405,11 +396,11 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                   className="secondary more"
                   onClick={() => { setShown((s) => ({ ...s, [c.name]: limit + PAGE * 4 })); }}
                 >
-                  Show more ({list.length - limit} hidden)
+                  Show {list.length - limit} more
                 </button>
               )}
               <DropZone compact disabled={!!up} onFiles={(fs) => { void upload(c.name, fs); }}>
-                {up ? `${up.stopping ? "Stopping" : "Uploading"} ${progressText(up)}…` : "+ Add images"}
+                {up ? `${up.stopping ? "Stopping" : "Uploading"} ${progressText(up)}…` : "Add images"}
               </DropZone>
               {up && <button className="ghost small" disabled={up.stopping} onClick={up.cancel}>Cancel upload</button>}
               <span className="sr-only" role="status">{up ? `${up.stopping ? "Stopping" : "Uploading"} to ${c.name}: ${progressText(up)}` : ""}</span>
@@ -510,7 +501,7 @@ const sameThumb = (a: ThumbProps, b: ThumbProps) => a.task === b.task && a.picke
 const Thumb = memo(function Thumb({ ex, task, picked, classes, on }: ThumbProps) {
   return (
     <figure className={`thumb ${picked ? "picked" : ""}`} draggable onDragStart={(e) => { on.dragStart(ex, e); }}>
-      <label className="pick" title="Tick to select (Shift+click for a range)">
+      <label className="pick" title="Shift+click selects a range">
         <input
           type="checkbox"
           checked={picked}
@@ -537,7 +528,7 @@ const Thumb = memo(function Thumb({ ex, task, picked, classes, on }: ThumbProps)
       />
       <figcaption>
         <ClassSelect value={ex.label} classes={classes} aria-label="Move to class" onPick={(label) => { on.relabel(ex, label); }} />
-        <button className="ghost small" aria-label="Tags and note" title="Tags and note" onClick={() => { on.annotate(ex); }}>✎</button>
+        <button className="ghost small" aria-label="Tags and note" title="Tags and note" onClick={() => { on.annotate(ex); }}><EditIcon /></button>
         <button className="ghost small danger" aria-label="Delete example" onClick={() => { on.remove(ex); }}>×</button>
       </figcaption>
     </figure>
