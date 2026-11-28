@@ -6,6 +6,7 @@ import contextlib
 import functools
 import http.client
 import ipaddress
+import logging
 import socket
 import threading
 import time
@@ -13,6 +14,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
+
+log = logging.getLogger(__name__)
+
+NOT_PUBLIC = "{host} doesn't resolve to a public address"  # nor at all: the two are told the same
 
 USER_AGENT = "fewshot/0.1"
 
@@ -51,16 +56,20 @@ def _resolve(host: str, port: int, timeout: float | None) -> list[Any]:
 def public_addresses(host: str, port: int, timeout: float | None = None) -> list[str]:
     """The addresses ``host`` resolves to (looked up for at most ``timeout`` seconds);
     ``ValueError`` unless every one is public, so a server can't be made to fetch from its own
-    network (SSRF)."""
+    network (SSRF). A name that doesn't resolve and one that resolves to a private address get
+    the same message, without the address: the caller learns neither which internal names exist
+    nor where they point (the server's log says, at INFO)."""
     try:
         infos = _resolve(host, port, timeout)
     except (socket.gaierror, UnicodeError) as e:
-        raise ValueError(f"Can't resolve {host}: {e}") from None
+        log.info("Refusing to fetch from %s: it doesn't resolve (%s)", host, e)
+        raise ValueError(NOT_PUBLIC.format(host=host)) from None
     addrs = []
     for info in infos:
         addr = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
         if not addr.is_global or not _embedded_ipv4_public(addr):
-            raise ValueError(f"{host} is not a public address ({addr})")
+            log.info("Refusing to fetch from %s: it resolves to %s, which isn't public", host, addr)
+            raise ValueError(NOT_PUBLIC.format(host=host))
         addrs.append(str(addr))
     return addrs
 

@@ -116,13 +116,13 @@ NAME_EXACT_CLASSES, NAME_PERMUTATIONS = 6, 999  # every order up to 6 classes (7
 
 
 def names_match(guess: Labels, truth: Labels, named: npt.NDArray[np.bool_], texts: int) -> bool:
-    """Whether text guesses ``guess`` of every example's class ``truth`` hit it, among the examples
-    of the classes described by their names (``named``), more often than chance at ``NAME_TEST_LEVEL``:
-    with ``NAME_PERMUTATION_CLASSES`` named classes or more by a permutation test over the classes
-    (``names_permutation_p``), as a class's examples go to the same name together; with fewer by a
-    one-sided binomial test over the examples, chance being the hit rate of guesses unrelated to the
-    images (one is class c as often as all the guesses are, so sending every image to the largest
-    class scores no better), or with every example in one class, one in the ``texts`` (with text)."""
+    """Whether text guesses ``guess`` of every example's class ``truth`` hit it, among the examples of
+    the classes described by their names (``named``), more often than chance at ``NAME_TEST_LEVEL``: with
+    ``NAME_PERMUTATION_CLASSES`` named classes or more by a permutation test over the classes, as a
+    class's examples go to the same name together; with fewer by a one-sided binomial test over the
+    examples, chance being the hit rate of guesses unrelated to the images (so sending every image to
+    the largest class scores no better), or with every example in one class, one in the ``texts``. That
+    passes codes more often than the level when a class's images look alike, on purpose (see the README)."""
     if len(np.unique(truth[named])) >= NAME_PERMUTATION_CLASSES:
         return names_permutation_p(guess[named], truth[named]) < NAME_TEST_LEVEL
     rate = np.bincount(guess, minlength=int(max(guess.max(), truth.max())) + 1) / len(guess)

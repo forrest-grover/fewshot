@@ -59,12 +59,12 @@ def test_fetch_url(server):
 
 def test_fetch_public_only(server, monkeypatch):
     """public_only refuses private hosts, and redirects are checked too."""
-    with pytest.raises(ValueError, match="not a public address"):
+    with pytest.raises(ValueError, match="doesn't resolve to a public address"):
         fetch.fetch_url(server + "/img", 10_000, public_only=True)
     real_check = fetch.check_public
     monkeypatch.setattr(fetch, "check_public",
                         lambda url, timeout=None: None if url.endswith("/redirect") else real_check(url, timeout))
-    with pytest.raises(ValueError, match="not a public address"):
+    with pytest.raises(ValueError, match="doesn't resolve to a public address"):
         fetch.fetch_url(server + "/redirect", 10_000, public_only=True)
 
 
@@ -80,8 +80,9 @@ def test_check_public(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", no_dns)
     fetch.check_public("http://8.8.8.8/x.png")
     for url, msg in (("ftp://8.8.8.8/x", "Not an http"), ("http:///x", "Not an http"),
-                     ("http://10.0.0.1/x", "not a public"), ("http://[::1]/x", "not a public"),
-                     ("http://no-such-host.invalid/x", "Can't resolve")):
+                     ("http://10.0.0.1/x", "^10.0.0.1 doesn't resolve to a public address$"),
+                     ("http://[::1]/x", "^::1 doesn't resolve to a public address$"),
+                     ("http://no-such-host.invalid/x", "^no-such-host.invalid doesn't resolve to a public address$")):
         with pytest.raises(ValueError, match=msg):
             fetch.check_public(url)
     assert fetch.is_url("HTTPS://x")
@@ -94,7 +95,7 @@ def test_nat64_and_mapped_private_addresses_are_refused(monkeypatch):
         return lambda host, port, *a, **k: [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (ip, port, 0, 0))]
 
     monkeypatch.setattr(socket, "getaddrinfo", answer("64:ff9b::7f00:1"))
-    with pytest.raises(ValueError, match="not a public address"):
+    with pytest.raises(ValueError, match="doesn't resolve to a public address"):
         fetch.public_addresses("nat64.test", 80)
     monkeypatch.setattr(socket, "getaddrinfo", answer("64:ff9b::808:808"))  # 8.8.8.8
     assert fetch.public_addresses("nat64.test", 80) == ["64:ff9b::808:808"]
@@ -130,7 +131,7 @@ def _resolves_to(monkeypatch, ip):
 def test_every_kind_of_non_public_address_is_refused(monkeypatch, ip):
     """Anything but a globally routable address is refused, not just private and loopback ones."""
     _resolves_to(monkeypatch, ip)
-    with pytest.raises(ValueError, match="not a public address"):
+    with pytest.raises(ValueError, match="doesn't resolve to a public address"):
         fetch.public_addresses("inside.test", 80)
 
 
@@ -168,7 +169,7 @@ def test_fetch_refuses_dns_rebinding(server, monkeypatch):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers), p))]
 
     monkeypatch.setattr(socket, "getaddrinfo", rebinding)
-    with pytest.raises(ValueError, match="not a public address"):
+    with pytest.raises(ValueError, match="doesn't resolve to a public address"):
         fetch.fetch_url(f"http://rebind.test:{port}/img", 10_000, public_only=True)
 
 
@@ -315,14 +316,26 @@ def test_timeout_bounds_host_name_lookups(monkeypatch, pinned):
     assert len(calls) == (2 if pinned else 1)
 
 
-def test_lookup_errors_reach_the_caller(monkeypatch):
-    """A lookup that fails (with a timeout set) is reported as for one without."""
+def test_lookup_errors_reach_the_caller(monkeypatch, caplog):
+    """A lookup that fails (with a timeout set) is told as a private address is, so a caller can't
+    tell which internal names exist; the log says why."""
     def fail(*_a, **_k):
         raise socket.gaierror(-2, "Name or service not known")
 
     monkeypatch.setattr(socket, "getaddrinfo", fail)
-    with pytest.raises(ValueError, match=r"Can't resolve nowhere\.test: .*not known"):
+    caplog.set_level("INFO", "fewshot.fetch")
+    with pytest.raises(ValueError, match=r"^nowhere\.test doesn't resolve to a public address$"):
         fetch.public_addresses("nowhere.test", 80, timeout=5)
+    assert "nowhere.test: it doesn't resolve ([Errno -2] Name or service not known)" in caplog.text
+
+
+def test_a_private_address_is_not_told(monkeypatch, caplog):
+    """The message for a name that resolves to a private address doesn't give the address; the log does."""
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [(socket.AF_INET, 1, 6, "", ("10.1.2.3", 80))])
+    caplog.set_level("INFO", "fewshot.fetch")
+    with pytest.raises(ValueError, match=r"^db\.internal doesn't resolve to a public address$"):
+        fetch.public_addresses("db.internal", 80)
+    assert "db.internal: it resolves to 10.1.2.3, which isn't public" in caplog.text
 
 
 def test_deadline_shuts_late_sockets_at_once():
