@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { api, type DuplicatePair, type ModelInfo, type TaskDetail } from "./api";
 import Compare from "./Compare";
 import { downloadCsv } from "./csv";
-import { pct } from "./format";
+import { pct, prob, sim, thr } from "./format";
 import { Gate, type SetFor } from "./state";
 import Lightbox from "./Lightbox";
 import { NO_EVAL, type CompareRun, type EvalRun } from "./runs";
@@ -165,15 +165,15 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
                     <td>{c}</td><td>{m.support}</td><td>{pct(m.recall)}</td><td>{pct(m.precision)}</td>
                     <td>
                       {own === null
-                        ? <span className="muted" title="The task's reject threshold applies">{task.reject_below?.toFixed(3) ?? "none"}</span>
-                        : <span className="row">{own.toFixed(3)}
+                        ? <span className="muted" title="The task's reject threshold applies">{task.reject_below == null ? "none" : thr(task.reject_below)}</span>
+                        : <span className="row">{thr(own)}
                             <button className="ghost small" title="Use the task's threshold for this class"
                               onClick={() => { void setThreshold(api.setClassThresholds(task.name, { [c]: null })); }}>Clear</button>
                           </span>}
                     </td>
                     <td>
                       {suggested === undefined ? <span className="muted">–</span> : (
-                        <span className="row">{suggested.toFixed(3)}
+                        <span className="row">{thr(suggested)}
                           {own !== suggested && exists(c) && (
                             <button className="ghost small" onClick={() => { void setThreshold(api.setClassThresholds(task.name, { [c]: suggested })); }}>Apply</button>
                           )}
@@ -235,7 +235,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
                         onClick={() => { setViewing(i); }}
                         role="button" onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setViewing(i); } }} />
                       <figcaption className="col">
-                        <span><b>{m.true}</b>{m.correct ? " ✓" : ` → ${m.pred}`} ({pct(m.confidence)})</span>
+                        <span><b>{m.true}</b>{m.correct ? " ✓" : ` → ${m.pred}`} ({prob(m.confidence)})</span>
                         {exists && exists.label === m.true ? (
                           <span className="row">
                             {m.true !== m.pred && <button className="small secondary" onClick={() => { void fix(api.relabel(task.name, m.id, m.pred)); }}>Relabel as {m.pred}</button>}
@@ -261,7 +261,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
         <Lightbox
           items={listed.map((m) => ({
             url: api.imageUrl(task.name, m.id, 1024), title: m.correct ? `${m.true} ✓` : `${m.true} → predicted ${m.pred}`,
-            details: [`Confidence ${pct(m.confidence)}, similarity ${m.similarity.toFixed(3)}`],
+            details: [`Confidence ${prob(m.confidence)}, similarity ${sim(m.similarity)}`],
           }))}
           index={Math.min(viewing, listed.length - 1)} onIndex={setViewing} onClose={() => { setViewing(null); }} />
       )}

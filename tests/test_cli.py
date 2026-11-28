@@ -936,6 +936,14 @@ def test_csv_cells_that_look_like_formulas_stay_text(run, task, tmp_path):
         "-0.1235", "-1e-5", "'-x", "'+1", "'\tx", "a=b", -2, "true"]
 
 
+def test_csv_cells_with_a_semicolon_are_quoted():
+    """A cell with ; is quoted, as the web UI quotes it, so a spreadsheet using ; as its separator
+    keeps it whole (and can't read the part after the ; as a formula); the line still parses as CSV."""
+    line = cli_common.csv_line(["a.png", "cat;=1+1", 'say "hi"', None, 0.5, False])
+    assert line == 'a.png,"cat;=1+1","say ""hi""",,0.5,false'
+    assert next(csv.reader([line])) == ["a.png", "cat;=1+1", 'say "hi"', "", "0.5", "false"]
+
+
 def test_csv_booleans_are_lowercase(run, task, tmp_path):
     """CSV output writes booleans as true/false."""
     q = tmp_path / "q.png"

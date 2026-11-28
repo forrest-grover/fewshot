@@ -963,12 +963,24 @@ def _seg(s: str) -> str:
 
 
 def _text(s: str) -> str:
-    """``s`` as valid Unicode: a file name that isn't UTF-8 (its bytes escaped as lone surrogates)
-    has each such byte replaced by U+FFFD."""
+    """``s`` as valid Unicode: a file name that isn't UTF-8 (bytes escaped as lone surrogates) is
+    read as Windows-1252, as the server reads such names (``fewshot.folders.readable_name``)."""
     try:
-        return s.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        raw = s.encode("utf-8", "surrogateescape")
     except UnicodeEncodeError:  # a surrogate not from a file name's bytes
         return s.encode("utf-8", "replace").decode("utf-8")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "".join(_byte_text(b) for b in raw)
+
+
+def _byte_text(byte: int) -> str:
+    """One byte as Windows-1252 reads it, or as Latin-1 where Windows-1252 has no character."""
+    try:
+        return bytes([byte]).decode("cp1252")
+    except UnicodeDecodeError:
+        return chr(byte)
 
 
 def _multipart(fields: dict[str, str], files: Sequence[tuple[str, bytes]]) -> tuple[bytes, str]:

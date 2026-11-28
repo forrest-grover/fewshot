@@ -85,13 +85,20 @@ class TaskEvaluations:
             log.warning("%s: the comparison couldn't be kept: %s", self.path, os_reason(e))
 
     def _carry_evaluation(self, before: int) -> None:
-        """After a change that evaluation doesn't measure (reject thresholds), an evaluation of
-        revision ``before`` still describes the task: move it (headline and report) to the new
-        revision, so it doesn't show as out of date. Call inside ``_writing``, after ``_save``."""
-        for name in ("eval.json", "eval-report.json"):
+        """After a change that evaluation doesn't measure (reject thresholds), an evaluation or
+        comparison of revision ``before`` still describes the task: move it (headline, report, the
+        newest history entry and the comparison) to the new revision, so it doesn't show as out of
+        date. Call inside ``_writing``, after ``_save``."""
+        now = self.config.revision
+        for name in ("eval.json", "eval-report.json", "compare.json"):
             ev = _read_json(self.path / name)
             if isinstance(ev, dict) and ev.get("revision") == before:
-                _write_atomic(self.path / name, json.dumps({**ev, "revision": self.config.revision}).encode())
+                _write_atomic(self.path / name, json.dumps({**ev, "revision": now}).encode())
+        history = _read_json(self.path / "eval-history.json")
+        if (isinstance(history, list) and history and isinstance(history[-1], dict)
+                and history[-1].get("revision") == before):
+            _write_atomic(self.path / "eval-history.json",
+                          json.dumps([*history[:-1], {**history[-1], "revision": now}]).encode())
 
     def last_evaluation(self) -> dict[str, Any] | None:
         """The headline ``record_evaluation`` last stored, or None."""

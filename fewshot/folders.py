@@ -7,6 +7,7 @@ so they never become classes or images.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .images import IMAGE_EXTS
@@ -18,12 +19,26 @@ SYSTEM_NAMES = {"__MACOSX", "@eaDir", "$RECYCLE.BIN", "System Volume Information
 
 def readable_name(name: str) -> str:
     """``name`` (a file or folder name) as valid Unicode: on Linux a name that isn't UTF-8 comes
-    with its bytes escaped as lone surrogates, which can't be saved in task.json or sent; each
-    such byte becomes U+FFFD (a name written in Latin-1 keeps its ASCII letters)."""
+    with its bytes escaped as lone surrogates, which can't be saved in task.json or sent. Such a
+    name is nearly always in a Windows code page (a zip made on Windows), so it is read as
+    Windows-1252 ("caf\\xe9" is "café"), and the five bytes that leaves undefined as Latin-1:
+    every byte stays one character, so different names stay different."""
     try:
-        return name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        raw = name.encode("utf-8", "surrogateescape")
     except UnicodeEncodeError:  # a surrogate not from a file name's bytes
         return name.encode("utf-8", "replace").decode("utf-8")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "".join(_cp1252(b) for b in raw)
+
+
+def _cp1252(byte: int) -> str:
+    """One byte as Windows-1252 reads it, or as Latin-1 where Windows-1252 has no character."""
+    try:
+        return bytes([byte]).decode("cp1252")
+    except UnicodeDecodeError:
+        return chr(byte)
 
 
 def skipped(path: Path) -> bool:
@@ -44,12 +59,19 @@ def image_files(folder: Path, recursive: bool = False) -> list[Path]:
 def class_folders(folder: Path, shots: int | None = None) -> dict[str, list[Path]]:
     """Each class folder of ``folder`` (``<folder>/<class>/<image>``) mapped to its sorted image
     files, at most ``shots`` of them; classes without images are left out. A folder name that
-    isn't UTF-8 is read as by ``readable_name``."""
-    out = {}
+    isn't UTF-8 is read as by ``readable_name``; if two folders then have the same name (one in a
+    Windows code page, one in UTF-8), ``ValueError`` names both, rather than one being dropped."""
+    out: dict[str, list[Path]] = {}
+    seen: dict[str, Path] = {}
     for d in sorted(p for p in folder.iterdir() if p.is_dir() and not skipped(p)):
         files = image_files(d)[:shots]
-        if files:
-            out[readable_name(d.name)] = files
+        if not files:
+            continue
+        name = readable_name(d.name)
+        if name in seen:
+            raise ValueError(f"Folders {os.fsencode(seen[name].name)!r} and {os.fsencode(d.name)!r} both read as "
+                             f"class {name!r} (one of the names isn't UTF-8): rename one of them")
+        seen[name], out[name] = d, files
     return out
 
 

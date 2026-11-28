@@ -5341,13 +5341,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description The image file as stored (image/*, or application/octet-stream for a type not served as an image), or with size a JPEG thumbnail */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/octet-stream": string;
+                    "image/*": string;
                 };
             };
             /** @description Well-formed, but can't be done as asked (an unreadable image, a bad name) */

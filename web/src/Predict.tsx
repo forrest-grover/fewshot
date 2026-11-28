@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { api, type Prediction, type TaskDetail } from "./api";
 import { downloadCsv } from "./csv";
 import { usePasteImages } from "./files";
+import { REJECT_HELP, sim, SIM_HELP } from "./format";
 import { useShortcuts } from "./keys";
 import { usePredictResults, type Item, type Results } from "./predictResults";
 import { shrinkImages } from "./images";
@@ -234,11 +235,11 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
               <Preview it={it} />
               <div className="result-body">
                 <div className="result-head">
-                  <strong className={it.pred.rejected ? "unknown" : ""}>
+                  <strong className={it.pred.rejected ? "unknown" : ""} title={it.pred.rejected ? REJECT_HELP : undefined}>
                     {it.pred.rejected ? `Unknown (closest: ${it.pred.top_label ?? "?"})` : it.pred.label}
                   </strong>
-                  <span className="muted" title="Cosine similarity to the closest prototype or example. Low values suggest the image fits none of the classes.">
-                    sim {it.pred.similarity?.toFixed(3) ?? "–"}
+                  <span className="muted" title={SIM_HELP}>
+                    sim {sim(it.pred.similarity)}
                   </span>
                 </div>
                 <div className="muted file">{it.name}</div>
@@ -254,7 +255,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
                     {it.pred.evidence.map((e) => (
                       <figure key={e.id}>
                         <img className="evidence-img" src={api.imageUrl(task.name, e.id, 96)} alt={`${e.label} example`} loading="lazy" />
-                        <figcaption className="evidence-caption">{e.label} · {e.similarity.toFixed(2)}</figcaption>
+                        <figcaption className="evidence-caption">{e.label} · {sim(e.similarity)}</figcaption>
                       </figure>
                     ))}
                   </div>

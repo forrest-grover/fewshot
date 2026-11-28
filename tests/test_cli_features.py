@@ -260,21 +260,21 @@ def _not_utf8(folder, raw: bytes):
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="APFS refuses names that aren't UTF-8")
 def test_names_that_arent_utf8(run, task, root, tmp_path):
-    """Files and class folders whose names aren't UTF-8 are added and imported (each bad byte read
-    as U+FFFD) rather than failing the save and losing the batch; such a class name given on the
+    """Files and class folders whose names aren't UTF-8 are added and imported (read as
+    Windows-1252) rather than failing the save and losing the batch; such a class name given on the
     command line is refused; --from-file lists naming such files are read."""
     odd = _not_utf8(tmp_path, b"q\xfe.png")
     odd.write_bytes(png(RED, noise=15, seed=40))
     r = run("add", task, "red", odd)
     assert r.exit_code == 0, r.output
-    assert "q�.png" in {e.source for e in Workspace(root).get(task).config.examples}
+    assert "qþ.png" in {e.source for e in Workspace(root).get(task).config.examples}
     folder = tmp_path / "classes"
     for name, rgb in ((b"a", RED), (b"cl\xe9", BLUE)):
         (folder / os.fsdecode(name)).mkdir(parents=True)
         (folder / os.fsdecode(name) / os.fsdecode(b"x\xff.png")).write_bytes(png(rgb, noise=15, seed=41))
     r = run("import", task, folder)
     assert (r.exit_code, "Imported 2 images" in r.output) == (0, True)
-    assert "cl�" in Workspace(root).get(task).class_names()
+    assert "clé" in Workspace(root).get(task).class_names()
     r = run("add", task, os.fsdecode(b"c\xfe"), odd)
     assert (r.exit_code, "isn't valid UTF-8" in r.output) == (1, True)
     listed = tmp_path / "list.txt"
@@ -283,6 +283,23 @@ def test_names_that_arent_utf8(run, task, root, tmp_path):
     assert r.exit_code == 0, r.output
     assert Workspace(root).get(task).add_examples_from_dir(str(folder)) == 2  # a str folder too
     assert readable_name("\ud800") == "?"  # a lone surrogate not from a file name's bytes
+    assert readable_name(os.fsdecode(b"a\x81\x80")) == "a\x81€"  # undefined in Windows-1252: Latin-1
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="APFS refuses names that aren't UTF-8")
+def test_folders_that_read_as_the_same_class_are_refused(run, task, tmp_path):
+    """Two class folders with different names that read as one (Windows-1252 "caf\\xe9" and UTF-8
+    "café") are refused, naming both, instead of one replacing the other; distinct ones aren't."""
+    folder = tmp_path / "classes"
+    for i, name in enumerate((b"caf\xe9", b"caf\xe8")):
+        (folder / os.fsdecode(name)).mkdir(parents=True)
+        (folder / os.fsdecode(name) / "x.png").write_bytes(png(RED, noise=15, seed=50 + i))
+    r = run("import", task, folder, "--new-class")
+    assert (r.exit_code, "Imported 2 images" in r.output) == (0, True), r.output
+    (folder / "café").mkdir()
+    (folder / "café" / "x.png").write_bytes(png(BLUE, noise=15, seed=60))
+    r = run("import", task, folder, "--new-class")
+    assert (r.exit_code, "both read as class 'café'" in r.output) == (1, True), repr(r.exception)
 
 
 def test_names_that_arent_utf8_are_printed_as_their_bytes(monkeypatch):

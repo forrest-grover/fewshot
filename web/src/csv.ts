@@ -5,11 +5,13 @@ const PLAIN_NUMBER = /^-?\d+(\.\d+)?(e[-+]?\d+)?$/i;
 
 /** One CSV cell. A text cell that a spreadsheet would read as a formula (starting with = + - @,
  * tab or carriage return, as a file name or class name might) gets a leading ' so it stays text;
- * a plain negative number doesn't, so it stays a number. */
+ * a plain negative number doesn't, so it stays a number. A cell with a ; is quoted too (as are
+ * those with a comma, quote or line break): a spreadsheet set to use ; as the separator (as in
+ * much of Europe) would otherwise split it, and the part after the ; might start a formula. */
 export function csvCell(v: Cell): string {
   let s = v === null ? "" : String(v);
   if (typeof v === "string" && /^[=+\-@\t\r]/.test(s) && !PLAIN_NUMBER.test(s)) s = `'${s}`;
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return /[",;\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 /** ``rows`` (the first is the header) as CSV text. */

@@ -604,8 +604,14 @@ def _image(srv: Server, name: str, eid: str, size: int | None) -> FileResponse |
     return Response(data, media_type="image/jpeg", headers={**CACHE_FOREVER, **IMAGE_HEADERS})
 
 
-@router.get("/api/tasks/{name}/examples/{eid}/image", response_model=None, tags=["examples"],
-            summary="Get an example's image or thumbnail")
+IMAGE_BYTES = {"schema": {"type": "string", "format": "binary"}}
+
+
+@router.get("/api/tasks/{name}/examples/{eid}/image", response_model=None, response_class=Response, tags=["examples"],
+            summary="Get an example's image or thumbnail", responses={200: {
+                "description": "The image file as stored (image/*, or application/octet-stream for a type not "
+                               "served as an image), or with size a JPEG thumbnail",
+                "content": {"image/*": IMAGE_BYTES, "application/octet-stream": IMAGE_BYTES}}})
 async def example_image(srv: Srv, name: str, eid: str,
                         size: int | None = Query(None, ge=16, le=2048)) -> FileResponse | Response:
     """Serve an example's image file, or with ``size`` a JPEG scaled down to fit in that many pixels."""

@@ -6,6 +6,7 @@ describe("csvCell", () => {
     expect(csvCell("a,b")).toBe('"a,b"');
     expect(csvCell('say "hi"')).toBe('"say ""hi"""');
     expect(csvCell("x\ny")).toBe('"x\ny"');
+    expect(csvCell("cat;=1+1")).toBe('"cat;=1+1"'); // one cell where ; separates cells, too
   });
 
   it("writes numbers, booleans and null as they are", () => {

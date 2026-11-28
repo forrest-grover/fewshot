@@ -49,7 +49,7 @@ describe("live regions and labels", () => {
       prediction: { label: "cat", labels: ["cat"], top_label: "cat", rejected: false, confidence: 0.8, similarity: 0.5, scores: {}, evidence: [], error: null } };
     vi.spyOn(api, "inbox").mockResolvedValue({ items: [entry], total: 1, offset: 0 });
     render(<Inbox task={{ ...pets, inbox_count: 1 }} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
-    const card = await screen.findByRole("article", { name: "a.jpg: suggested cat, 80.0%" });
+    const card = await screen.findByRole("article", { name: "a.jpg: suggested cat, 80%" });
     expect(card.getAttribute("aria-current")).toBe("true");
   });
 });

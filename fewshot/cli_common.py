@@ -4,7 +4,6 @@ task lookup, inputs and output."""
 from __future__ import annotations
 
 import contextlib
-import csv
 import json
 import logging
 import os
@@ -525,10 +524,19 @@ def csv_cell(v: Any) -> Any:
     return v
 
 
+def csv_line(cells: list[Any]) -> str:
+    """One CSV line of ``cells`` (see ``csv_cell``), quoted as the web UI quotes them: a cell with
+    a comma, quote, line break or ; (which a spreadsheet set to use ; as the separator would split,
+    and whose part after it might start a formula) is quoted, its quotes doubled."""
+    out = []
+    for v in cells:
+        s = "" if v is None else str(csv_cell(v))
+        out.append(f'"{s.replace(chr(34), chr(34) * 2)}"' if any(c in s for c in '",;\n\r') else s)
+    return ",".join(out)
+
+
 def write_csv(header: list[str], rows: list[list[Any]], with_header: bool = True) -> None:
-    """Print ``rows`` as CSV, after ``header`` unless ``with_header`` is False; see ``csv_cell``
+    """Print ``rows`` as CSV, after ``header`` unless ``with_header`` is False; see ``csv_line``
     for how cells are written."""
-    w = csv.writer(sys.stdout, lineterminator="\n")
-    if with_header:
-        w.writerow(header)
-    w.writerows([csv_cell(v) for v in row] for row in rows)
+    for row in [header] * with_header + rows:
+        sys.stdout.write(csv_line(row) + "\n")

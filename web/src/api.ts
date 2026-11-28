@@ -53,8 +53,11 @@ export type Problem = S["Problem"];
 
 /** A request the server answered with an error status; ``code`` is the problem's stable code
  * (such as TASK_NOT_FOUND or CLASS_NAME_NEAR_MISS), when the server gave one. */
+/** A failed request: its status, the problem's ``detail`` as the message and its ``code``, and,
+ * for an upload refused as a whole (400 NO_IMAGES_ADDED), why each file was (``fileErrors``). */
 export class HttpError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string,
+    readonly fileErrors: { file: string | null; error: string }[] = []) { super(message); }
 }
 
 async function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -73,14 +76,21 @@ async function req<T>(method: string, url: string, body?: unknown, signal?: Abor
   if (!r.ok) {
     let msg = `${String(r.status)} ${r.statusText}`;
     let code: string | undefined;
+    let fileErrors: { file: string | null; error: string }[] = [];
     try {
       // Error bodies are problems ({code, detail, ...}, detail one line); anything else (a
       // proxy's page) falls back to the status line.
-      const body = (await r.json()) as Partial<Problem> | null;
+      const body = (await r.json()) as (Partial<Problem> & { errors?: unknown }) | null;
       if (typeof body?.detail === "string") msg = body.detail;
       code = body?.code;
+      // An upload's per-file reasons ({file, error}); a 422's ``errors`` are of another shape.
+      if (Array.isArray(body?.errors)) {
+        fileErrors = (body.errors as { file?: unknown; error?: unknown }[])
+          .filter((x) => typeof x.error === "string")
+          .map((x) => ({ file: typeof x.file === "string" ? x.file : null, error: x.error as string }));
+      }
     } catch { /* not JSON */ }
-    throw new HttpError(r.status, msg, code);
+    throw new HttpError(r.status, msg, code, fileErrors);
   }
   // The server's response schemas are mirrored by the interfaces above; this is the one untyped boundary.
   return r.status === 204 ? (undefined as T) : ((await r.json()) as T);

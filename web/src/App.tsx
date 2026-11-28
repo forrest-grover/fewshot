@@ -379,6 +379,7 @@ export default function App() {
               {route.tab === "settings" && (
                 <Settings task={task} models={models} setTask={updateTask} run={run} onDeleted={() => { evals.setFor(task.name)(null); compares.setFor(task.name)(null); void refreshTasks(); go(null); }}
                   onDuplicated={(t) => { void refreshTasks(); go(t.name); }}
+                  onRenaming={(done) => { exampleUploads.renaming(done); inboxUploads.renaming(done); }}
                   onRenamed={(t) => {
                     // Results, and uploads in progress, move with the task to its new name.
                     predictState.rename(t.name);

@@ -24,6 +24,7 @@ from .cli_common import (
     examples,
     expand,
     fail,
+    fail_on,
     finish_adding,
     get_task,
     moved_text,
@@ -110,11 +111,14 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
     if not folder.is_dir():
         fail(f"Not a directory: {folder}")
     before, classes = len(t.config.examples), t.class_names()
-    if not new_class:
-        _check_folder_names(t, folder, shots)
     _FLAGS.interrupt_note = f"images stored before it are kept (`fewshot undo {name}` takes them back)"
-    with progress("Importing") as update:
-        o = outcome(services.import_folder(t, folder, shots, update))
+    try:  # folders whose names read as the same class are refused (see ``class_folders``)
+        if not new_class:
+            _check_folder_names(t, folder, shots)
+        with progress("Importing") as update:
+            o = outcome(services.import_folder(t, folder, shots, update))
+    except ValueError as e:
+        fail_on(e, name)
     if o.added == 0 and o.failed == 0 and o.skipped == 0:
         fail(f"No images were imported; expected {folder}/<class>/<image>")
     if created := [c for c in t.class_names() if c not in classes]:

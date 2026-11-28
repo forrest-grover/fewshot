@@ -822,7 +822,7 @@ def _shared_precision(Z: Scores, y: Labels, mu: Scores, n: Scores, m: int  # pyl
     shrinkage target's scale nu, and the leave-one-out downdate (see ``_GDALeaveOneOut``) for the
     first ``m`` rows, or None when there is no spread to estimate (then the covariance is nu*I)."""
     D, dof = Z.shape[1], len(Z) - len(mu)
-    if dof <= 1:  # isotropic, i.e. nearest class mean
+    if dof <= 1:  # nearest class mean: g = D/(D+1) is about 1, and leave-one-out would have no dof left
         return np.eye(D) * D, 1.0 / D, None
     scatter = (Z - mu[y]).T @ (Z - mu[y])
     nu = max(float(np.trace(scatter)) / dof / D, 1e-8)  # identical examples: no spread

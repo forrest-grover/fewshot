@@ -6,7 +6,7 @@ export const pct = (v: number | null | undefined) => (v == null ? "–" : `${(v 
 /** A probability (a prediction's relative score): two significant digits, and ">99%" or "<1%" at
  * the ends, so an image that fits no class well never shows as "100.0%". */
 export function prob(v: number | null | undefined): string {
-  if (v == null) return "–";
+  if (v == null || Number.isNaN(v)) return "–";
   const p = v * 100;
   if (p > 99) return ">99%";
   if (p < 1) return p <= 0 ? "0%" : "<1%";

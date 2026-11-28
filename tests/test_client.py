@@ -350,11 +350,12 @@ def test_a_batch_too_large_for_the_server_doesnt_lose_the_others(small_server):
 
 
 def test_names_that_arent_utf8_are_sent():
-    """A file name that isn't UTF-8 (escaped as lone surrogates) goes into the form with U+FFFD."""
+    """A file name that isn't UTF-8 (escaped as lone surrogates) goes into the form read as Windows-1252."""
     body, _ = fewshot.client._multipart({"label": "caf\udce9"}, [("caf\udce9.png", b"x")])  # pylint: disable=protected-access
-    assert 'filename="caf�.png"'.encode() in body
-    assert "caf�\r\n".encode() in body
+    assert 'filename="café.png"'.encode() in body
+    assert "café\r\n".encode() in body
     assert fewshot.client._text("\ud800") == "?"  # pylint: disable=protected-access  # not from a file name
+    assert fewshot.client._text("a\udc81\udc80") == "a\x81€"  # pylint: disable=protected-access  # undefined: Latin-1
 
 
 # ---- configuration, images, paging, jobs and types -------------------------------------------

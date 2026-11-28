@@ -15,6 +15,16 @@ describe("api errors", () => {
       [404, "TASK_NOT_FOUND", "No task 'pest'; did you mean 'pets'?"]);
   });
 
+  it("keeps an upload's per-file reasons, and not a 422's errors", async () => {
+    const refused = { status: 400, code: "NO_IMAGES_ADDED", detail: "No images were added",
+      errors: [{ file: "a.tif", error: "unreadable" }, { file: null, error: "empty" }] };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify(refused), { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 422, detail: "1 problem", errors: [{ pointer: "/x", detail: "bad" }] }), { status: 422 }));
+    const e = (await api.tasks().catch((x: unknown) => x)) as HttpError;
+    expect(e.fileErrors).toEqual([{ file: "a.tif", error: "unreadable" }, { file: null, error: "empty" }]);
+    expect(((await api.tasks().catch((x: unknown) => x)) as HttpError).fileErrors).toEqual([]);
+  });
+
   it("falls back to the status line for a body that isn't a problem", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<html>bad gateway</html>", { status: 502, statusText: "Bad Gateway" }));
     const e = (await api.tasks().catch((x: unknown) => x)) as HttpError;

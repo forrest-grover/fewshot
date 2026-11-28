@@ -3,7 +3,9 @@ after that point, and what a failure on either side of it leaves behind."""
 
 import multiprocessing
 import os
+import shutil
 import threading
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -214,6 +216,24 @@ def test_gc_spares_a_folder_still_being_built(ws, monkeypatch):
         assert p.exists()
     assert ws.gc()["folders"] == 1
     assert not p.exists()
+
+
+def test_a_task_being_deleted_is_locked_until_it_is_gone(ws, monkeypatch):
+    """gc running while a delete removes the task's .trash- folder leaves it alone: the delete
+    finishes and releases the task's stored images (it failed, leaving them, when gc got there first)."""
+    monkeypatch.setattr(store, "STALE_SECONDS", -1)  # every leftover counts as old, as a task last changed long ago
+    ws.create("t").add_example(png(RED, noise=15, seed=1), "red")
+    seen: dict[str, int] = {}
+    real = shutil.rmtree
+
+    def gc_first(path, *args, **kw):
+        if Path(path).name.startswith(".trash-") and not seen:  # the delete's: gc runs now
+            seen["gc"] = sum(fsutil.reclaim(p, store.STALE_SECONDS) for p in (ws.root / "tasks").iterdir())
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(shutil, "rmtree", gc_first)
+    ws.delete("t")
+    assert (seen["gc"], list((ws.root / "tasks").iterdir()), list(ws.blobs.glob("*/*"))) == (0, [], [])
 
 
 def test_duplicate_is_locked_while_built(ws, monkeypatch):

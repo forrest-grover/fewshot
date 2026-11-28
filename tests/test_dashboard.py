@@ -78,12 +78,15 @@ def test_evaluation_report_and_history(ws, monkeypatch):
 
 
 def test_thresholds_carry_the_evaluation_report(ws):
-    """A change evaluation doesn't measure moves the headline and the report to the new revision."""
+    """A change evaluation doesn't measure moves the headline, report, newest history entry and
+    comparison to the new revision."""
     t = _task(ws)
     rev = t.config.revision
     t.record_evaluation({"revision": rev, "accuracy": 1.0})
+    t.record_comparison({"revision": rev, "best": "fake:color"})
     t.update_settings(reject_below=0.5)
     assert t.last_evaluation()["revision"] == t.evaluation_report()["revision"] == t.config.revision != rev
+    assert t.last_comparison()["revision"] == t.evaluation_history()[-1]["revision"] == t.config.revision
     (t.path / "eval-report.json").write_text("[]")
     t.set_class_thresholds({"red": 0.4})
     assert t.last_evaluation()["revision"] == t.config.revision

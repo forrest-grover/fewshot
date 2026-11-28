@@ -5,6 +5,8 @@ import { afterSave, formOf, pickClassifier, settingsPatch, type Edits, type Sett
 interface Props {
   task: TaskDetail; models: ModelInfo | null; setTask: (t: TaskDetail) => void;
   run: <T>(p: Promise<T>) => Promise<T | undefined>; onDeleted: () => void; onRenamed: (t: TaskDetail) => void;
+  /** Told of a rename as it starts, with a promise that settles once it is made and applied. */
+  onRenaming?: (done: Promise<unknown>) => void;
   onDuplicated: (t: TaskDetail) => void;
 }
 
@@ -17,7 +19,7 @@ const PARAMS: Record<string, { key: string; label: string; help: string; def: nu
   logreg: [{ key: "C", label: "C", help: "Inverse regularisation strength (default 10)", def: 10 }],
 };
 
-export default function Settings({ task, models, setTask, run, onDeleted, onRenamed, onDuplicated }: Props) {
+export default function Settings({ task, models, setTask, run, onDeleted, onRenamed, onRenaming, onDuplicated }: Props) {
   // Only fields the user changed are held here; the rest show the saved task as it is now.
   const [edits, setEdits] = useState<Edits>({});
   const [newName, setNewName] = useState(task.name);
@@ -156,7 +158,9 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
       <hr />
       <form className="row" onSubmit={(e) => {
         e.preventDefault();
-        void run(api.rename(task.name, newName.trim())).then((t) => { if (t) onRenamed(t); });
+        const done = run(api.rename(task.name, newName.trim())).then((t) => { if (t) onRenamed(t); });
+        onRenaming?.(done); // uploads to the task wait for it, rather than be sent to the old name
+        void done;
       }}>
         <label className="grow">
           <span>Task name</span>

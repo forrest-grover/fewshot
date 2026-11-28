@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import os
 from typing import Any
 
 import pytest
@@ -448,12 +449,26 @@ def test_path_like_class_names_are_refused(client, task, label):
 
 
 def test_corrupt_task_is_skipped_and_reported(client, task, tmp_path):
-    """A broken task.json is left out of the list and is a 404 with the reason."""
+    """A broken task.json is left out of the list and is a 404 with the reason, which names the
+    file within the task but not where the workspace is on the server."""
     (tmp_path / "ws" / "tasks" / task / "task.json").write_text("{not json")
     assert client.get("/api/tasks").json() == []
     r = client.get(f"/api/tasks/{task}")
     assert r.status_code == 404
-    assert "can't be loaded" in r.json()["detail"]
+    assert r.json()["detail"].startswith(f"Task {task!r} can't be loaded: task.json is invalid")
+    assert str(tmp_path) not in r.text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_an_unreadable_task_json_is_named_but_not_where_it_is(client, task, tmp_path):
+    """A task.json the server can't read gives the reason without the server's path."""
+    path = tmp_path / "ws" / "tasks" / task / "task.json"
+    path.chmod(0)
+    try:
+        r = client.get(f"/api/tasks/{task}")
+    finally:
+        path.chmod(0o644)
+    assert (r.status_code, r.json()["detail"]) == (404, f"Task {task!r} can't be loaded: task.json: Permission denied")
 
 
 def test_settings_bodies_are_strict(client, task):

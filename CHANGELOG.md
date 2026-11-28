@@ -19,6 +19,8 @@ Output
 - `bench` takes `--json`, `--jsonl` and `--csv` (one record per run: embedder, classifier, way, shot, query, episodes, seed, text template, flip, names, accuracy, std, ci95) and `--seed`, and labels its interval as the 95% CI. `cache info`, `cache prune` and `gc` take `--json`. `eval --json`/`--csv` and `dupes` give each example's file name (`source`, `sources`).
 - **Changed:** `bench --query N` is the most test images per class, not an exact number, and a class needs only more images than `--shots` to be used; classes with fewer are left out and named. Before, every class with fewer than shots + query images was dropped without a word, so `--way 0` ran on fewer classes at more shots (52 of Flowers-102's 102 at 16 shots with `--query 50`) and its results didn't match the README's protocol. Results on datasets whose classes all have enough images are unchanged (the same random draws).
 - `bench --names` offers the class names as text, as a task's names-as-text does, in runs without `--text-template` (text embedders only); its records say whether they were offered (`names`), and the text output marks them `+names`.
+- **Changed:** a file or class folder name that isn't UTF-8 is read as Windows-1252 (`caf\xe9` is `café`), the code page such names nearly always come from, where each byte that isn't UTF-8 became U+FFFD: two such folders (`caf\xe9`, `caf\xe8`) became one class and the second replaced the first. Two folders that still read as the same class (one in Windows-1252, one in UTF-8) are refused, naming both. The Python client reads such file names the same way.
+- CSV output (`--csv`, and the web UI's exports) quotes a cell containing `;`, so a spreadsheet set to use `;` as its separator keeps it whole and can't read the part after it as a formula.
 - `eval` suggests a `--temperature` only when it would lower the calibration error by more than 0.005 (see the API's `temperature_helps`).
 - Ids are shown at one length (12 characters) everywhere.
 - The first model load is announced with its device; weights are loaded from the Hugging Face cache without contacting the Hub, and a download is announced. Library warnings are hidden unless `--debug`. Without a terminal, long runs print their progress every 10%.
@@ -37,6 +39,7 @@ Behaviour
 
 ### Library
 - `evaluate.benchmark` also returns `seed` and `std`, and `Workspace.gc` takes `dry_run`.
+- Deleting a task while `gc` runs in another process no longer fails: the task folder stays locked until it is gone, so `gc` doesn't take it for a crash's leftover and remove it first (the delete then reported an error and left the task's stored images behind). `cache prune` no longer deletes the vectors of a task renamed while it locks the tasks: it lists them again once all are locked, and starts over if they changed.
 - An evaluation's `calibration` has `temperature_helps`: whether its temperature lowers the calibration error by more than `evaluate.TEMPERATURE_MARGIN` (0.005).
 - `embedders.check_device(device, name)` checks a device; a bad `FEWSHOT_DEVICE` is reported as such by `get_embedder`, not as a model that could not be loaded.
 
@@ -49,6 +52,7 @@ Errors
 - A body that isn't valid JSON is a 422 saying where parsing stopped (`the body isn't valid JSON (at character 8): Expecting value`), with an empty `pointer`.
 - A problem's `type` is `urn:fewshot:problem:<code>`, a name rather than a link.
 - **Changed:** a URL whose host doesn't resolve, or resolves to an address that isn't public, is refused with the same message, `<host> doesn't resolve to a public address`, without the address (it was `<host> is not a public address (10.1.2.3)` or `Can't resolve <host>: ...`), so a caller can't learn which internal names exist or where they point; the server logs it at INFO.
+- A task whose task.json can't be read is reported naming the file but not where the workspace is on the server (`Task 't' can't be loaded: task.json: Permission denied`); the server logs the whole error. `/openapi.json` declares `GET .../examples/{eid}/image` as returning image bytes, not JSON.
 - A missing task's 404 names the closest tasks (`similar_to`) and how to create one; a missing token (`NOT_SIGNED_IN`) is told apart from a wrong one (`WRONG_TOKEN`). An unexpected error is a 500 `INTERNAL` that is logged and says nothing more.
 
 Requests
@@ -76,4 +80,5 @@ Responses
 
 ### Web UI
 - A drop made while a cancelled upload's last batch is still being sent (or after switching tasks and back meanwhile) is its own undo step: it joined the cancelled upload's, so undoing it also undid the images the cancel said got in.
+- A batch the server refuses as too large (413: a file the browser couldn't shrink) is skipped and its files named, as an unreadable batch is, instead of ending the upload; an unreadable batch lists each file's reason. An upload going on while its task is renamed waits for the rename, and a batch sent as it took effect is sent again under the new name (it was lost with an error). Shrunk images keep their file names (`IMG_1.png` was stored and searched as `IMG_1.jpg`). Relative scores show as `>99%` or `<1%` at the ends, with two significant digits, so an image that fits no class no longer shows as `100.0%`; similarities show two decimals.
 - Clearing a setting sends `null`. An "Add as" of an image that is an example already counts it as added, and a refused change reloads the task on 412 too.

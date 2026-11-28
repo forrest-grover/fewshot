@@ -59,6 +59,8 @@ export function useUploads(task: string | null, options: UploadOptions) {
   // Slots already moved to the task's new name, while the route still shows the old one, stay
   // (as in usePredictResults).
   const renamed = useRef<{ from: string; to: string } | null>(null);
+  // A rename of the open task being made (see ``renaming``); batches wait for it.
+  const pendingRename = useRef<Promise<void>>(Promise.resolve());
   if (renamed.current?.to === name) renamed.current = null;
   const moving = renamed.current?.from === name && renamed.current.to === state.task;
   const [epoch, setEpoch] = useState(0); // counts the times another task was opened
@@ -84,7 +86,7 @@ export function useUploads(task: string | null, options: UploadOptions) {
 
   /** Upload ``files`` to ``slot`` with ``send``. Resolves to the files skipped, or null if it
    * stopped before the end (cancelled or failed; reported to ``onStop``). A batch the server
-   * refused as a whole (400: no usable image) is skipped, not the end of the upload. */
+   * refused as a whole (400: no usable image; 413: too large) is skipped, not the end of the upload. */
   const start = useCallback(async (slot: string, files: File[], send: SendBatch): Promise<Skip[] | null> => {
     const hard = new AbortController(), soft = new AbortController();
     let finished: () => void = () => { /* set below */ };
@@ -109,13 +111,30 @@ export function useUploads(task: string | null, options: UploadOptions) {
     const skips: Skip[] = [];
     let moved = 0;
     setSlot(r.task, slot, () => ({ skipped: [] }));
+    const skipped = (e: unknown, fs: File[]): null => {
+      // Refused as a whole: no usable image (400, with each file's reason), or larger than the
+      // server takes (413: a file the browser couldn't shrink, sent alone). Skip it, go on.
+      if (!(e instanceof HttpError && (e.status === 400 || e.status === 413))) throw e;
+      if (e.fileErrors.length) skips.push(...e.fileErrors);
+      else if (e.status === 413) skips.push(...fs.map((f) => ({ file: f.name, error: e.message })));
+      else skips.push({ file: null, error: e.message });
+      return null;
+    };
     const one = async (fs: File[], signal: AbortSignal): Promise<Uploaded | null> => {
-      try {
-        return await send(fs, signal, group, r.task);
-      } catch (e) {
-        if (!(e instanceof HttpError && e.status === 400)) throw e;
-        skips.push({ file: null, error: e.message });
-        return null;
+      for (;;) {
+        await pendingRename.current; // a rename being made: send under the name it gives
+        const to = r.task;
+        try {
+          return await send(fs, signal, group, to);
+        } catch (e) {
+          // Sent (or still uploading) as the rename took effect: the old name is gone and nothing
+          // was stored, so send it again under the new one.
+          if (e instanceof HttpError && e.code === "TASK_NOT_FOUND") {
+            await pendingRename.current;
+            if (r.task !== to) continue;
+          }
+          return skipped(e, fs);
+        }
       }
     };
     try {
@@ -160,6 +179,11 @@ export function useUploads(task: string | null, options: UploadOptions) {
     await Promise.all(mine.map((r) => r.done));
     return new Map([...groups].filter(([, revs]) => revs.length > 0));
   }, []);
+  /** Hold back the open task's batches until ``done`` (a rename being made, and its new name
+   * applied through ``rename``) has settled, so none is sent under a name that is going away. */
+  const renaming = useCallback((done: Promise<unknown>) => {
+    pendingRename.current = done.then(() => undefined, () => undefined);
+  }, []);
   /** Keep uploads (and their slots) going when their task is renamed to ``to``. */
   const rename = useCallback((to: string) => {
     const from = current.current;
@@ -170,6 +194,6 @@ export function useUploads(task: string | null, options: UploadOptions) {
   const slots = state.task === name || moving ? state.slots : {};
   /** Whether an upload is being sent to the open task. */
   const busy = Object.values(slots).some((s) => s?.progress);
-  return { slots, start, dismiss, stop, rename, busy };
+  return { slots, start, dismiss, stop, rename, renaming, busy };
 }
 export type Uploads = ReturnType<typeof useUploads>;

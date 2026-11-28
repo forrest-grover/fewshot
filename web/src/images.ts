@@ -7,7 +7,9 @@ export const MAX_UPLOAD_SIDE = 1024;
 export const THUMB_SIZE = 240;
 
 /** ``file`` scaled down to fit in ``MAX_UPLOAD_SIDE`` and re-encoded as JPEG, or ``file`` itself
- * when it is already small enough or the browser can't decode it (the server then decides). */
+ * when it is already small enough or the browser can't decode it (the server then decides). It
+ * keeps its name, which becomes the example's ``source`` (searched, and shown in reports): the
+ * server stores the file by its contents, as a .jpg, whatever the name says. */
 export async function shrinkImage(file: File): Promise<File> {
   let bmp: ImageBitmap;
   try {
@@ -29,7 +31,7 @@ export async function shrinkImage(file: File): Promise<File> {
     ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob | null>((res) => { canvas.toBlob(res, "image/jpeg", 0.9); });
     if (!blob) return file;
-    return new File([blob], file.name.replace(/\.[^.]*$/, "") + ".jpg", { type: "image/jpeg", lastModified: file.lastModified });
+    return new File([blob], file.name, { type: "image/jpeg", lastModified: file.lastModified });
   } finally {
     bmp.close();
   }

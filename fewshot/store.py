@@ -75,6 +75,18 @@ SETTINGS = {"embedder", "classifier", "classifier_params", "text_weight", "rejec
             "reject_below_zero_shot", "flip", "temperature", "names_as_text"}
 
 
+def _unreadable(name: str, folder: Path, e: Exception) -> exc.TaskUnreadable:
+    """Why task ``name`` (in ``folder``) can't be loaded, naming the file but not its folder
+    ("task.json: Permission denied"): the message reaches API clients, who mustn't learn where
+    the workspace is on the server. The whole error is logged."""
+    log.info("Task %r can't be loaded: %s", name, os_reason(e))
+    if isinstance(e, OSError) and e.strerror:
+        reason = f"{Path(e.filename).name}: {e.strerror}" if e.filename else e.strerror
+    else:
+        reason = str(e).replace(f"{folder}{os.sep}", "")
+    return exc.TaskUnreadable(f"Task {name!r} can't be loaded: {reason}", task=name)
+
+
 def default_root() -> Path:
     """Workspace root from ``$FEWSHOT_HOME``, defaulting (also when it is empty) to ``./fewshot_data``."""
     return Path(os.environ.get("FEWSHOT_HOME", "").strip() or "./fewshot_data").resolve()
@@ -352,9 +364,11 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
         """Delete the task folder, waiting for any mutation in progress (in any process).
 
         The folder is first moved aside in one step, so a crash part-way leaves either the whole
-        task or a ``.trash-`` folder that ``Workspace.gc`` removes, never a half-deleted task.
+        task or a ``.trash-`` folder that ``Workspace.gc`` removes, never a half-deleted task. It is
+        locked (``dir_lock``, which follows it to its ``.trash-`` name) until it is gone, so a ``gc``
+        in another process doesn't take it for a crash's leftover and remove it first.
         """
-        with self._writing():
+        with self._writing(), _dir_lock(self.path):
             files = self.config.files() | self._redo_files()
             files |= set().union(*(self._gone(p) for _, p in self._history()))
             trash = self.path.parent / f".trash-{uuid.uuid4().hex}"
@@ -818,7 +832,7 @@ class Workspace:
                 except (FileNotFoundError, NotADirectoryError):
                     raise exc.TaskNotFound(f"No task {name!r}", task=name) from None
                 except (ValueError, OSError) as e:
-                    raise exc.TaskUnreadable(f"Task {name!r} can't be loaded: {os_reason(e)}", task=name) from None
+                    raise _unreadable(name, p, e) from None
                 self._tasks[name] = t
                 return t
         try:
@@ -827,7 +841,7 @@ class Workspace:
             with self._lock:
                 self._tasks.pop(name, None)
             if not isinstance(e, FileNotFoundError):
-                raise exc.TaskUnreadable(f"Task {name!r} can't be loaded: {os_reason(e)}", task=name) from None
+                raise _unreadable(name, t.path, e) from None
             raise exc.TaskNotFound(f"No task {name!r}", task=name) from None
         return t
 

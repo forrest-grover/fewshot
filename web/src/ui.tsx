@@ -1,6 +1,7 @@
 import { memo, useRef, useState, type ReactNode } from "react";
 import type { Job } from "./api";
 import { filesFromDrop, isImage } from "./files";
+import { prob, SCORE_HELP } from "./format";
 import { usePollJob } from "./pollJob";
 
 export function DropZone(props: {
@@ -59,7 +60,7 @@ export function Bar({ value, label, strong }: { value: number; label: string; st
     <div className={`bar ${strong ? "strong" : ""}`}>
       <span className="bar-label" title={label}>{label}</span>
       <span className="bar-track"><span className="bar-fill" style={{ width: `${String(Math.max(0, Math.min(1, value)) * 100)}%` }} /></span>
-      <span className="bar-value">{(value * 100).toFixed(1)}%</span>
+      <span className="bar-value" title={SCORE_HELP}>{prob(value)}</span>
     </div>
   );
 }

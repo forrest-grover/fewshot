@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { HeldOut } from "./api";
+import { thr } from "./format";
 
 const BINS = 24;
 const W = 560, H = 150, PAD = { l: 34, r: 8, t: 8, b: 24 };
@@ -43,7 +44,7 @@ export default function Threshold({ predictions, current, suggested, onSet }: Pr
   const below = (ok: boolean) => predictions.filter((p) => p.correct === ok && value !== null && p.similarity < value).length;
   const nCorrect = predictions.filter((p) => p.correct).length;
   const nWrong = predictions.length - nCorrect;
-  const fmt = (v: number) => v.toFixed(3);
+  const fmt = thr;
   const pick = (i: number) => { setText(String(Number(bins[i].from.toFixed(3)))); };
   const describe = (i: number) => `${fmt(bins[i].from)} to ${fmt(bins[i].from + step)}: ${String(bins[i].correct)} correct, ${String(bins[i].wrong)} wrong`;
   const shown = hover ?? active; // the bar whose tooltip shows

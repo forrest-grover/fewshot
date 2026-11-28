@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "./api";
+import { api, HttpError } from "./api";
 import { useUploads, type SendBatch, type UploadStop } from "./useUploads";
 import { taskDetail } from "./test-data";
 import { BATCH, batchLimits, newUndoGroup } from "./upload";
@@ -83,6 +83,42 @@ describe("useUploads", () => {
     expect(later.groups[0]).not.toBe(groups[0]); // else undoing the new drop would undo what got in of the old
     release();
     later.release();
+  });
+
+  it("sends a batch again under the new name when a rename took effect while it was sent", async () => {
+    const { hook, stops } = setup("pets");
+    let renamed: () => void = () => { /* set below */ };
+    const send = vi.fn<SendBatch>((batch, _signal, _group, task) => {
+      if (task === "pets" && send.mock.calls.length === 1) {
+        // The rename commits while this batch is still uploading: the server answers 404.
+        act(() => { hook.result.current.renaming(new Promise<void>((res) => { renamed = res; })); });
+        return Promise.reject(new HttpError(404, "No task 'pets'", "TASK_NOT_FOUND"));
+      }
+      return Promise.resolve({ added: batch, errors: [], task: taskDetail() });
+    });
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => { done = hook.result.current.start("cat", files(3), send); });
+    await waitFor(() => { expect(send).toHaveBeenCalledTimes(1); });
+    act(() => { hook.result.current.rename("cats"); renamed(); }); // the App applies the new name
+    await act(() => done);
+    expect(send.mock.calls.map((c) => c[3])).toEqual(["pets", "cats", "cats"]);
+    expect(stops).toEqual([]);
+  });
+
+  it("skips a batch the server finds too large (413), naming its files, and sends the rest", async () => {
+    const { hook, stops } = setup("pets");
+    let calls = 0;
+    const send = vi.fn<SendBatch>((batch) => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new HttpError(413, "Request is larger than the 16 MB limit"));
+      return Promise.resolve({ added: batch, errors: [], task: taskDetail() });
+    });
+    let skipped: Awaited<ReturnType<typeof hook.result.current.start>> = null;
+    await act(async () => { skipped = await hook.result.current.start("cat", files(5), send); });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(skipped).toEqual([{ file: "0.jpg", error: "Request is larger than the 16 MB limit" },
+      { file: "1.jpg", error: "Request is larger than the 16 MB limit" }]);
+    expect(stops).toEqual([]);
   });
 
   it("goes on while the task stays open, and stops when another opens, counting the batch in flight", async () => {

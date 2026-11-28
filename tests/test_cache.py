@@ -5,7 +5,7 @@ import sqlite3
 import numpy as np
 import pytest
 
-from fewshot.cache import EmbeddingCache, prune_unused
+from fewshot.cache import EmbeddingCache, image_keys, prune_unused
 from fewshot.store import Workspace
 from tests.conftest import two_each
 
@@ -249,6 +249,48 @@ def test_prune_skips_a_task_deleted_meanwhile(ws, monkeypatch):
 
     monkeypatch.setattr(ws, "get", get_then_delete)
     assert prune_unused(ws) == (0, 0)
+
+
+def _cache_examples(ws, t):
+    """Put a vector for each of ``t``'s examples in ``ws``'s cache; returns the cache."""
+    cache = EmbeddingCache(ws.cache_path)
+    cache.put_many("fake:color", {k: np.array([1.0, 0.0, 0.0], np.float32)
+                                  for e in t.config.examples for k in image_keys(e.id)})
+    return cache
+
+
+def test_prune_keeps_a_task_renamed_while_being_locked(ws, monkeypatch):
+    """A task renamed between listing and locking (by another process) isn't taken for deleted:
+    the folders are listed again once every task is locked, and its vectors stay."""
+    t = two_each(ws)
+    cache = _cache_examples(ws, t)
+    real, renamed = ws.get, list[str]()
+
+    def get_then_rename(name):
+        found = real(name)
+        if not renamed:
+            renamed.append(Workspace(ws.root).rename(name, "u").name)  # just after this process read it
+        return found
+
+    monkeypatch.setattr(ws, "get", get_then_rename)
+    assert (prune_unused(ws), renamed) == ((0, 0), ["u"])  # every vector is still some example's
+    assert len(cache.get_many("fake:color", [image_keys(e.id)[0] for e in t.config.examples])) == 4
+
+
+def test_prune_gives_up_on_tasks_that_keep_moving(ws, monkeypatch):
+    """If tasks are renamed every time they are being locked, prune stops rather than prune on a
+    view that may leave one out."""
+    _cache_examples(ws, two_each(ws))
+    real = ws.get
+
+    def get_then_rename(name):
+        found = real(name)
+        Workspace(ws.root).rename(name, "u" if name == "t" else "t")
+        return found
+
+    monkeypatch.setattr(ws, "get", get_then_rename)
+    with pytest.raises(ValueError, match="renamed or made 3 times while being locked"):
+        prune_unused(ws)
 
 
 # ---- read-only use and concurrent recovery ---------------------------------
