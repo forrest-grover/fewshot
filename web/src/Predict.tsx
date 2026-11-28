@@ -253,9 +253,9 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
                   <div className="evidence" title="The labelled examples most like this image">
                     <span className="muted">Most like</span>
                     {it.pred.evidence.map((e) => (
-                      <figure key={e.id}>
+                      <figure key={e.id} title={`${e.label}, similarity ${sim(e.similarity)}`}>
                         <img className="evidence-img" src={api.imageUrl(task.name, e.id, 96)} alt={`${e.label} example`} loading="lazy" />
-                        <figcaption className="evidence-caption">{e.label} · {sim(e.similarity)}</figcaption>
+                        <figcaption className="evidence-caption"><span className="evidence-line">{e.label}</span><span className="evidence-line muted">{sim(e.similarity)}</span></figcaption>
                       </figure>
                     ))}
                   </div>

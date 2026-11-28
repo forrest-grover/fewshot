@@ -1155,7 +1155,8 @@ label.inline {
   width: 56px;
 }
 
-.evidence-img {
+/* Two classes, to outrank ``.result img`` (the result's own 110 px preview). */
+.evidence .evidence-img {
   width: 56px;
   height: 56px;
   object-fit: cover;
@@ -1163,7 +1164,9 @@ label.inline {
   display: block;
 }
 
-.evidence-caption {
+/* The label on one line (cut short if long) and the similarity on its own, so it always shows. */
+.evidence-line {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
