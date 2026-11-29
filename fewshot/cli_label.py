@@ -18,6 +18,7 @@ from .cli_common import (
     STRICT_OPT,
     TASK_ARG,
     App,
+    Outcome,
     check_class,
     check_new_class,
     command_group,
@@ -107,10 +108,12 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
     said so), but if a folder's name is close to an existing class's, nothing is imported: it is
     taken for a typo unless --new-class is given. The whole import is one undo step. Images that
     are examples of their class already are skipped, so importing the same folder again adds only
-    what is new. An image in two class folders (the same file content) has one class: it stays in
-    its class if it is an example already, and otherwise goes to the first folder in sorted order;
-    the other copy is reported as left out, and the folder's next image is taken instead. Exits 1
-    if any image couldn't be read or imported, or with --strict if any was skipped or left out.
+    what is new. An image in several class folders (the same file content) has one class: an
+    example already stays in its class if that class's folder has a copy, else it moves to the one
+    folder that has it (and stays put if several do); a new image goes to the first folder in
+    sorted order. Each other copy is reported as left out and doesn't count toward --shots.
+    Nothing new to import is no error. Exits 1 if any image couldn't be read or imported, or with
+    --strict if any was skipped or left out.
     """
     t = get_task(root, name)
     if folder.is_file() and folder.suffix.lower() == ".zip":
@@ -138,8 +141,16 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
             f"{len(t.config.examples)} examples in {len(t.config.classes)} classes")
         if before == 0:
             say(f"Next: `fewshot eval {name}` to measure accuracy, or `fewshot predict {name} FILE...`")
-    finish_adding(o, strict, f"Nothing new: {every(t.media, o.skipped)} already in {name}", "imported",
-                  t.media)
+    finish_adding(o, strict, _nothing_new(o, name, t.media), "imported", t.media)
+
+
+def _nothing_new(o: Outcome, name: str, media: str) -> str:
+    """What an import that added nothing (and had no failures) says: what is already in the task,
+    and how many copies were left out."""
+    copies = f"left out {things(media, o.duplicates)} as copies of one in another class folder (see above)"
+    if not o.skipped:
+        return f"Nothing imported: {copies}"
+    return f"Nothing new: {every(media, o.skipped)} already in {name}" + (f"; {copies}" if o.duplicates else "")
 
 
 def _check_folder_names(t: Task, folder: Path, shots: int | None) -> None:

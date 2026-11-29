@@ -457,6 +457,9 @@ def export(name: str = TASK_ARG,
     get_task(root, name)
     file = Path(file_arg)
     if file_arg == "-":
+        if sys.stdout is None:  # started with stdout closed (`>&-`)
+            fail("Nothing exported: stdout is closed; redirect it, e.g. `fewshot export TASK - > task.zip`, "
+                 "or give the zip file's name")
         if cli_common.stdout_is_terminal():
             fail("Refusing to write a zip to the terminal; redirect it, e.g. `fewshot export TASK - > task.zip`")
         sys.stdout.flush()

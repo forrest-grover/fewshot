@@ -288,8 +288,9 @@ def stdin_is_terminal() -> bool:
 
 
 def stdout_is_terminal() -> bool:
-    """Whether stdout is a terminal (a person reading, not a program or a file)."""
-    return sys.stdout.isatty()
+    """Whether stdout is a terminal (a person reading, not a program or a file); not when it is
+    closed (``>&-``, where ``sys.stdout`` is None)."""
+    return sys.stdout is not None and sys.stdout.isatty()
 
 
 # ---- the workspace and tasks ---------------------------------------------------------
@@ -559,7 +560,9 @@ def csv_line(cells: list[Any]) -> str:
 
 def write_csv(header: list[str], rows: list[list[Any]], with_header: bool = True) -> None:
     """Print ``rows`` as CSV, after ``header`` unless ``with_header`` is False; see ``csv_line``
-    for how cells are written."""
+    for how cells are written. With stdout closed (``>&-``) they are dropped, as other output is."""
+    if sys.stdout is None:
+        return
     for row in [header] * with_header + rows:
         sys.stdout.write(csv_line(row) + "\n")
     sys.stdout.flush()  # rows printed a batch at a time reach a pipe as each batch finishes

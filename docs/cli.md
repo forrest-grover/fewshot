@@ -32,7 +32,12 @@ A command exits 0 on success and 1 on failure, including failure on some of its 
 
 `fewshot import TASK FOLDER` makes a class of each subfolder of FOLDER. Images that are examples of their class already are skipped, so importing the same folder again adds only what is new.
 
-An image can be an example of one class only, so when the same file content is in two class folders, one copy is imported and the other is left out with a warning that names both files. An image that is already an example stays in its class; a new one goes to the first folder in sorted order. A copy left out doesn't make the command fail (only `--strict` does), and it doesn't use up one of `--shots`: the folder's next image is taken instead. `task.add_examples_from_dir` in Python follows the same rule.
+An image can be an example of one class only, so when the same file content is in several class folders, one copy at most is imported. `import` first reads every file to find which are copies, then gives each image one class:
+
+- an image that is already an example stays in its class if that class's folder has a copy; otherwise it moves to the one class folder that has it, or stays in its class if several do;
+- a new image goes to the first of its folders in sorted order.
+
+Then each class folder gets (at most `--shots` of) the images given to it, in file name order. A copy in any other folder is left out with a warning that names it and another copy, once per folder (the same image twice in one folder is taken once, silently), and doesn't use up one of `--shots`: the folder's next image is taken instead (with `--shots`, the files after the last one a folder takes are not looked at). A new image whose file in its first folder is past `--shots` there isn't imported, and the warning says so. Copies left out don't make the command fail (only `--strict` does); when nothing new is left to import, `import` says what was already there and what was left out, and exits 0. The files taken are read again to be imported, and one that changed in between is reported and skipped (exit 1). `task.add_examples_from_dir` in Python follows the same rules.
 
 ## Class names that look like typos
 

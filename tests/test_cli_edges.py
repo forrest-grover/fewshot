@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+import typer
 
 from fewshot import cli, cli_common, cli_eval, services
 from fewshot import exceptions as exc
@@ -150,7 +151,8 @@ def test_import_leaves_out_an_image_in_two_class_folders(run, task, root, tmp_pa
     assert [e.label for e in examples if e.source == "40.png"] == ["red"]
     again = run("import", task, folder)
     assert again.exit_code == 0, again.output
-    assert "Nothing new: all 2 images are already in t" in again.stderr
+    assert ("Nothing new: all 2 images are already in t; left out 1 image as copies of one in another class "
+            "folder (see above)") in again.stderr
     assert f"left out {folder / 'zz' / '40.png'}" in again.stderr
     assert run("import", task, folder, "--strict").exit_code == 1  # --strict: nothing may be left out
 
@@ -193,7 +195,7 @@ def test_import_keeps_an_example_in_its_class(run, root, tmp_path):
 
 def test_import_leaves_an_example_where_it_is_if_two_other_folders_have_it(run, root, tmp_path):
     """An example in neither of the class folders that have it stays in its own class, and both
-    copies are named; with nothing else to import, that is "Nothing new", not an error."""
+    copies are named; with nothing else to import, that is said, and isn't an error."""
     folder = tmp_path / "d"
     write_images(folder / "a", RED, 1)
     write_images(folder / "b", RED, 1)
@@ -204,7 +206,8 @@ def test_import_leaves_an_example_where_it_is_if_two_other_folders_have_it(run, 
     assert (f"left out {folder / 'a' / '0.png'}: the same image as {folder / 'b' / '0.png'}; an image has one "
             "class, so this copy was left out of a, and the image is in z") in r.stderr
     assert f"left out {folder / 'b' / '0.png'}: the same image as {folder / 'a' / '0.png'}" in r.stderr
-    assert "Nothing new" in r.stderr
+    assert "Nothing imported: left out 2 images as copies of one in another class folder (see above)" in r.stderr
+    assert "already in" not in r.stderr
     assert [e.label for e in Workspace(root).get("t").config.examples] == ["z"]
 
 
@@ -279,6 +282,31 @@ def test_a_closed_stdout_is_no_error(tmp_path):
     p = subprocess.run(["sh", "-c", 'exec "$0" -m fewshot --root "$1" models >&-', sys.executable, str(tmp_path)],
                        stderr=subprocess.PIPE, text=True, check=False, timeout=120)
     assert (p.returncode, p.stderr) == (0, "")
+
+
+def test_list_with_stdout_closed(root):
+    """`fewshot list >&-` exits 0, its output dropped, without a traceback."""
+    Workspace(root).create("t", embedder="fake:color")
+    p = subprocess.run(["sh", "-c", 'exec "$0" -m fewshot --root "$1" list >&-', sys.executable, str(root)],
+                       stderr=subprocess.PIPE, text=True, check=False, timeout=120)
+    assert (p.returncode, p.stderr) == (0, "t: Add classes and examples to start\n")
+
+
+def test_export_to_a_closed_stdout_fails_saying_so(monkeypatch, capsys, root):
+    """`fewshot export t - >&-` has nowhere to write the zip: it fails saying so."""
+    Workspace(root).create("t", embedder="fake:color")
+    monkeypatch.setattr(sys, "stdout", None)
+    with pytest.raises(typer.Exit) as e:
+        cli.export(name="t", file_arg="-", root=root)
+    assert e.value.exit_code == 1
+    assert capsys.readouterr().err.startswith("Error: Nothing exported: stdout is closed;")
+
+
+def test_csv_with_stdout_closed_is_dropped(monkeypatch):
+    """CSV rows (`predict --csv >&-`) are dropped with stdout closed, as other output is."""
+    monkeypatch.setattr(sys, "stdout", None)
+    cli_common.write_csv(["a"], [[1]])
+    assert not cli_common.stdout_is_terminal()
 
 
 def test_a_closed_stdout_isnt_flushed(monkeypatch):

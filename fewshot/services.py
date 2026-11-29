@@ -26,7 +26,7 @@ from .classifiers import SETTING_MAX
 from .embedders import check_embedder
 from .exceptions import ClassNameNearMiss
 from .fetch import fetch_url
-from .folders import Duplicate, import_files, read_or_empty, readable_name
+from .folders import Changed, Duplicate, import_files, read_or_empty, readable_name
 from .fsutil import os_reason
 from .text import check_class_name, near_miss
 
@@ -319,22 +319,27 @@ def import_folder(task: Task, folder: Path, shots: int | None = None,
     added (unreadable, or in a folder whose name can't be a class name) are reported by path, not
     raised. ``update(done, total)`` is called as images are read. An image in several class
     folders (the same bytes) is added to one class only, as ``folders.import_files`` says, and
-    the other copies are listed in ``duplicates``, not as errors."""
+    the other copies are listed in ``duplicates``, not as errors; a file that changed while it
+    was imported is an error."""
     with contextlib.suppress(FileNotFoundError):  # deleted: adding raises KeyError
         task.refresh()
     was = {e.id: e.label for e in task.config.examples}
     duplicates: list[Duplicate] = []
+    changed: list[Changed] = []
 
     def blobs() -> Iterator[tuple[Blob, str | None]]:
         for x in import_files(folder, shots, task.media, was, update):
             if isinstance(x, Duplicate):
                 duplicates.append(x)
+            elif isinstance(x, Changed):
+                changed.append(x)
             else:
                 f, data, label = x
                 yield Blob(str(f), data, source=readable_name(f.name)), label
 
     out = _add_labelled(task, blobs(), undo_group)
     out.duplicates = [(str(d.path), d.reason) for d in duplicates]
+    out.errors += [(str(c.path), c.reason) for c in changed]
     return out
 
 

@@ -38,7 +38,6 @@ import re
 import shutil
 import threading
 import uuid
-import warnings
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -51,7 +50,7 @@ from . import preconditions
 from .classifiers import CLASSIFIERS
 from .embedders import check_embedder, loaded_embedders
 from .evaluations import TaskEvaluations
-from .folders import Duplicate, import_items
+from .folders import add_from_dir
 from .fsutil import FileStamp, create_lock_file, move_back, reclaim, replace_reserved, spelt_as_listed, unreadable_task
 from .fsutil import dir_lock as _dir_lock
 from .fsutil import file_lock as _file_lock
@@ -616,16 +615,10 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
         """Import ``folder/<class>/<image>`` as ``fewshot import`` does (at most ``shots`` per class, hidden
         entries skipped, each copy left out warned of: see ``folders.import_files``); returns how many were
         added. Raises ``ValueError`` for the first image that can't be read, after adding the others."""
-        files: list[Path] = []
-        duplicates: list[Duplicate] = []
+        with contextlib.suppress(FileNotFoundError):  # deleted: adding raises KeyError
+            self.refresh()
         was = {e.id: e.label for e in self.config.examples}
-        results = self.add_examples(import_items(Path(folder), shots, self.media, was, files, duplicates))
-        for d in duplicates:
-            warnings.warn(str(d), stacklevel=2)
-        for f, r in zip(files, results, strict=True):
-            if isinstance(r, ValueError):
-                raise ValueError(f"{f}: {r}")
-        return len(results)
+        return add_from_dir(self.add_examples, Path(folder), shots, self.media, was)
 
     def example(self, eid: str) -> Example:
         """Look up an example by id; raises ``KeyError`` if missing."""
