@@ -170,15 +170,15 @@ def test_joined_mp3s_and_a_damaged_packet_are_read_around():
 
 def test_a_file_of_tiny_invalid_frames_is_refused_without_reading_it_all():
     """A few MB of minimum-size ADTS frames that all fail to decode is refused once
-    ``EARLY_REFUSAL`` of them have failed, not demuxed to its end with every error kept."""
+    ``PACKET_SLACK`` of them have failed, not demuxed to its end with every error kept."""
     header = bytes([0xFF, 0xF1, 0x50, 0x40, 0x01, 0x3F, 0xFC])  # AAC LC, 44.1 kHz, mono, 9 bytes
     data = (header + b"\x00\x00") * (3_000_000 // 9)
-    with pytest.raises(ValueError, match=rf"\({audio_module.EARLY_REFUSAL} of {audio_module.EARLY_REFUSAL} packets\)"):
+    with pytest.raises(ValueError, match=rf"\({audio_module.PACKET_SLACK} of {audio_module.PACKET_SLACK} packets\)"):
         decode_audio(data, 8000)
 
 
 def test_a_stream_of_packets_without_sound_is_refused_early():
-    """Packets that decode to nothing are read only ``EARLY_REFUSAL`` deep."""
+    """Packets that decode to nothing are read only ``PACKET_SLACK`` deep."""
     import av  # pylint: disable=import-outside-toplevel
 
     read = []
@@ -190,9 +190,109 @@ def test_a_stream_of_packets_without_sound_is_refused_early():
             """No frames, noting that it was read."""
             read.append(self)
             return []
-    with pytest.raises(ValueError, match=rf"no sound in its first {audio_module.EARLY_REFUSAL} packets"):
-        audio_module._decode(av, (Silent() for _ in range(10 * audio_module.EARLY_REFUSAL)), 8000, 8000)  # pylint: disable=protected-access
-    assert len(read) == audio_module.EARLY_REFUSAL
+    with pytest.raises(ValueError, match=rf"no sound in its first {audio_module.PACKET_SLACK} packets"):
+        audio_module._decode(av, (Silent() for _ in range(10 * audio_module.PACKET_SLACK)), 8000, 8000)  # pylint: disable=protected-access
+    assert len(read) == audio_module.PACKET_SLACK
+
+
+class _Packet:
+    """A demuxed packet of bytes ``data`` that decodes to ``frames``, or raises ``error``."""
+
+    def __init__(self, data=b"", frames=(), error=None, read=None):
+        self.data, self.frames, self.error, self.read = data, list(frames), error, read
+
+    def __buffer__(self, _flags):
+        return memoryview(self.data)
+
+    def decode(self):
+        """The frames, or the error, noting that it was read."""
+        if self.read is not None:
+            self.read.append(self)
+        if self.error:
+            raise self.error
+        return self.frames
+
+
+def _frame(samples, rate=8000):
+    """A mono float frame of ``samples`` samples at ``rate``."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    f = av.AudioFrame.from_ndarray(np.full((1, samples), 0.1, np.float32), format="flt", layout="mono")
+    f.sample_rate = rate
+    return f
+
+
+def test_packets_too_many_for_their_sound_are_refused_early():
+    """Packets that each decode to a sample or so are read only as deep as ``MAX_PACKET_RATE`` a
+    second of sound (past ``PACKET_SLACK``) allows, not to the end of the file at a few bytes
+    apiece; as many packets of 1 ms each, the most allowed, decode to the end."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    read: list[Any] = []
+    tiny = (_Packet(frames=[_frame(1)], read=read) for _ in range(1_000_000))
+    with pytest.raises(ValueError, match=r"Not a readable audio file: \d+ packets for 0\.\d+ s of sound"):
+        audio_module._decode(av, tiny, 8000, 300 * 8000)  # pylint: disable=protected-access
+    assert len(read) < audio_module.PACKET_SLACK * 1.2
+    per = 8000 // audio_module.MAX_PACKET_RATE
+    ok = audio_module._decode(av, (_Packet(frames=[_frame(per)]) for _ in range(5000)), 8000, 300 * 8000)  # pylint: disable=protected-access
+    assert len(ok) > 5000 * per - 100
+
+
+def test_a_real_file_of_one_sample_packets_is_refused():
+    """A Matroska file of PCM packets one sample long is refused once its packets outrun its sound."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    buf = io.BytesIO()
+    with av.open(buf, "w", format="matroska") as c:
+        s = c.add_stream("pcm_s16le", rate=48000, layout="mono")
+        for i in range(5000):
+            f = av.AudioFrame.from_ndarray(np.full((1, 1), 1000 * (i % 3), np.int16), format="s16", layout="mono")
+            f.sample_rate, f.pts = 48000, i
+            for pkt in s.encode(f):
+                c.mux(pkt)
+    with pytest.raises(ValueError, match=r"packets for 0\.0\d s of sound"):
+        decode_audio(buf.getvalue(), 48000)
+
+
+def test_a_failing_run_after_an_id3_tag_isnt_counted_as_damage():
+    """Packets that fail in a run starting with an ID3 tag (a joined MP3's cover art) don't count
+    toward ``MAX_BAD_SHARE``; failures after the next good packet do again."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    def run(*kinds):
+        packets = {"good": lambda: _Packet(frames=[_frame(80)]), "tag": lambda: _Packet(b"ID3\x03", error=bad),
+                   "bad": lambda: _Packet(b"\xff\xfb", error=bad)}
+        return (packets[k]() for k in kinds)
+    bad = av.error.InvalidDataError(1094995529, "Invalid data found when processing input")  # pylint: disable=c-extension-no-member
+    tagged = audio_module._decode(av, run(*["good"] * 10, "tag", *["bad"] * 300, *["good"] * 10), 8000, 8000)  # pylint: disable=protected-access
+    assert len(tagged) > 1500
+    with pytest.raises(ValueError, match=r"\(30 of 50 packets\)"):
+        audio_module._decode(av, run(*["good"] * 10, "tag", "bad", *["good"] * 10, *["bad"] * 30), 8000, 8000)  # pylint: disable=protected-access
+
+
+def test_joined_mp3s_with_cover_art_are_read():
+    """A second MP3 with a megabyte of cover art in its ID3 tag, joined to a short first one, is
+    read to its end: the art's false syncs aren't damage."""
+    first, second = _mp3(1), _mp3(1)
+    pic = b"\x00image/jpeg\x00\x03\x00" + np.random.default_rng(0).bytes(1_000_000)
+    frame = b"APIC" + len(pic).to_bytes(4, "big") + b"\x00\x00" + pic
+    size = bytes((len(frame) >> s) & 127 for s in (21, 14, 7, 0))
+    assert 1.9 < len(decode_audio(first + b"ID3\x03\x00\x00" + size + frame + second, 8000)) / 8000 < 2.2
+
+
+def test_ffmpeg_running_out_of_memory_is_not_a_damaged_packet():
+    """FFmpeg's ENOMEM while decoding a packet propagates as a ``MemoryError``, though PyAV makes
+    it an ``FFmpegError`` too, rather than being skipped as damage or blamed on the file."""
+    import errno  # pylint: disable=import-outside-toplevel
+
+    import av  # pylint: disable=import-outside-toplevel
+
+    read: list[Any] = []
+    enomem = av.error.MemoryError(errno.ENOMEM, "Cannot allocate memory")  # pylint: disable=c-extension-no-member
+    packets = (_Packet(error=enomem, read=read) for _ in range(10))
+    with pytest.raises(MemoryError):
+        audio_module._decode(av, packets, 8000, 8000)  # pylint: disable=protected-access
+    assert len(read) == 1
 
 
 def test_running_out_of_memory_is_not_an_unreadable_file(monkeypatch):

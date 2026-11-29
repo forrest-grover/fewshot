@@ -25,11 +25,17 @@ if TYPE_CHECKING:
 MAX_SECONDS = 300  # the most of a clip decoded and embedded: 30 windows of 10 s
 # The largest share of a file's packets that may fail to decode, skipped, before the file is refused.
 # Each lost packet is a gap of a few tens of ms; past a quarter, the clip is more gap than sound.
+# Failures in a run that starts with an ID3 tag aren't counted: a second MP3 joined to the first
+# has one, and FFmpeg splits any cover art in it into packets at false syncs (some 160 per MB).
 MAX_BAD_SHARE = 0.25
-# Decoding stops early, refusing the file, once this many packets have failed and they are more
-# than ``MAX_BAD_SHARE`` of those read, or once this many have been read without a sample: a file
-# of tiny invalid frames would otherwise be demuxed to its end, as nothing counts toward its length.
-EARLY_REFUSAL = 1024
+# Decoding stops, refusing the file, once the packets read pass ``PACKET_SLACK`` plus
+# ``MAX_PACKET_RATE`` per second of sound decoded, so a file of tiny packets (one sample each, or
+# invalid frames that give none) is read at most ~300 000 packets deep (5 minutes of sound), not to
+# its end at one packet per few bytes.
+# No real file comes near: the shortest frames encoders write are Opus's 2.5 ms, 400 a second
+# (MP3 and AAC are ~40, PCM in WAV ~15). The slack lets a damaged or tagged start be skipped.
+MAX_PACKET_RATE = 1000
+PACKET_SLACK = 1024
 # Mono samples at an embedder's ``sample_rate``: FFmpeg's downmix of a file's channels, which can
 # exceed [-1, 1] even where no channel does (stereo is mixed as (L + R) / sqrt(2), for one).
 Samples = npt.NDArray[np.float32]
@@ -53,16 +59,16 @@ def decode_audio(source: bytes | Path, rate: int, max_seconds: float = MAX_SECON
     ``ValueError`` if it isn't a readable audio file or holds no sound at all.
 
     A packet FFmpeg can't decode (a damaged frame, or the tag at the start of a second MP3 joined
-    to the first) is skipped, as players do; the file is refused only if more than
-    ``MAX_BAD_SHARE`` of the packets read are (then it is mostly damage, or not this codec at all),
-    which is checked as it goes once ``EARLY_REFUSAL`` packets have failed."""
+    to the first) is skipped, as players do; the file is refused if more than ``MAX_BAD_SHARE``
+    of the packets read are (then it is mostly damage, or not this codec at all), or if it has
+    more packets than ``MAX_PACKET_RATE`` allows for the sound they give."""
     av = _av()
     try:
         with av.open(io.BytesIO(source) if isinstance(source, bytes) else str(source)) as c:
             if not c.streams.audio:
                 raise ValueError("Not a readable audio file: it has no audio stream")
             limit = int(max_seconds * rate)
-            parts = _decode(av, c.demux(c.streams.audio[0]), rate, limit)
+            samples = _decode(av, c.demux(c.streams.audio[0]), rate, limit)
     except MemoryError:
         raise
     except av.FFmpegError as e:  # pylint: disable=no-member  # a C extension; some are ValueErrors: caught first
@@ -71,33 +77,41 @@ def decode_audio(source: bytes | Path, rate: int, max_seconds: float = MAX_SECON
         if isinstance(e, ValueError) and str(e).startswith("Not a readable audio file"):
             raise
         raise ValueError(f"Not a readable audio file: {e or type(e).__name__}") from e
-    samples = np.concatenate(parts)[:limit].astype(np.float32) if parts else np.zeros(0, np.float32)
     if samples.size == 0:
         raise ValueError("Not a readable audio file: it holds no sound")
     return samples
 
 
-def _decode(av: Any, demuxed: Any, rate: int, limit: int) -> list[Samples]:  # pylint: disable=too-many-locals
-    """Decode the packets of one stream (``demuxed``) to mono at ``rate`` until at least ``limit``
-    samples, skipping those that fail; raises ``ValueError`` if too many fail (see
-    ``decode_audio``) or ``EARLY_REFUSAL`` are read without a sample."""
+def _decode(av: Any, demuxed: Any, rate: int, limit: int) -> Samples:  # pylint: disable=too-many-locals
+    """Decode the packets of one stream (``demuxed``) to at most ``limit`` mono samples at
+    ``rate``, skipping those that fail; raises ``ValueError`` if too many fail, or if the packets
+    are too many for the sound they give (see ``decode_audio``)."""
     resampler: Any = None
     setup = None
-    parts: list[Samples] = []
-    n = packets = bad = 0
+    buf = np.empty(0, np.float32)
+    n = read = bad = tagged = 0
+    tag = False  # in a run of failures that began with an ID3 tag
     why = ""  # the first failure's message: only it is kept, not every error (and its traceback)
     for packet in demuxed:
-        packets += 1
-        if not n and packets > EARLY_REFUSAL:
-            raise ValueError(f"Not a readable audio file: no sound in its first {EARLY_REFUSAL} packets")
+        if read >= PACKET_SLACK + MAX_PACKET_RATE * n / rate:
+            _check_bad(bad, read - tagged, why)
+            raise ValueError(f"Not a readable audio file: no sound in its first {read} packets" if not n else
+                             f"Not a readable audio file: {read} packets for {n / rate:.2f} s of sound")
+        read += 1
         try:
             frames = packet.decode()
+        except MemoryError:  # FFmpeg's ENOMEM (av.error.MemoryError) is an FFmpegError too: not damage
+            raise
         except av.FFmpegError as e:  # pylint: disable=no-member  # one damaged packet: skip it
-            bad += 1
-            why = why or e.strerror or type(e).__name__
-            if bad >= EARLY_REFUSAL:
-                _check_bad(bad, packets, why)
+            # A tag (a second MP3's cover art, say) is split into packets at false syncs that fail.
+            tag = tag or bytes(memoryview(packet)[:3]) == b"ID3"
+            if tag:
+                tagged += 1
+            else:
+                bad += 1
+                why = why or e.strerror or type(e).__name__
             continue
+        tag = False
         for frame in frames:
             if (frame.format.name, frame.layout.name, frame.sample_rate) != setup:
                 # A resampler takes one input format, so a stream that changes its rate or
@@ -107,14 +121,28 @@ def _decode(av: Any, demuxed: Any, rate: int, limit: int) -> list[Samples]:  # p
                 setup = (frame.format.name, frame.layout.name, frame.sample_rate)
             else:
                 out = []
-            out += [o.to_ndarray().reshape(-1) for o in resampler.resample(frame)]
-            parts += out
-            n += sum(map(len, out))
+            for chunk in out + [o.to_ndarray().reshape(-1) for o in resampler.resample(frame)]:
+                buf, n = _put(buf, n, chunk, limit)
             if n >= limit:
-                _check_bad(bad, packets, why)
-                return parts
-    _check_bad(bad, packets, why)
-    return parts + _flush(resampler)
+                _check_bad(bad, read - tagged, why)
+                return buf
+    _check_bad(bad, read - tagged, why)
+    for chunk in _flush(resampler):
+        buf, n = _put(buf, n, chunk, limit)
+    return buf[:n].copy() if n < len(buf) else buf
+
+
+def _put(buf: Samples, n: int, chunk: Samples, limit: int) -> tuple[Samples, int]:
+    """``buf``, holding ``n`` samples, with as much of ``chunk`` after them as ``limit`` leaves
+    room for, and its new count. ``buf`` grows by doubling (up to ``limit``), so a clip of many
+    tiny packets is copied a few times in all, not kept as one array per packet."""
+    end = min(n + len(chunk), limit)
+    if end > len(buf):
+        grown = np.empty(min(max(2 * len(buf), end, 1 << 16), limit), np.float32)
+        grown[:n] = buf[:n]
+        buf = grown
+    buf[n:end] = chunk[:end - n]
+    return buf, end
 
 
 def _check_bad(bad: int, packets: int, why: str) -> None:
