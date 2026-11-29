@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -316,6 +317,36 @@ def test_a_class_named_before_names_were_read_as_windows_1252_is_renamed_not_dup
     assert run("class", "rename", task, "caf\ufffd", "café").exit_code == 0  # as it says
     r = run("import", task, folder)
     assert (r.exit_code, "Imported 1 images" in r.output) == (0, True), r.output
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="APFS refuses names that aren't UTF-8")
+@pytest.mark.parametrize(("raw", "old"), [
+    (b"M\xe4d-Br\xf6t-K\xe4se", "M\ufffdd-Br\ufffdt-K\ufffdse"),  # more letters lost than a near miss allows
+    (b"\xe9\xe9", "\ufffd\ufffd"),  # short
+    (b"caf\xe9\x92s", "caf\ufffds"),  # café's in Windows-1252: \xe9\x92 an incomplete sequence, one U+FFFD
+    (b"na\xc3\xafve-caf\xe9", "na\u00efve-caf\ufffd"),  # partly UTF-8, kept as such
+])
+def test_every_class_an_older_version_read_lossily_is_found(run, task, tmp_path, raw, old):
+    """The rename is offered whenever the folder's bytes read as the class the old way, not only
+    when the names are a near miss; a class within a near miss of the folder doesn't hide it."""
+    assert run("class", "add", task, old).exit_code == 0
+    assert run("class", "add", task, readable_name(os.fsdecode(raw))[:-1] + "x").exit_code == 0
+    d = tmp_path / "classes" / os.fsdecode(raw)
+    d.mkdir(parents=True)
+    (d / "x.png").write_bytes(png(RED, noise=15, seed=72))
+    r = run("import", task, tmp_path / "classes")
+    new = readable_name(os.fsdecode(raw))
+    assert r.exit_code == 1, r.output
+    assert f"{shlex.quote(old)} {shlex.quote(new)}`" in " ".join(r.output.split()), r.output
+
+
+def test_a_folder_that_was_always_utf8_isnt_taken_for_a_lossy_class(run, task, tmp_path):
+    """A UTF-8 "café" is read the same by every version, so a class "caf\ufffd" is only a near miss."""
+    assert run("class", "add", task, "caf\ufffd").exit_code == 0
+    (tmp_path / "classes" / "café").mkdir(parents=True)
+    (tmp_path / "classes" / "café" / "x.png").write_bytes(png(RED, noise=15, seed=73))
+    r = run("import", task, tmp_path / "classes")
+    assert (r.exit_code, "Rename the folders to match" in " ".join(r.output.split())) == (1, True), r.output
 
 
 def test_names_that_arent_utf8_are_printed_as_their_bytes(monkeypatch):
