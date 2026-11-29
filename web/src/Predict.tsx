@@ -5,6 +5,7 @@ import { prepareFor, skipLine, usePasteImages } from "./files";
 import { REJECT_HELP, sim, SIM_HELP, things } from "./format";
 import { useShortcuts } from "./keys";
 import { usePredictResults, type Item, type Results } from "./predictResults";
+import { useMissingClasses } from "./state";
 import { AudioClip, Bar, ClassSelect, DropZone } from "./ui";
 import { BATCH, progressText, sendInBatches, type BatchLimits } from "./upload";
 
@@ -133,15 +134,29 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
     setResults((r) => ({ ...r, items: r.items.map((it) => (it.key === key ? { ...it, ...p } : it)) }));
   };
   const fail = (message: string) => { void run(Promise.reject(new Error(message))); };
-  const addAs = async (it: Item, label: string) => {
-    if (it.adding || addedAs(it)) return;
-    // Predicted before the class was deleted (here: one deleted elsewhere is said by the server,
-    // and adding remakes it with Undo offered): adding would quietly make it again.
-    if (!classNames.includes(label)) {
-      fail(`There is no class “${label}” any more. Pick a class to add it as, or add the class again on the Examples tab.`);
-      return;
-    }
+  /** The task as the server has it now (shown too), or undefined if that failed (the error shows). */
+  const fetchTask = async () => {
+    const t = await run(api.task(task.name));
+    if (t) setTask(t);
+    return t;
+  };
+  // Predictions name the server's classes: one not shown may have been added elsewhere since.
+  useMissingClasses(task, items.filter(actionable).map((it) => it.pred.top_label), () => { void fetchTask(); });
+  /** Add ``it`` as class ``label``; false if that was refused here (the class is gone). */
+  const addAs = async (it: Item, label: string): Promise<boolean> => {
+    if (it.adding || addedAs(it)) return false;
     patch(it.key, { adding: true });
+    // Not a class shown: one added elsewhere is taken, but not one deleted or renamed since the
+    // prediction (one deleted elsewhere while shown here is said by the server, and adding remakes
+    // it with Undo offered): adding would quietly make it again.
+    if (!classNames.includes(label)) {
+      const fresh = await fetchTask();
+      if (!fresh?.classes.some((c) => c.name === label)) {
+        patch(it.key, { adding: false });
+        if (fresh) fail(`There is no class “${label}” any more: it was deleted or renamed elsewhere. Pick a class to add it as.`);
+        return false;
+      }
+    }
     const r = await run(it.file ? api.addExamples(task.name, label, [it.file]) : api.addExampleUrls(task.name, label, [it.url]));
     // Already an example (of this class, or moved from another) counts as added too.
     const added = r?.added[0] ?? r?.unchanged[0] ?? r?.moved[0];
@@ -149,6 +164,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
     if (r) setTask(r.task, r.created_classes);
     // Answered, but nothing added (a URL that failed to download this time): say why.
     if (r && !added) void run(Promise.reject(new Error(`Not added: ${r.errors[0]?.error ?? "the server added nothing"}`)));
+    return true;
   };
   const clear = () => { update((r) => ({ ...r, items: [], current: null })); }; // their preview URLs are released
 
@@ -170,23 +186,31 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
     if (!current) return;
     const open = items.filter(actionable);
     const at = open.indexOf(current);
-    let move = 0;
+    const moveBy = (move: number) => {
+      const next = open[Math.max(0, Math.min(open.length - 1, at + move))];
+      update((r) => ({ ...r, current: next.key }));
+      cardRefs.current.get(next.key)?.focus();
+    };
+    let label: string;
     if (/^[1-9]$/.test(e.key)) {
       const c = task.classes[Number(e.key) - 1] as TaskDetail["classes"][number] | undefined;
       if (!c) return;
-      void addAs(current, c.name);
-      move = 1;
+      label = c.name;
     } else if (e.key === "Enter") {
       if (current.pred.rejected || !current.pred.top_label) return; // "unknown": a number key says which class it is
-      void addAs(current, current.pred.top_label);
-      move = 1;
-    } else if (e.key === "ArrowDown" || e.key === "j") move = 1;
-    else if (e.key === "ArrowUp" || e.key === "k") move = -1;
-    else return;
+      label = current.pred.top_label;
+    } else {
+      const move = e.key === "ArrowDown" || e.key === "j" ? 1 : e.key === "ArrowUp" || e.key === "k" ? -1 : 0;
+      if (!move) return;
+      e.preventDefault();
+      moveBy(move);
+      return;
+    }
     e.preventDefault();
-    const next = open[Math.max(0, Math.min(open.length - 1, at + move))];
-    update((r) => ({ ...r, current: next.key }));
-    cardRefs.current.get(next.key)?.focus();
+    // A class shown: on to the next result at once. Another is checked with the server first, and
+    // the highlight stays where it is if that is refused.
+    if (classNames.includes(label)) { void addAs(current, label); moveBy(1); }
+    else void addAs(current, label).then((ok) => { if (ok) moveBy(1); });
   });
 
   return (

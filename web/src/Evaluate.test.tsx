@@ -40,20 +40,6 @@ describe("Evaluate after the task was made again elsewhere", () => {
     const f = setState.mock.calls[0][0] as (s: EvalRun | null) => EvalRun;
     expect(f({ ...NO_EVAL, uid: "old", report: withCalibration(0.2, 0.05, true), rev: 3 })).toEqual({ ...NO_EVAL, uid: "new", job: { id: "j2" } });
   });
-
-  it("drops a start answered after the task was made again, rather than keep its job as the old task's", async () => {
-    let answer: (j: Job<EvalReport>) => void = () => undefined;
-    vi.spyOn(api, "startEvaluation").mockReturnValue(new Promise((res) => { answer = res; }));
-    const setState = vi.fn();
-    const examples = [{ id: "a" }, { id: "b" }] as TaskDetail["examples"];
-    const props = { setTask: vi.fn(), run: <T,>(p: Promise<T>) => p, models: null, state: null, setState, compare: null, setCompare: vi.fn() };
-    const { rerender } = render(<Evaluate task={taskDetail({ uid: "old", examples })} {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "Run evaluation" }));
-    rerender(<Evaluate task={taskDetail({ uid: "new", examples })} {...props} />);
-    answer({ id: "j1" } as Job<EvalReport>);
-    await waitFor(() => { expect(screen.getByRole("button", { name: "Run evaluation" }).hasAttribute("disabled")).toBe(false); });
-    expect(setState).not.toHaveBeenCalled();
-  });
 });
 
 describe("Evaluate's calibration advice", () => {

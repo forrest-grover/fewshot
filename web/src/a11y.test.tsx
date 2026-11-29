@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type HeldOut, type InboxEntry } from "./api";
 import App from "./App";
@@ -88,30 +89,45 @@ describe("the ? key", () => {
 });
 
 describe("the sign-in dialog, closed", () => {
-  it("gives focus back to where it was", () => {
+  it("gives focus back to where it was", async () => {
     const { getByRole, rerender } = render(<div><button>Before</button></div>);
     getByRole("button", { name: "Before" }).focus();
     rerender(<div><button>Before</button><SignIn again onSignedIn={vi.fn()} /></div>);
     expect(document.activeElement).toBe(screen.getByLabelText("Token"));
     rerender(<div><button>Before</button></div>);
-    expect(document.activeElement).toBe(getByRole("button", { name: "Before" }));
+    await waitFor(() => { expect(document.activeElement).toBe(getByRole("button", { name: "Before" })); });
+  });
+
+  it("keeps focus on the token under React.StrictMode, which mounts it twice", async () => {
+    render(<StrictMode><main tabIndex={-1} /><SignIn again={false} onSignedIn={vi.fn()} /></StrictMode>);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(document.activeElement).toBe(screen.getByLabelText("Token"));
+  });
+
+  it("leaves focus where it was put after closing", async () => {
+    const { rerender } = render(<div><main tabIndex={-1} /><button>Elsewhere</button><SignIn again={false} onSignedIn={vi.fn()} /></div>);
+    rerender(<div><main tabIndex={-1} /><button>Elsewhere</button></div>);
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Elsewhere" }));
   });
 
   it.each([
     ["was on nothing", false],
     ["was on something since removed", true],
-  ])("puts focus on the page's content if it %s", (_what, removed) => {
+  ])("puts focus on the page's content if it %s", async (_what, removed) => {
     const opener = <button key="o">Opener</button>;
     const { rerender } = render(<div><main tabIndex={-1} />{removed && opener}</div>);
     if (removed) screen.getByRole("button", { name: "Opener" }).focus();
     rerender(<div><main tabIndex={-1} /><SignIn again={false} onSignedIn={vi.fn()} /></div>);
     rerender(<div><main tabIndex={-1} /></div>);
-    expect(document.activeElement).toBe(screen.getByRole("main"));
+    await waitFor(() => { expect(document.activeElement).toBe(screen.getByRole("main")); });
   });
 
-  it("leaves focus be if there is no content to put it on", () => {
+  it("leaves focus be if there is no content to put it on", async () => {
     const { unmount } = render(<SignIn again={false} onSignedIn={vi.fn()} />);
     unmount();
+    await new Promise((r) => setTimeout(r, 10));
     expect(document.activeElement).toBe(document.body);
   });
 });

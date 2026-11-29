@@ -15,11 +15,19 @@ export default function SignIn({ again, onSignedIn }: { again: boolean; onSigned
   // Closed, focus goes back where it was (the dialog opens when a request is refused, not always
   // from a control), or if that is gone, to the page's content rather than nowhere.
   const opener = useRef(document.activeElement); // read on the first render, before autoFocus moves it
+  // A moment after the cleanup, and only if the dialog wasn't mounted again meanwhile: in
+  // React.StrictMode, which mounts it twice, the first cleanup would take the focus from the token.
+  const mounted = useRef(false);
   useEffect(() => {
+    mounted.current = true;
     const prev = opener.current;
     return () => {
-      const back = prev instanceof HTMLElement && prev.isConnected && prev !== document.body ? prev : document.querySelector("main");
-      back?.focus();
+      mounted.current = false;
+      setTimeout(() => {
+        if (mounted.current || (document.activeElement && document.activeElement !== document.body)) return; // or focused elsewhere since
+        const back = prev instanceof HTMLElement && prev.isConnected && prev !== document.body ? prev : document.querySelector("main");
+        back?.focus();
+      }, 0);
     };
   }, []);
   return (
@@ -36,7 +44,7 @@ export default function SignIn({ again, onSignedIn }: { again: boolean; onSigned
             );
           }}
         >
-          <h3 className="modal-title" id="sign-in-title">Sign in</h3>
+          <h2 className="modal-title" id="sign-in-title">Sign in</h2>
           <p className="muted">
             {again ? "Your session has ended. " : ""}Enter the token the server was started with.
           </p>

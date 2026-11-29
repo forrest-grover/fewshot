@@ -25,7 +25,8 @@ export default function Compare({ task, models, setTask, run, state: kept, setSt
   const chosen = others.map((e) => e.spec).filter((s) => picked.has(s)); // not the current model, if it was picked before
 
   const starts = useRef(new Gate()).current;
-  /** Start a comparison; a second click while it is starting does nothing. */
+  /** Start a comparison; a second click while it is starting does nothing. A reply after the task
+   * was made again elsewhere is dropped by ``setState`` (see Evaluate). */
   const go = () => starts.run(async () => {
     setStarting(true);
     const j = await run(api.startComparison(task.name, [task.embedder, ...chosen]));
@@ -44,7 +45,7 @@ export default function Compare({ task, models, setTask, run, state: kept, setSt
 
   return (
     <section aria-labelledby="compare-h">
-      <h3 id="compare-h">Compare models</h3>
+      <h2 id="compare-h">Compare models</h2>
       {others.length > 0 && (
         <fieldset className="compare-pick" disabled={busy}>
           <legend className="muted">Compare {label(task.embedder)} with</legend>
@@ -57,8 +58,8 @@ export default function Compare({ task, models, setTask, run, state: kept, setSt
         </fieldset>
       )}
       <div className="row">
-        <button className="secondary" disabled={busy || chosen.length === 0 || task.examples.length < 2}
-          onClick={() => { void go(); }}>
+        <button className="secondary" aria-disabled={busy} disabled={chosen.length === 0 || task.examples.length < 2}
+          onClick={() => { if (!busy) void go(); }}>
           {busy ? "Comparing…" : "Compare"}
         </button>
       </div>

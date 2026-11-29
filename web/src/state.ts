@@ -1,5 +1,22 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { TaskDetail } from "./api";
+
+/** Fetch the task again (``refresh``) when ``labels``, predicted from the server's classes, name
+ * one that ``task`` as shown hasn't: likely a class added elsewhere since it was fetched. Once per
+ * version of the task and set of such names, so a class that is really gone asks only once. */
+export function useMissingClasses(task: TaskDetail, labels: Iterable<string | null | undefined>, refresh: () => void) {
+  const names = new Set(task.classes.map((c) => c.name));
+  const missing = [...new Set([...labels].filter((l): l is string => !!l && !names.has(l)))].sort();
+  const key = missing.length ? [task.uid, String(task.revision), ...missing].join("\u0000") : "";
+  const asked = useRef("");
+  const refreshNow = useRef(refresh);
+  refreshNow.current = refresh;
+  useEffect(() => {
+    if (!key || asked.current === key) return;
+    asked.current = key;
+    refreshNow.current();
+  }, [key]);
+}
 
 // Small pieces of App state: values kept per task, ordering overlapping requests, one action at a
 // time, and the text after an undo or redo.

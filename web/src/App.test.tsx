@@ -448,13 +448,12 @@ describe("App", () => {
       expect(region?.textContent).toContain("Undid");
       const dismiss = within(toast).getByRole("button", { name: "Dismiss" });
       const later = (ms: number) => { act(() => { vi.advanceTimersByTime(ms); }); };
-      fireEvent.focusIn(redo);
+      act(() => { redo.focus(); });
       later(7000);
-      fireEvent.focusOut(redo, { relatedTarget: dismiss }); // focus moves within it
-      fireEvent.focusIn(dismiss);
+      act(() => { dismiss.focus(); }); // focus moves within it
       later(7000);
       expect(document.querySelector(".toast")).not.toBeNull();
-      fireEvent.focusOut(dismiss, { relatedTarget: document.body });
+      act(() => { dismiss.blur(); });
       fireEvent.mouseEnter(toastEl());
       later(7000);
       expect(document.querySelector(".toast")).not.toBeNull();
@@ -466,6 +465,119 @@ describe("App", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lets the toast go once the focused button in it went, though no blur was said", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve((c) => {
+        if (c.url === "/api/tasks/pets/undo") return json({ ...pets, revision: 4, can_redo: true, redo_label: "x" });
+        if (c.method === "DELETE") return json({ ...pets, revision: 5, examples: [], can_redo: false });
+        return undefined;
+      });
+      render(<App />);
+      await screen.findByRole("heading", { name: "cat" });
+      fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+      const redo = await waitFor(() => within(document.querySelector<HTMLElement>(".toast") ?? document.createElement("div")).getByRole("button", { name: "Redo" }));
+      act(() => { redo.focus(); });
+      // Chromium says no blur when a focused element is removed (jsdom does): as there.
+      redo.addEventListener("focusout", (e) => { e.stopPropagation(); });
+      fireEvent.click(screen.getByRole("button", { name: "Delete example" })); // the task changes: Redo goes
+      await waitFor(() => { expect(within(toastEl()).queryByRole("button", { name: "Redo" })).toBeNull(); });
+      await act(() => vi.advanceTimersByTimeAsync(2000)); // seen gone
+      await act(() => vi.advanceTimersByTimeAsync(7000));
+      expect(document.querySelector(".toast")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["Redo", "Dismiss"])("puts the focus on the page after the toast's %s, rather than nowhere", async (name) => {
+    serve((c) => {
+      if (c.url === "/api/tasks/pets/undo") return json({ ...pets, revision: 4, can_redo: true, redo_label: "x" });
+      if (c.url === "/api/tasks/pets/redo") return json({ ...pets, revision: 5, can_redo: false });
+      return undefined;
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "cat" });
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    const button = await waitFor(() => within(document.querySelector<HTMLElement>(".toast") ?? document.createElement("div")).getByRole("button", { name }));
+    button.focus();
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(screen.getByRole("main"));
+  });
+
+  it("drops a start answered after the task was made again elsewhere, rather than put it over the new task's evaluation", async () => {
+    const two = [pets.examples[0], { ...pets.examples[0], id: "e2" }];
+    const again = taskDetail({ uid: "uid-new", revision: 1, examples: two, classes: pets.classes });
+    let remade = false;
+    let answer: () => void = () => undefined;
+    const job = (id: string) => ({ id, kind: "evaluate", task: "pets", status: "running", stage: "embedding", done: 1, total: 4, result: null, error: null });
+    serve((c) => {
+      if (c.method === "POST" && c.url === "/api/tasks/pets/evaluate/jobs") {
+        if (!remade) return new Promise<Response>((res) => { answer = () => { res(json(job("j1"), 202)); }; });
+        return json(job("j2"), 202);
+      }
+      if (c.url.startsWith("/api/jobs/")) return json(job(c.url.slice("/api/jobs/".length)));
+      if (c.url === "/api/tasks" && remade) return json([summary(again), summary(birds)]);
+      if (c.url === "/api/tasks/pets") return json(remade ? again : { ...pets, examples: two });
+      return undefined;
+    });
+    location.hash = "#/pets/evaluate";
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Run evaluation" }));
+    remade = true;
+    act(() => { window.dispatchEvent(new Event("focus")); }); // the list says the task was made again
+    const run = await screen.findByRole("button", { name: "Run evaluation" }); // the new task's view
+    fireEvent.click(run);
+    await screen.findByText(/Embedding 1 \/ 4/);
+    await act(async () => { answer(); await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.getByText(/Embedding 1 \/ 4/)).toBeDefined(); // the new task's run, still followed
+    expect(calls.some((c) => c.url === "/api/jobs/j1")).toBe(false);
+  });
+
+  it("keeps the focus on Run evaluation while it runs", async () => {
+    const two = [pets.examples[0], { ...pets.examples[0], id: "e2" }];
+    serve((c) => {
+      if (c.method === "POST" && c.url === "/api/tasks/pets/evaluate/jobs") {
+        return json({ id: "j1", kind: "evaluate", task: "pets", status: "running", stage: "embedding", done: 1, total: 4, result: null, error: null }, 202);
+      }
+      if (c.url === "/api/jobs/j1") return json({ id: "j1", kind: "evaluate", task: "pets", status: "running", stage: "embedding", done: 1, total: 4, result: null, error: null });
+      if (c.url === "/api/tasks/pets") return json({ ...pets, examples: two });
+      return undefined;
+    });
+    location.hash = "#/pets/evaluate";
+    render(<App />);
+    const run = await screen.findByRole("button", { name: "Run evaluation" });
+    run.focus();
+    fireEvent.click(run);
+    await screen.findByText(/Embedding 1 \/ 4/);
+    const busy = screen.getByRole("button", { name: "Evaluating…" });
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(busy);
+    fireEvent.click(busy);
+    expect(calls.filter((c) => c.url === "/api/tasks/pets/evaluate/jobs")).toHaveLength(1);
+  });
+
+  it("says each of several uploads that stopped at once", async () => {
+    serve((c) => (c.method === "POST" && c.url.endsWith("/examples") ? json({ detail: "Disk full" }, 500) : undefined));
+    const { container } = render(<App />);
+    await screen.findByRole("heading", { name: "cat" });
+    drop(container, 1, 0);
+    drop(container, 1, 1);
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Disk full. Upload stopped: 0 of 1 added. Disk full. Upload stopped: 0 of 1 added");
+    });
+  });
+
+  it("moves along the tabs as fast as the arrow keys are pressed", async () => {
+    serve();
+    render(<App />);
+    await screen.findByRole("heading", { name: "cat" });
+    screen.getByRole("tab", { name: "Examples" }).focus();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "ArrowRight" });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "ArrowRight" }); // before the hash change is seen
+    expect(location.hash).toBe("#/pets/predict");
   });
 
   it("drops the toast's Redo once the task changed", async () => {

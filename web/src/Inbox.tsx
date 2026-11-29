@@ -4,6 +4,7 @@ import { skipLine } from "./files";
 import { prob, SCORE_HELP, things } from "./format";
 import { fetchInbox, stillGone, type Gone } from "./inboxPages";
 import { useShortcuts } from "./keys";
+import { useMissingClasses } from "./state";
 import type { Skip, Uploads } from "./useUploads";
 import { THUMB_SIZE } from "./images";
 import Lightbox from "./Lightbox";
@@ -152,7 +153,11 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
   const label = (labels: Record<string, string>) => save(Object.keys(labels), () => api.acceptInbox(task.name, labels));
   const dismiss = (ids: string[]) => save(ids, () => api.dismissInbox(task.name, ids));
   // Not a class deleted since the list was fetched (it is fetched again, but accepting meanwhile
-  // would make the class again).
+  // would make the class again). One the task shown hasn't may be new (added elsewhere): the task
+  // is fetched again to see.
+  useMissingClasses(task, list.map((i) => (i.prediction && !i.prediction.rejected ? i.prediction.label : null)), () => {
+    void run(api.task(task.name)).then((t) => { if (t) setTask(t); });
+  });
   const suggested = (i: InboxEntry) => (i.prediction && !i.prediction.rejected && i.prediction.label && classNames.includes(i.prediction.label) ? i.prediction.label : null);
   const sure = list.filter((i) => suggested(i) && (i.prediction?.confidence ?? 0) >= minConf);
   const selection = list.filter((i) => picked.has(i.id));

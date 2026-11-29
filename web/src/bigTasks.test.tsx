@@ -41,8 +41,8 @@ describe("Examples on a big task", () => {
     const { container } = render(<Examples task={big(20, 5)} {...props} />);
     const thumbs = (c: string) => container.querySelectorAll(`img[alt^="${c}-"]`).length;
     expect(container.querySelectorAll(".thumb")).toHaveLength(15); // the first three classes, at once
-    expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(20); // every class's header
-    const card = (el: Element) => el.closest("section")?.querySelector("h3")?.textContent ?? "";
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(20); // every class's header
+    const card = (el: Element) => el.closest("section")?.querySelector("h2")?.textContent ?? "";
     FakeObserver.show((el) => ["c10", "c11"].includes(card(el)));
     expect([thumbs("c0"), thumbs("c10"), thumbs("c11"), thumbs("c12")]).toEqual([0, 5, 5, 0]);
     expect(container.querySelectorAll(".thumb")).toHaveLength(10);

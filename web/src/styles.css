@@ -59,7 +59,7 @@ h1 {
   min-width: 0;
 }
 
-h3 {
+h2 {
   font-size: 15px;
   margin: 24px 0 8px;
 }
@@ -152,7 +152,7 @@ button {
   font-weight: 500;
 }
 
-button:disabled {
+button:disabled, button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
 }
@@ -163,7 +163,7 @@ button.secondary {
   border-color: var(--border);
 }
 
-button.secondary:hover:not(:disabled) {
+button.secondary:hover:not(:disabled, [aria-disabled="true"]) {
   border-color: var(--muted);
 }
 
@@ -173,7 +173,7 @@ button.ghost {
   border-color: transparent;
 }
 
-button.ghost:hover:not(:disabled) {
+button.ghost:hover:not(:disabled, [aria-disabled="true"]) {
   color: var(--text);
   text-decoration: underline;
 }
@@ -450,7 +450,7 @@ label.disabled {
   gap: 10px;
 }
 
-.class-card h3 {
+.class-card h2 {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -855,7 +855,7 @@ a.button:focus-visible {
   gap: 8px;
 }
 
-.new-task.import h3 {
+.new-task.import h2 {
   margin: 0;
 }
 
@@ -1315,7 +1315,8 @@ main:focus {
   overflow-y: auto;
 }
 
-.shortcuts h4 {
+.shortcuts h3 {
+  font-size: inherit;
   margin: 8px 0 4px;
 }
 

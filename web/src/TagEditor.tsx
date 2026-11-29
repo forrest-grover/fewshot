@@ -61,7 +61,7 @@ export default function TagEditor({ title, allTags, tags, note, onSave, onClose 
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <form ref={form} className="modal" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
         onSubmit={(e) => { e.preventDefault(); save(); }}>
-        <h3 className="modal-title" id={`${id}-title`}>{title}</h3>
+        <h2 className="modal-title" id={`${id}-title`}>{title}</h2>
         <div className="chips" aria-label="Tags">
           {chips.map((t) => (
             <span key={t} className={`chip ${added.includes(t) ? "new" : ""}`}>

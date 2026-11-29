@@ -42,16 +42,13 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
 
   const starts = useRef(new Gate()).current;
   /** Start an evaluation; a second click while it is starting does nothing. */
-  const uidNow = useRef(task.uid); // the task shown now, for a reply to a request sent earlier
-  uidNow.current = task.uid;
+  // A reply after the task was deleted and made again elsewhere (this view is then gone, keyed by
+  // uid) is dropped by ``setState``, which the App ties to this task's uid.
   const go = () => starts.run(async () => {
     setStarting(true);
-    const uid = task.uid;
     const j = await run(api.startEvaluation(task.name));
     setStarting(false);
-    // Not if the task was deleted and made again (elsewhere) meanwhile: ``update`` would put the
-    // job under the old task's uid, over what is kept for the new one.
-    if (j && uidNow.current === uid) update({ job: j });
+    if (j) update({ job: j });
   });
 
   const fix = async (p: Promise<TaskDetail>) => { const t = await run(p); if (t) setTask(t); };
@@ -99,7 +96,10 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
   return (
     <div>
       <div className="row">
-        <button onClick={() => { void go(); }} disabled={busy || task.examples.length < 2}>{busy ? "Evaluating…" : report ? "Re-run evaluation" : "Run evaluation"}</button>
+        {/* Not disabled while it runs, which would drop the focus to the page: it does nothing then. */}
+        <button onClick={() => { if (!busy) void go(); }} aria-disabled={busy} disabled={task.examples.length < 2}>
+          {busy ? "Evaluating…" : report ? "Re-run evaluation" : "Run evaluation"}
+        </button>
       </div>
       {job && (
         <div className="row job">
@@ -143,12 +143,12 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
             </p>
           )}
 
-          <h3>Reject threshold</h3>
+          <h2>Reject threshold</h2>
           <p className="muted">Similarity of each held-out example to its best match. The suggestion keeps 95% of correct predictions.</p>
           <Threshold key={`${task.name}\u0000${String(rev)}`} predictions={report.predictions} current={task.reject_below} suggested={report.suggested_reject_below}
             onSet={(v) => { void setThreshold(api.updateTask(task.name, { reject_below: v })); }} />
 
-          <h3>Per class</h3>
+          <h2>Per class</h2>
           <div className="scroll-x">
           <table className="table">
             <thead><tr><th>Class</th><th>Examples</th><th>Recall</th><th>Precision</th><th>Threshold</th><th>Suggested</th></tr></thead>
@@ -190,11 +190,11 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
             </p>
           )}
 
-          <h3>Confusion matrix</h3>
+          <h2>Confusion matrix</h2>
           <p className="muted">Rows are true classes, columns predictions. Click a cell to list its {things(task.media)}.</p>
           <div className="scroll-x">
             <table className="confusion">
-              <thead><tr><th />{report.classes.map((c) => <th key={c} title={c}><span>{c}</span></th>)}<th className="total">Total</th></tr></thead>
+              <thead><tr><th><span className="sr-only">True class, predicted class</span></th>{report.classes.map((c) => <th key={c} title={c}><span>{c}</span></th>)}<th className="total">Total</th></tr></thead>
               <tbody>
                 {report.confusion.map((row, i) => (
                   <tr key={i}>
@@ -215,8 +215,8 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
           {(report.mistakes.length > 0 || filter) && (
             <>
               {filter
-                ? <h3>{filter.t} predicted as {filter.p} <span className="muted">{listed.length}</span></h3>
-                : <h3>Mistakes <span className="muted">{report.mistakes.length}</span></h3>}
+                ? <h2>{filter.t} predicted as {filter.p} <span className="muted">{listed.length}</span></h2>
+                : <h2>Mistakes <span className="muted">{report.mistakes.length}</span></h2>}
               {filter && (
                 <p className="row">
                   <button className="ghost small" onClick={() => { setCell(null); }}>Show all mistakes</button>
@@ -268,7 +268,7 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
 
       <Compare key={`${task.name}\u0000${task.uid}`} task={task} models={models} setTask={setTask} run={run} state={compare} setState={setCompare} />
 
-      <h3>Near-duplicates</h3>
+      <h2>Near-duplicates</h2>
       <div className="row">
         <button className="secondary" disabled={finding || task.examples.length < 2} onClick={() => { void findDupes(); }}>
           {finding ? "Searching…" : "Find near-duplicate examples"}

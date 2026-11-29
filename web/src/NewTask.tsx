@@ -39,7 +39,7 @@ export default function NewTask({ models, run, onCreated }: {
       <button type="submit" disabled={busy || !name.trim()}>{busy ? "Creating…" : "Create task"}</button>
     </form>
     <div className="new-task import">
-      <h3>Import a task</h3>
+      <h2>Import a task</h2>
       <p className="muted">A zip from Export or <code>fewshot export</code>.</p>
       <input ref={importZip} type="file" accept=".zip,application/zip" hidden onChange={(e) => {
         const f = e.target.files?.[0];

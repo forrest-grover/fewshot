@@ -377,7 +377,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
               <button className="ghost small fold" aria-expanded={!folded.has(c.name)} aria-label={`${folded.has(c.name) ? "Expand" : "Collapse"} ${c.name}`}
                 onClick={() => { fold(c.name); }}>{folded.has(c.name) ? "▸" : "▾"}</button>
               {ci < 9 && <kbd title={`Press ${String(ci + 1)} to move selected examples here`}>{ci + 1}</kbd>}
-              <h3>{c.name}</h3>
+              <h2>{c.name}</h2>
               <span className="muted">{c.count} example{c.count === 1 ? "" : "s"}{filter || q ? `, ${String(list.length)} shown` : ""}</span>
               <span className="spacer" />
               {list.length > 0 && (

@@ -14,7 +14,7 @@ Adding a class whose name is close to an existing one (`beagle` next to `Beagle`
 
 If someone deletes a class in another window or from the CLI, labelling into it from a page that still shows it either reloads the task and says the class is gone, or creates the class again and tells you, with an Undo button. Which happens depends on whether the name is close to a class that is left.
 
-A class deleted from the page you are on is not made again by a result or suggestion picked before the delete: the Predict tab's "Add as" button and Enter, and the inbox's suggestion, stop offering it.
+A class deleted from the page you are on is not made again by a result or suggestion picked before the delete: the Predict tab's "Add as" button and Enter, and the inbox's suggestion, stop offering it. A result or suggestion naming a class the page doesn't show yet (one added, or renamed to, in another window) fetches the task again, and is offered once the class is there; Enter on one checks with the server first, and says so if the class is gone.
 
 Press `?` for the keyboard shortcuts. Number keys 1 to 9 move the selected examples to that class, Ctrl+Z undoes and Ctrl+Shift+Z redoes. Large drops upload in batches with a progress bar and a Cancel button.
 

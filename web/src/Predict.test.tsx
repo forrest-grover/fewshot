@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type Prediction, type TaskDetail } from "./api";
 import Predict from "./Predict";
@@ -15,12 +16,25 @@ const pred = (label: string): Prediction => ({
 
 /** The Predict tab with its results state held above it, as the App does; ``errors`` collects
  * what the error box would show. */
-function Host({ task, errors, onState }: { task: TaskDetail; errors: string[]; onState?: (s: ReturnType<typeof usePredictResults>) => void }) {
+function Host({ task, errors, onState, setTask = vi.fn() }: {
+  task: TaskDetail; errors: string[]; onState?: (s: ReturnType<typeof usePredictResults>) => void; setTask?: (t: TaskDetail) => void;
+}) {
   const state = usePredictResults(task.name);
   onState?.(state);
   const run = <T,>(p: Promise<T>) => p.catch((e: unknown) => { errors.push(e instanceof Error ? e.message : String(e)); return undefined; });
-  return <Predict task={task} setTask={vi.fn()} run={run} state={state} urlFetch limits={{ files: 1, bytes: 1 << 20 }} />;
+  return <Predict task={task} setTask={setTask} run={run} state={state} urlFetch limits={{ files: 1, bytes: 1 << 20 }} />;
 }
+/** Host, showing the task that Predict sets unless older than the one shown (as the App does). */
+function Shown({ task: first, errors }: { task: TaskDetail; errors: string[] }) {
+  const [task, setTask] = useState(first);
+  return <Host task={task} errors={errors} setTask={(t) => { setTask((cur) => (cur.revision > t.revision ? cur : t)); }} />;
+}
+const classify = async (urls: string[]) => {
+  fireEvent.change(screen.getByRole("textbox", { name: "Image URLs to classify" }), { target: { value: urls.join(" ") } });
+  fireEvent.click(screen.getByRole("button", { name: "Classify URLs" }));
+  await screen.findAllByText(/^https:/);
+};
+const blue = { name: "blue", description: "", count: 1, reject_below: null };
 
 describe("Predict", () => {
   it("shows a URL's host instead of loading the remote image, and says why Add as added nothing", async () => {
@@ -47,11 +61,49 @@ describe("Predict", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Image URLs to classify" }), { target: { value: "https://example.com/c.jpg" } });
     fireEvent.click(screen.getByRole("button", { name: "Classify URLs" }));
     await screen.findByRole("button", { name: "Add as cat" });
-    rerender(<Host task={{ ...pets, classes: pets.classes.slice(1) }} errors={errors} />); // cat deleted here
+    const gone = { ...pets, classes: pets.classes.slice(1) };
+    vi.spyOn(api, "task").mockResolvedValue(gone);
+    rerender(<Host task={gone} errors={errors} />); // cat deleted (or renamed) here
     expect(screen.queryByRole("button", { name: "Add as cat" })).toBeNull();
     fireEvent.keyDown(document.body, { key: "Enter" });
-    await waitFor(() => { expect(errors).toEqual(["There is no class “cat” any more. Pick a class to add it as, or add the class again on the Examples tab."]); });
+    // Not "add the class again": had it been renamed, that would make a second one.
+    await waitFor(() => { expect(errors).toEqual(["There is no class “cat” any more: it was deleted or renamed elsewhere. Pick a class to add it as."]); });
     expect(add).not.toHaveBeenCalled();
+  });
+
+  it("offers a class added elsewhere that a prediction names, once the task is fetched again", async () => {
+    vi.spyOn(api, "predictUrls").mockResolvedValue([pred("blue")]);
+    const fetched = vi.spyOn(api, "task").mockResolvedValue({ ...pets, classes: [...pets.classes, blue] });
+    const add = vi.spyOn(api, "addExampleUrls").mockResolvedValue({ added: [{ id: "n1" }], unchanged: [], created_classes: [], errors: [], task: pets, moved: [] } as unknown as Awaited<ReturnType<typeof api.addExampleUrls>>);
+    render(<Shown task={pets} errors={[]} />);
+    await classify(["https://example.com/b.jpg"]);
+    fireEvent.click(await screen.findByRole("button", { name: "Add as blue" }));
+    await waitFor(() => { expect(add).toHaveBeenCalledWith("pets", "blue", ["https://example.com/b.jpg"]); });
+    expect(fetched).toHaveBeenCalledTimes(1);
+  });
+
+  it("Enter adds as a class not shown that the server has, and moves on; one it hasn't is refused, and the highlight stays", async () => {
+    vi.spyOn(api, "predictUrls").mockResolvedValue([pred("blue"), pred("red"), pred("cat")]);
+    const withBlue = { ...pets, classes: [...pets.classes, blue] };
+    // Blue is added elsewhere after the check made when the results show, before Enter.
+    vi.spyOn(api, "task").mockResolvedValueOnce(pets).mockResolvedValue(withBlue);
+    const added = { ...withBlue, revision: 4, examples: [{ id: "n1", label: "blue" }] as TaskDetail["examples"] };
+    const add = vi.spyOn(api, "addExampleUrls").mockResolvedValue({ added: [{ id: "n1" }], unchanged: [], created_classes: [], errors: [], task: added, moved: [] } as unknown as Awaited<ReturnType<typeof api.addExampleUrls>>);
+    const errors: string[] = [];
+    const { container } = render(<Shown task={pets} errors={errors} />);
+    await classify(["https://example.com/b.jpg", "https://example.com/r.jpg", "https://example.com/c.jpg"]);
+    const current = () => container.querySelector(".result.current .file")?.textContent;
+    await waitFor(() => { expect(api.task).toHaveBeenCalledTimes(1); });
+    expect(screen.queryByRole("button", { name: "Add as blue" })).toBeNull();
+    expect(current()).toBe("https://example.com/b.jpg");
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    await waitFor(() => { expect(current()).toBe("https://example.com/r.jpg"); });
+    expect(add).toHaveBeenCalledWith("pets", "blue", ["https://example.com/b.jpg"]);
+    await screen.findByText("Added as blue");
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    await waitFor(() => { expect(errors).toEqual(["There is no class “red” any more: it was deleted or renamed elsewhere. Pick a class to add it as."]); });
+    expect(current()).toBe("https://example.com/r.jpg");
+    expect(add).toHaveBeenCalledTimes(1);
   });
 
   it.each([

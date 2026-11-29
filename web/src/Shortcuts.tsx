@@ -57,11 +57,11 @@ export default function Shortcuts({ onClose }: { onClose: () => void }) {
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={box} className="modal shortcuts" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
-        <div className="row"><h3 className="modal-title">Keyboard shortcuts</h3><span className="spacer" />
+        <div className="row"><h2 className="modal-title">Keyboard shortcuts</h2><span className="spacer" />
           <button className="ghost small" aria-label="Close" onClick={onClose} autoFocus>×</button></div>
         {KEYS.map(([group, keys]) => (
           <section key={group}>
-            <h4>{group}</h4>
+            <h3>{group}</h3>
             <dl>{keys.map(([k, what]) => <div key={k} className="row"><dt><kbd>{k}</kbd></dt><dd>{what}</dd></div>)}</dl>
           </section>
         ))}

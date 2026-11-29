@@ -9,7 +9,7 @@ import Inbox from "./Inbox";
 import NewTask from "./NewTask";
 import { taskUndoKey, topModal, typingAt } from "./keys";
 import { usePredictResults } from "./predictResults";
-import { Gate, Latest, stepToast, useByTask } from "./state";
+import { Gate, Latest, stepToast, useByTask, type SetFor } from "./state";
 import { useUploads, type Stopped, type UploadStop } from "./useUploads";
 import Predict from "./Predict";
 import Settings from "./Settings";
@@ -51,7 +51,11 @@ export default function App() {
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [task, setTask] = useState<TaskDetail | null>(null);
   const [models, setModels] = useState<ModelInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // The error shown; ``stops`` if it says only of uploads that stopped, which add to it (several
+  // stopping at once each say theirs).
+  const [shownError, setShownError] = useState<{ text: string; stops?: true } | null>(null);
+  const error = shownError?.text ?? null;
+  const setError = useCallback((text: string | null) => { setShownError(text === null ? null : { text }); }, []);
   const [loadFailed, setLoadFailed] = useState(false);
   const [signIn, setSignIn] = useState(false); // the server wants its token: the sign-in dialog is open
   const [authRequired, setAuthRequired] = useState(false); // the server has a token (so one can log out)
@@ -91,7 +95,7 @@ export default function App() {
       setLoadFailed(true);
       setError(e.message);
     });
-  }, [taskLoads]);
+  }, [taskLoads, setError]);
 
   const run = useCallback(async <T,>(p: Promise<T>): Promise<T | undefined> => {
     const from = currentTask.current;
@@ -120,7 +124,7 @@ export default function App() {
       }
       return undefined;
     }
-  }, [reloadTask]);
+  }, [reloadTask, setError]);
 
   /** What the server says about itself, and its tasks: at startup, and again after signing in. */
   const loadServer = useCallback(() => {
@@ -189,7 +193,7 @@ export default function App() {
         setLoadFailed(true);
       },
     );
-  }, [route.task, taskLoads, attempt]);
+  }, [route.task, taskLoads, attempt, setError]);
 
   // The task list (fetched again whenever the window comes back, and after each change) shows
   // the open task changed elsewhere, gone, or made again (another uid): fetch it again.
@@ -207,6 +211,17 @@ export default function App() {
 
   const shownTask = useRef(task); // as last rendered, for ``updateTask``
   shownTask.current = task;
+  const listedTasks = useRef(tasks);
+  listedTasks.current = tasks;
+  /** A setter for task ``name``'s value in ``by`` (its evaluation, or comparison) that does nothing
+   * unless the task of that name is still the one with ``uid``, as far as is known: a reply to a
+   * request made before the task was deleted and made again elsewhere must not land on the new
+   * one's. (The view that sent it is gone by then, keyed by uid, so it can't tell.) */
+  const setForTask = <V,>(by: { setFor: (name: string) => SetFor<V> }, name: string, uid: string): SetFor<V> => (f) => {
+    const shown = shownTask.current;
+    const now = shown?.name === name ? shown.uid : listedTasks.current.find((t) => t.name === name)?.uid;
+    if (now === undefined || now === uid) by.setFor(name)(f);
+  };
   /** Show a task returned by a mutation, unless it is for another task or older than what is shown.
    * ``created`` names the classes the change created (its ``created_classes``): one that was shown
    * had been deleted elsewhere, and labelling as it made it again, which is said (offering Undo)
@@ -228,14 +243,15 @@ export default function App() {
 
   /** An upload stopped part-way: say how much of it got in (of a task the user has left, too). */
   const uploadStopped = ({ task: name, added, total, error }: UploadStop) => {
+    const sayStop = (t: string) => { setShownError((e) => ({ text: e?.stops ? `${e.text}. ${t}` : t, stops: true })); };
     const text = `Upload${name === currentTask.current ? "" : ` to ${name}`} stopped: ${String(added)} of ${String(total)} added`;
     if (error instanceof HttpError && error.status === 401) setMissed((m) => [...m, `${text}; add the other ${String(total - added)} again`]);
     else if (error instanceof HttpError && error.code === "CLASS_NAME_NEAR_MISS") {
       // Dropped on a class that is gone (deleted elsewhere), named close to one left: as in ``run``.
       const open = name === currentTask.current;
       if (open) reloadTask();
-      setError(`There is no class “${error.label ?? ""}” any more: the task changed elsewhere${open ? " and has been reloaded" : ""}. ${text}`);
-    } else if (error) setError(`${error.message}. ${text}`);
+      sayStop(`There is no class “${error.label ?? ""}” any more: the task changed elsewhere${open ? " and has been reloaded" : ""}. ${text}`);
+    } else if (error) sayStop(`${error.message}. ${text}`);
     else setToast({ text, key: Date.now() });
   };
   // Uploads live here so they go on while tabs are switched; opening another task stops them.
@@ -308,11 +324,27 @@ export default function App() {
   const holdToast = (k: number, p: Partial<typeof toastHeld>) => {
     setToastHeld((h) => (h.key === k ? { ...h, ...p } : { key: k, hover: false, focus: false, ...p }));
   };
+  const toastBox = useRef<HTMLDivElement>(null);
+  const focusHeld = toastHeld.key === toast?.key && toastHeld.focus;
   useEffect(() => {
-    if (!toast || held) return;
+    if (!toast) return;
+    if (focusHeld) {
+      // A focused button that goes (the toast's Undo, once the task changed) takes the focus with
+      // it, but React says no blur: see that it is still in the toast.
+      const check = setInterval(() => {
+        if (!toastBox.current?.contains(document.activeElement)) setToastHeld((h) => (h.key === toast.key ? { ...h, focus: false } : h));
+      }, 1000);
+      return () => { clearInterval(check); };
+    }
+    if (held) return;
     const timer = setTimeout(() => { setToast(null); }, 6000);
     return () => { clearTimeout(timer); };
-  }, [toast, held]);
+  }, [toast, held, focusHeld]);
+  /** Close the toast from one of its buttons: the focus, there, goes to the page rather than nowhere. */
+  const closeToast = () => {
+    setToast(null);
+    document.querySelector<HTMLElement>("main")?.focus();
+  };
   // Ctrl/Cmd+Z undoes the task's last change and Ctrl/Cmd+Shift+Z (or Ctrl+Y) redoes it, unless
   // typing in a field (where they undo the typing); see taskUndoKey.
   const stepRef = useRef(step);
@@ -393,8 +425,10 @@ export default function App() {
                 title={`Redo ${task.redo_label || "the last undone change"} (Ctrl+Shift+Z)`} onMouseEnter={() => { reloadTask(); }} onFocus={() => { reloadTask(); }}>Redo</button>
             </header>
             <div className="tabs" role="tablist" aria-label="Task views" onKeyDown={(e) => {
-              // Arrow keys, Home and End move between tabs (the WAI-ARIA tabs pattern).
-              const i = TABS.indexOf(route.tab);
+              // Arrow keys, Home and End move between tabs (the WAI-ARIA tabs pattern). From the tab
+              // focused, not the one open: keys pressed fast come before the hash change opens it.
+              const at = TABS.findIndex((t) => (e.target as HTMLElement).id === `tab-${t}`);
+              const i = at < 0 ? TABS.indexOf(route.tab) : at;
               const moves: Record<string, number> = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: TABS.length - 1 };
               if (!(e.key in moves)) return;
               const j = moves[e.key];
@@ -423,8 +457,8 @@ export default function App() {
               {route.tab === "inbox" && <Inbox task={task} setTask={updateTask} run={run} uploads={inboxUploads} />}
               {route.tab === "predict" && <Predict task={task} setTask={updateTask} run={run} state={predictState} urlFetch={urlFetch} limits={limits} />}
               {route.tab === "evaluate" && <Evaluate key={`${task.name}\u0000${task.uid}`} task={task} setTask={updateTask} run={run}
-                state={evals.map[task.name] ?? null} setState={evals.setFor(task.name)}
-                models={models} compare={compares.map[task.name] ?? null} setCompare={compares.setFor(task.name)} />}
+                state={evals.map[task.name] ?? null} setState={setForTask(evals, task.name, task.uid)}
+                models={models} compare={compares.map[task.name] ?? null} setCompare={setForTask(compares, task.name, task.uid)} />}
               {route.tab === "settings" && (
                 <Settings task={task} models={models} setTask={updateTask} run={run} onDeleted={() => { evals.setFor(task.name)(null); compares.setFor(task.name)(null); void refreshTasks(); go(null); }}
                   onDuplicated={(t) => { void refreshTasks(); go(t.name); }}
@@ -460,18 +494,18 @@ export default function App() {
           know of read each toast. */}
       <div className="toast-region" role="status">
         {toast && (
-          <div className="toast" key={toast.key}
+          <div className="toast" key={toast.key} ref={toastBox}
             onMouseEnter={() => { holdToast(toast.key, { hover: true }); }}
             onMouseLeave={() => { holdToast(toast.key, { hover: false }); }}
             onFocus={() => { holdToast(toast.key, { focus: true }); }}
             onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) holdToast(toast.key, { focus: false }); }}>
             <span>{toast.text}</span>
             {toast.then && task && task.name === toast.task && task.uid === toast.uid && task.revision === toast.rev && (
-              <button className="small secondary" onClick={() => { const then = toast.then; setToast(null); if (then) void step(then); }}>
+              <button className="small secondary" onClick={() => { const then = toast.then; closeToast(); if (then) void step(then); }}>
                 {toast.then === "redo" ? "Redo" : "Undo"}
               </button>
             )}
-            <button className="ghost small" aria-label="Dismiss" onClick={() => { setToast(null); }}>×</button>
+            <button className="ghost small" aria-label="Dismiss" onClick={closeToast}>×</button>
           </div>
         )}
       </div>

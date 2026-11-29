@@ -193,10 +193,24 @@ describe("Inbox suggestions", () => {
     const props = { setTask: vi.fn(), run: <T,>(p: Promise<T>) => p, uploads: idleUploads() };
     const { rerender } = render(<Inbox task={taskDetail({ classes, inbox_count: 1 })} {...props} />);
     await screen.findByRole("button", { name: "Accept cat" });
+    const fetched = vi.spyOn(api, "task").mockResolvedValue(taskDetail({ classes: classes.slice(1), inbox_count: 1 }));
     rerender(<Inbox task={taskDetail({ classes: classes.slice(1), inbox_count: 1 })} {...props} />);
+    await waitFor(() => { expect(fetched).toHaveBeenCalledTimes(1); }); // in case it was added again
     expect(screen.queryByRole("button", { name: "Accept cat" })).toBeNull();
     fireEvent.keyDown(document.body, { key: "Enter" });
     await later(10);
     expect(accept).not.toHaveBeenCalled();
+    expect(fetched).toHaveBeenCalledTimes(1); // not again for the same task
+  });
+
+  it("offers a class added elsewhere, which the task shown hasn't yet, once it is fetched again", async () => {
+    vi.spyOn(api, "inbox").mockResolvedValue({ items: [suggest(0)], total: 1, offset: 0 });
+    vi.spyOn(api, "task").mockResolvedValue(taskDetail({ classes, inbox_count: 1 }));
+    function Shown() {
+      const [task, setTask] = useState(taskDetail({ classes: classes.slice(1), inbox_count: 1 })); // cat not yet shown
+      return <Inbox task={task} setTask={setTask} run={(p) => p} uploads={idleUploads()} />;
+    }
+    render(<Shown />);
+    expect(await screen.findByRole("button", { name: "Accept cat" })).toBeDefined();
   });
 });
