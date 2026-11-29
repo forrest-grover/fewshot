@@ -12,6 +12,7 @@
 - **Docs:** `UNKNOWN_CLASSIFIER` is no longer listed among the API's 400 codes (an unknown classifier is a 422 `VALIDATION_FAILED`), and the schema's description now covers sounds.
 - **Fixed:** The `dev` extra declares setuptools, which the wheel test builds with.
 - **Docs:** `UNKNOWN_CLASSIFIER` is also gone from `fewshot.errors.CODES`, which now matches the table in docs/api.md.
+- **Added:** fewshot is MIT-licensed: `LICENSE`, and `license = "MIT"` in the package metadata, which wheels and the Docker image carry. Building the package needs setuptools 77 or later.
 
 ### Audio
 

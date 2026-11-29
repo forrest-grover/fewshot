@@ -146,3 +146,7 @@ The default classifier, `gda`, fits class means with a shared covariance. `proto
 ## Development
 
 Install with `pip install -c constraints.txt -e ".[dev]"` and run `scripts/check.sh`. It runs the checks CI runs on Linux: ruff, mypy, pylint, pytest with a line and branch coverage gate, and the web UI's type checks, lint, tests and build. The Python tests download no models.
+
+## License
+
+MIT; see [LICENSE](LICENSE).

@@ -165,11 +165,11 @@ def test_the_dev_extra_declares_what_the_wheel_test_builds_with():
 def test_a_wheel_carries_the_built_ui_and_py_typed(tmp_path):
     """A wheel built after the UI carries web/dist as fewshot/web, so a non-editable install serves
     it; built without one (or again after it is gone), it has none. Either way it has py.typed,
-    since the package and its client have type annotations."""
+    since the package and its client have type annotations, and the license."""
     root = Path(__file__).resolve().parent.parent
     src = tmp_path / "src"
     src.mkdir()
-    for name in ("pyproject.toml", "setup.py", "MANIFEST.in", "README.md"):
+    for name in ("pyproject.toml", "setup.py", "MANIFEST.in", "README.md", "LICENSE"):
         shutil.copy(root / name, src / name)
     shutil.copytree(root / "fewshot", src / "fewshot", ignore=shutil.ignore_patterns("__pycache__", "web"))
     (src / "web" / "dist" / "assets").mkdir(parents=True)
@@ -177,6 +177,7 @@ def test_a_wheel_carries_the_built_ui_and_py_typed(tmp_path):
     (src / "web" / "dist" / "assets" / "app.js").write_text("")
     names = _wheel_files(src, tmp_path / "out")
     assert {"fewshot/py.typed", "fewshot/api.py", "fewshot/web/index.html", "fewshot/web/assets/app.js"} <= names
+    assert "fewshot-0.1.0.dist-info/licenses/LICENSE" in names
     shutil.rmtree(src / "web")
     names = _wheel_files(src, tmp_path / "out")  # the same build folder, as setuptools reuses it
     assert "fewshot/py.typed" in names

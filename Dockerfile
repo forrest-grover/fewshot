@@ -18,7 +18,7 @@ WORKDIR /app
 # GPU build's CUDA libraries, come from PyPI with the rest).
 COPY constraints.txt ./
 RUN pip install --no-deps -c constraints.txt torch torchvision --index-url "$TORCH_INDEX"
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 COPY fewshot/ fewshot/
 COPY --from=web /src/web/dist web/dist
 # Editable, so the server finds the built UI next to the package (web/dist).
