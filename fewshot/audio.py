@@ -156,7 +156,7 @@ class ClapEmbedder(AudioEmbedder):
 
     def __init__(self, spec: str, repo: str) -> None:
         super().__init__()
-        from transformers import ClapModel, ClapProcessor  # pylint: disable=import-outside-toplevel  # lazy: heavy
+        from transformers import ClapModel, ClapProcessor  # pylint: disable=import-outside-toplevel,import-error  # optional, heavy
 
         self.spec = spec
         self.device = _device()
@@ -191,7 +191,7 @@ class WhisperEmbedder(AudioEmbedder):
 
     def __init__(self, spec: str, repo: str) -> None:
         super().__init__()
-        from transformers import WhisperFeatureExtractor, WhisperModel  # pylint: disable=import-outside-toplevel  # lazy: heavy
+        from transformers import WhisperFeatureExtractor, WhisperModel  # pylint: disable=import-outside-toplevel,import-error  # optional
 
         self.spec = spec
         self.device = _device()

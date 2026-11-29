@@ -77,7 +77,8 @@ files = ["fewshot", "tests"]
 
 [[tool.mypy.overrides]]
 # These ML libraries have no (or incomplete) type information; treat them as Any.
-module = ["open_clip", "open_clip.*", "timm", "timm.*", "torchvision.*", "sklearn.*"]
+# transformers is optional (the siglip and audio extras), so CI's checks run without it.
+module = ["open_clip", "open_clip.*", "timm", "timm.*", "torchvision.*", "sklearn.*", "transformers", "transformers.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 
