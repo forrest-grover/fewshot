@@ -13,9 +13,9 @@ from typing import IO, Any
 
 from pydantic import ValidationError
 
-from .embedders import check_embedder
+from .embedders import check_embedder, spec_media
 from .images import image_id
-from .media import AUDIO_EXTS, media_ext
+from .media import AUDIO_EXTS, NOUN, media_ext
 from .models import ClassDef, TaskConfig
 from .settings import check_settings, for_new_embedder
 from .store import Task, Workspace
@@ -99,10 +99,7 @@ def import_task(ws: Workspace, src: IO[bytes] | Path, name: str | None = None,  
     _count_files(src)
     try:
         with zipfile.ZipFile(src) as z:
-            cfg, images = _read_export(z)
-            if embedder and embedder != cfg.embedder:
-                cfg = cfg.model_copy(update={"embedder": embedder})
-                for_new_embedder(cfg)
+            cfg, images = _read_export(z, embedder)
             (embedder_ok or check_embedder)(cfg.embedder)
             cfg = cfg.model_copy(update={"name": name or cfg.name, "uid": uuid.uuid4().hex, "revision": 0})
 
@@ -184,15 +181,40 @@ def _read_member(z: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int | None = 
     return z.read(info)  # zipfile stops at the declared size (and checks the CRC), so this is bounded
 
 
-def _check_member(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
-    """``ValueError`` unless the member is an image (or audio file) whose content hashes to the id
-    in its name and whose extension matches its real format."""
+def _media_of(filename: str) -> str:
+    """What an export member holds by its extension, "audio" or "image" (checked by its bytes later)."""
+    return "audio" if "." + filename.rsplit(".", 1)[-1].lower() in AUDIO_EXTS else "image"
+
+
+def _with_embedder(cfg: TaskConfig, embedder: str) -> TaskConfig:
+    """``cfg`` with ``embedder``, without the settings fitted to the old one; mirror-image
+    averaging (for images) is turned off for an audio embedder, as Settings does."""
+    cfg = cfg.model_copy(update={"embedder": embedder, "flip": cfg.flip and spec_media(embedder) == "image"})
+    for_new_embedder(cfg)
+    return cfg
+
+
+def _check_members(z: zipfile.ZipFile, infos: list[zipfile.ZipInfo], embedder: str) -> None:
+    """``_check_member`` for each of ``infos``, as the kind of file ``embedder`` embeds; first
+    ``ValueError`` if any (by its extension) is of the other kind, which the task couldn't embed."""
+    media = spec_media(embedder)
+    other = next((m.filename for m in infos if _media_of(m.filename) != media), None)
+    if other:
+        held = NOUN[_media_of(other)]
+        raise ValueError(f"Not imported: the task holds {held}s (e.g. {other}), and {embedder} embeds "
+                         f"{media}: choose an embedder for {held}s")
+    for info in infos:
+        _check_member(z, info, media)
+
+
+def _check_member(z: zipfile.ZipFile, info: zipfile.ZipInfo, media: str) -> None:
+    """``ValueError`` unless the member is a file of ``media`` (an image or an audio file) whose
+    content hashes to the id in its name and whose extension matches its real format."""
     data = _read_member(z, info)
     filename = info.filename
     name = filename.rsplit("/", 1)[-1]
     if not image_id(data).startswith(name.split(".", 1)[0]):
         raise ValueError(f"Not a valid task export: {filename} doesn't match its id")
-    media = "audio" if "." + name.rsplit(".", 1)[-1].lower() in AUDIO_EXTS else "image"
     try:
         ext = media_ext(data, media)
     except ValueError as e:
@@ -214,11 +236,13 @@ def _check_unpacked(images: list[zipfile.ZipInfo]) -> None:
                          "the zip, which images (compressed already) don't")
 
 
-def _read_export(z: zipfile.ZipFile) -> tuple[TaskConfig, dict[str, zipfile.ZipInfo]]:
-    """The checked config of an export zip and its image members by file name.
+def _read_export(z: zipfile.ZipFile, embedder: str | None = None) -> tuple[TaskConfig, dict[str, zipfile.ZipInfo]]:
+    """The checked config of an export zip and its image members by file name, with ``embedder``
+    (if given) in place of the exported one.
 
-    Each image must be present and hash to its example id; classes, settings and tags are checked
-    as they would be when made through a ``Task``.
+    Each image must be present, hash to its example id and be of the kind the embedder takes
+    (images or audio files); classes, settings and tags are checked as they would be when made
+    through a ``Task``.
     """
     try:
         info = z.getinfo("task.json")
@@ -230,6 +254,8 @@ def _read_export(z: zipfile.ZipFile) -> tuple[TaskConfig, dict[str, zipfile.ZipI
         err = err_.errors()[0]
         raise ValueError(f"task.json is invalid: {'.'.join(map(str, err['loc']))}: {err['msg']}") from None
     check_settings(cfg)
+    if embedder and embedder != cfg.embedder:
+        cfg = _with_embedder(cfg, embedder)
     classes: dict[str, ClassDef] = {}  # by cleaned-up name; the first of any duplicates wins
     for c in cfg.classes:
         check_description(c.description)
@@ -246,6 +272,5 @@ def _read_export(z: zipfile.ZipFile) -> tuple[TaskConfig, dict[str, zipfile.ZipI
     if missing:
         raise ValueError(f"Not a valid task export: {missing} is missing")
     _check_unpacked([members[f] for f in files])
-    for f in files:
-        _check_member(z, members[f])
+    _check_members(z, [members[f] for f in files], cfg.embedder)
     return cfg.model_copy(update={"classes": list(classes.values()), "examples": examples, "inbox": inbox}), members

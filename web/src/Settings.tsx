@@ -76,7 +76,7 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
           <option value="__custom">Custom spec…</option>
         </select>
         {!isPreset && <input value={embedder} onChange={(e) => { edit({ embedder: e.target.value }); }} placeholder="openclip:ViT-B-16@laion2b_s34b_b88k or timm:<model>" />}
-        <small className="muted">{presets.find((p) => p.spec === embedder)?.notes ?? "Any open_clip (openclip:<arch>@<pretrained>) or timm (timm:<model>) model, or for audio a CLAP (clap:<repo>) or AST (ast:<repo>) model."}</small>
+        <small className="muted">{presets.find((p) => p.spec === embedder)?.notes ?? "Any open_clip (openclip:<arch>@<pretrained>) or timm (timm:<model>) model, or for audio a CLAP (clap:<repo>) or Whisper (whisper:<repo>) model."}</small>
       </label>
 
       <label>

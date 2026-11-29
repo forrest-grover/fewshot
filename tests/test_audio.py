@@ -2,6 +2,7 @@
 fake models), and audio files through the store, the pipeline, import/export, the API and the CLI."""
 
 import io
+import json
 import sys
 import types
 import zipfile
@@ -357,6 +358,54 @@ def test_an_audio_task_exports_and_imports(ws, tmp_path):
     with pytest.raises(ValueError, match=r"is really a \.wav file"):
         import_task(ws, renamed, name="renamed")
 
+
+
+def _export(ws, name):
+    from fewshot.archive import export_task  # pylint: disable=import-outside-toplevel
+
+    buf = io.BytesIO()
+    export_task(ws, name, buf)
+    buf.seek(0)
+    return buf
+
+
+def test_an_import_takes_only_files_its_embedder_reads(ws):
+    """An export imported with an embedder of the other kind (audio files with an image model,
+    images with an audio one) is refused before anything is written, as is an export whose
+    files aren't all of the kind its own embedder takes."""
+    from fewshot.archive import import_task  # pylint: disable=import-outside-toplevel
+
+    tone_task(ws, n=1)
+    with pytest.raises(ValueError, match=r"holds audio files \(e\.g\. .*\.wav\), and fake:color embeds image"):
+        import_task(ws, _export(ws, "s"), name="as-images", embedder="fake:color")
+    img = ws.create("i", embedder="fake:color")
+    img.add_example(png(RED), "red")
+    with pytest.raises(ValueError, match=r"holds images .*, and fake:tone embeds audio"):
+        import_task(ws, _export(ws, "i"), name="as-audio", embedder="fake:tone")
+    with zipfile.ZipFile(_export(ws, "s")) as z, zipfile.ZipFile(_export(ws, "i")) as zi:
+        cfg = json.loads(z.read("task.json"))
+        picture = next(e for e in json.loads(zi.read("task.json"))["examples"])
+        cfg["examples"].append(picture)  # an image in an audio task
+        mixed = io.BytesIO()
+        with zipfile.ZipFile(mixed, "w") as w:
+            for n in z.namelist():
+                w.writestr(n, json.dumps(cfg) if n == "task.json" else z.read(n))
+            w.writestr(picture["file"], zi.read(picture["file"]))
+    mixed.seek(0)
+    with pytest.raises(ValueError, match=r"holds images .*, and fake:tone embeds audio"):
+        import_task(ws, mixed, name="mixed")
+    assert {t.name for t in ws.list_tasks()} == {"s", "i"}
+
+
+def test_an_image_task_imported_for_audio_drops_flip(ws):
+    """flip (for images) is turned off when an empty image task is imported with an audio embedder."""
+    from fewshot.archive import import_task  # pylint: disable=import-outside-toplevel
+
+    ws.create("i", embedder="fake:color").update_settings(flip=True)
+    t = import_task(ws, _export(ws, "i"), name="sounds", embedder="fake:tone")
+    assert t.media == "audio"
+    assert not t.config.flip
+    assert import_task(ws, _export(ws, "i"), name="pictures", embedder="fake:color").config.flip
 
 def test_settings_keep_a_task_to_one_kind_of_file(ws):
     """flip is refused for audio; an embedder of the other kind is refused while the task holds
