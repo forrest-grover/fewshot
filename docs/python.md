@@ -26,10 +26,22 @@ A `Task` has these methods besides `add_examples_from_dir`:
 
 ## Your own model
 
-Subclass `fewshot.embedders.Embedder`, implement `dim` and `_embed_image_batch`, which returns L2-normalised float32 rows, and register an instance under a spec string:
+Subclass `fewshot.embedders.Embedder`. It needs a `dim` property, the length of each vector, and `_embed_image_batch`, which takes a list of RGB PIL images and returns one row per image as an `(n, dim)` array. Rows that aren't unit length are normalised for you. A subclass with its own `__init__` must call `super().__init__()`. Then register an instance under a spec string:
 
 ```python
+import numpy as np
 from fewshot import register_embedder, unregister_embedder
+from fewshot.embedders import Embedder
+
+class MyEmbedder(Embedder):
+    batch_size = 32                   # images per call to _embed_image_batch
+
+    @property
+    def dim(self) -> int:
+        return 3
+
+    def _embed_image_batch(self, images):
+        return np.stack([np.asarray(im.resize((1, 1)), np.float32).reshape(3) + 1 for im in images])
 
 register_embedder("mine:v1", MyEmbedder())
 task = ws.create("parts", embedder="mine:v1")

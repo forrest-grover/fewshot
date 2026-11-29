@@ -17,6 +17,7 @@ from fewshot import embedders
 from fewshot.embedders import (
     DEFAULT_SPEC,
     PRESETS,
+    Embedder,
     EmbedderInfo,
     OpenCLIPEmbedder,
     TimmEmbedder,
@@ -514,6 +515,40 @@ def test_embedder_output_is_checked():
     np.testing.assert_allclose(out, [[0.6, 0, 0.8]], rtol=1e-6)
     already = np.array([[0.6, 0, 0.8]], np.float32)
     assert Raw(already).embed_texts(["x"]).tolist() == already.tolist()
+
+
+class Unnamed(Embedder):
+    """A minimal subclass as the docs show it: no ``spec`` of its own, and one bad output."""
+
+    cache_version = "test"
+
+    @property
+    def dim(self):
+        return 3
+
+    def _embed_image_batch(self, images):
+        return np.ones((len(images), 2))
+
+
+def test_an_embedder_without_a_spec_is_named_in_errors():
+    """A subclass that sets no ``spec`` is named by its class in errors; once registered, by the
+    spec it was registered under (one it sets itself is kept)."""
+    img = [solid((1, 2, 3))]
+    with pytest.raises(ValueError, match=r"Embedder 'Unnamed' returned shape \(1, 2\)"):
+        Unnamed().embed_images(img)
+    with pytest.raises(NotImplementedError, match="Unnamed does not support text"):
+        Unnamed().embed_texts(["x"])
+    emb = Unnamed()
+    register_embedder("custom:unnamed", emb)
+    try:
+        with pytest.raises(ValueError, match=r"Embedder 'custom:unnamed' returned shape"):
+            get_embedder("custom:unnamed").embed_images(img)
+    finally:
+        unregister_embedder("custom:unnamed")
+    named = ColorEmbedder()
+    register_embedder("custom:other", named)
+    unregister_embedder("custom:other")
+    assert named.spec == "fake:color"
 
 
 def test_lock_is_held_only_for_the_forward_pass():

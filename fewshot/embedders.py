@@ -207,6 +207,12 @@ class Embedder(ABC):
     def dim(self) -> int:
         """Length of each embedding vector."""
 
+    @property
+    def _name(self) -> str:
+        """The embedder in messages: its ``spec`` (which ``register_embedder`` sets, if the
+        subclass didn't), else its class name."""
+        return getattr(self, "spec", None) or type(self).__name__
+
     def _prepare_images(self, images: list[Image.Image]) -> Any:
         """CPU-side preprocessing of one batch, run without holding the model lock.
 
@@ -278,7 +284,7 @@ class Embedder(ABC):
         if not texts:
             return np.zeros((0, self.dim), dtype=np.float32)
         if not self.supports_text:
-            raise NotImplementedError(f"{self.spec} does not support text embeddings")
+            raise NotImplementedError(f"{self._name} does not support text embeddings")
         texts = list(texts)
         out = []
         i = 0
@@ -298,9 +304,9 @@ class Embedder(ABC):
         """``vecs`` as ``(n, dim)`` float32 unit rows; ``ValueError`` names the embedder if it can't be."""
         v = np.asarray(vecs, dtype=np.float32)
         if v.shape != (n, self.dim):
-            raise ValueError(f"Embedder {self.spec!r} returned shape {v.shape}, expected {(n, self.dim)}")
+            raise ValueError(f"Embedder {self._name!r} returned shape {v.shape}, expected {(n, self.dim)}")
         if not np.isfinite(v).all():
-            raise ValueError(f"Embedder {self.spec!r} returned NaN or infinite values")
+            raise ValueError(f"Embedder {self._name!r} returned NaN or infinite values")
         norms = np.linalg.norm(v, axis=1, keepdims=True)
         if not np.allclose(norms, 1.0, atol=1e-3):
             v = v / np.maximum(norms, 1e-12)
@@ -610,8 +616,11 @@ def check_embedder(spec: str) -> None:
 def register_embedder(spec: str, embedder: Embedder) -> None:
     """Make ``get_embedder(spec)`` return ``embedder``, replacing any embedder loaded under ``spec``.
 
-    Use this to plug in your own ``Embedder`` subclass under any spec string.
+    Use this to plug in your own ``Embedder`` subclass under any spec string. An embedder without a
+    ``spec`` of its own is given this one.
     """
+    if not getattr(embedder, "spec", None):
+        embedder.spec = spec
     with _load_lock:
         _loaded[spec] = embedder
         _registered.add(spec)
