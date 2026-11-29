@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from fewshot import fsutil, store
+from fewshot.images import image_id
 from fewshot.models import TaskConfig
 from fewshot.store import Workspace
 from tests.conftest import BLUE, RED, png
@@ -445,6 +446,15 @@ def test_a_late_lock_on_a_deleted_task_leaves_nothing_in_a_new_one_s_folder(ws):
     assert before == [[]]
     assert new.config.examples == []
     assert not (new.path / "eval.json").exists()
+
+
+def test_a_task_is_built_from_image_bytes(ws):
+    """``build_task`` stores images given as bytes in the shared store, as from another task's files."""
+    data = png(RED)
+    file = f"images/{image_id(data)}.png"
+    t = ws.build_task(TaskConfig(name="foo"), [(file, data)])
+    assert (t.path / file).read_bytes() == data
+    assert (t.path / file).stat().st_nlink == 2  # the store's copy and the task's
 
 
 def test_a_stray_lock_file_in_a_reserved_folder_is_cleared(ws, monkeypatch):

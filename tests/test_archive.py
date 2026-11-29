@@ -11,7 +11,7 @@ import pytest
 
 import fewshot.api
 import fewshot.server
-from fewshot import archive, fsutil, store
+from fewshot import archive, blobs, fsutil, store
 from fewshot.archive import export_task, import_task
 from fewshot.embedders import DEFAULT_SPEC
 from fewshot.images import image_id
@@ -352,7 +352,7 @@ def test_import_cleans_up_on_failure(ws, monkeypatch, where):
         raise OSError("disk full")
 
     if where == "unpacking":
-        monkeypatch.setattr(archive._blobs, "store_image", broken)  # pylint: disable=protected-access
+        monkeypatch.setattr(blobs, "store_image", broken)
     else:
         monkeypatch.setattr(store.Task, "_add_file", broken)
     with pytest.raises(OSError, match="disk full"):
