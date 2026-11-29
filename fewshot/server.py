@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 INBOX_LISTINGS = 4  # inbox listings with suggestions kept, so paging through one computes it once
+INBOX_ITEMS = 20_000  # and the items they may hold together, beyond the one most recently used
 
 
 class Server:  # pylint: disable=too-many-instance-attributes  # the server's parts, one each
@@ -52,7 +53,7 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
         self.warned_exposed = False  # see access.guard
         self._heavy: ThreadPoolExecutor | None = None  # made when first needed, after each shutdown too
         self._heavy_lock = threading.Lock()
-        self._inbox: OrderedDict[tuple[str, int, str, str], list[dict[str, Any]]] = OrderedDict()
+        self._inbox: OrderedDict[tuple[str, str, int, str, str], list[dict[str, Any]]] = OrderedDict()
         self._inbox_lock = threading.Lock()
 
     @property
@@ -94,11 +95,13 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
 
     def inbox_suggestions(self, task: Task, sort: str) -> list[dict[str, Any]]:
         """``Pipeline.inbox_suggestions``, kept for the last ``INBOX_LISTINGS`` versions of a task
-        and orders asked for, so the pages of one listing come from one computation. Any change to
-        the task is a new revision (a re-created task a new uid), so a kept listing is never stale
-        (one computed as the task changed may be of the newer version, which is no worse)."""
+        and orders asked for (fewer if they hold more than ``INBOX_ITEMS`` items), so the pages of
+        one listing come from one computation. Any change to the task is a new revision (a
+        re-created task a new uid), so a kept listing is never stale (one computed as the task
+        changed may be of the newer version, which is no worse). They are kept by folder too: a
+        task folder copied by hand has the same uid, and maybe revision, as its original."""
         cfg = task.config
-        key = cfg.uid, cfg.revision, cfg.embedder, sort
+        key = str(task.path), cfg.uid, cfg.revision, cfg.embedder, sort
         with self._inbox_lock:
             if (kept := self._inbox.get(key)) is not None:
                 self._inbox.move_to_end(key)
@@ -106,7 +109,8 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
         items = self.pipe.inbox_suggestions(task, sort)
         with self._inbox_lock:
             self._inbox[key] = items
-            while len(self._inbox) > INBOX_LISTINGS:
+            while len(self._inbox) > INBOX_LISTINGS or (
+                    len(self._inbox) > 1 and sum(map(len, self._inbox.values())) > INBOX_ITEMS):
                 self._inbox.popitem(last=False)
         return items
 

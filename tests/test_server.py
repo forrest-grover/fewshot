@@ -4,6 +4,7 @@ upload limits, the model allowlist and warm-up."""
 import asyncio
 import importlib
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -569,6 +570,34 @@ def test_inbox_listings_are_kept_while_the_task_is_unchanged(client, monkeypatch
     assert calls[3:] == ["added", "uncertain"]  # "added" had been pushed out
     assert client.get(f"/api/tasks/{task}/inbox?sort=uncertain").status_code == 200
     assert len(calls) == 5  # kept
+
+
+def test_a_copied_task_folder_gets_its_own_inbox_listing(client):
+    """A task folder copied by hand shares its original's uid, and here its revision; each still
+    lists its own inbox."""
+    task = api_task(client, n=1)
+    files = [("files", (f"b{i}.png", png(RED, noise=10, seed=90 + i), "image/png")) for i in range(3)]
+    assert client.post(f"/api/tasks/{task}/inbox", files=files).status_code == 201
+    tasks = client.srv.ws.root / "tasks"
+    shutil.copytree(tasks / task, tasks / "copy")
+    first = client.get("/api/tasks/copy/inbox").json()["items"][0]["id"]
+    assert client.post("/api/tasks/copy/inbox/dismiss", json={"ids": [first]}).status_code == 200
+    assert client.get("/api/tasks/copy/inbox").json()["total"] == 2
+    more = [("files", ("c.png", png(RED, noise=10, seed=99), "image/png"))]
+    assert client.post(f"/api/tasks/{task}/inbox", files=more).status_code == 201
+    assert client.get(f"/api/tasks/{task}").json()["revision"] == client.get("/api/tasks/copy").json()["revision"]
+    assert client.get(f"/api/tasks/{task}/inbox").json()["total"] == 4
+
+
+def test_inbox_listings_kept_are_capped_by_their_items(client, monkeypatch):
+    """Past INBOX_ITEMS items, older listings go, but the newest is always kept."""
+    task = api_task(client, n=1)
+    files = [("files", (f"b{i}.png", png(RED, noise=10, seed=90 + i), "image/png")) for i in range(3)]
+    assert client.post(f"/api/tasks/{task}/inbox", files=files).status_code == 201
+    monkeypatch.setattr(fewshot.server, "INBOX_ITEMS", 2)
+    for sort in ("added", "uncertain"):
+        client.get(f"/api/tasks/{task}/inbox?sort={sort}")
+    assert [len(v) for v in client.srv._inbox.values()] == [3]  # pylint: disable=protected-access
 
 
 @pytest.mark.usefixtures("task_t")
