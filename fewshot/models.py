@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 
 from .embedders import DEFAULT_SPEC
 from .exceptions import NoExamples
-from .fsutil import FileStamp
+from .fsutil import FileStamp, write_locked
 from .fsutil import stamp as _stamp
 from .settings import STORED_DEFAULTS
 from .text import check_tag
@@ -44,7 +44,9 @@ def _now() -> str:
 
 def _stored_uid(data: dict[str, Any]) -> str:
     """The uid of a task saved before tasks had one, derived from its saved name and creation time
-    (which only a save changes, and every save writes the uid), so every process reading it agrees."""
+    (which only a save changes, and every save writes the uid), so every process reading it agrees.
+    A task folder copied by hand keeps it, as it would a saved uid: what tells the copy from its
+    original is its name (see ``Jobs.start``)."""
     return uuid.uuid5(uuid.NAMESPACE_URL, f"fewshot-task:{data.get('created')}/{data.get('name')}").hex
 
 
@@ -65,7 +67,10 @@ def _read_config(path: Path) -> tuple[TaskConfig, FileStamp]:
         where = ".".join(map(str, err["loc"]))
         raise ValueError(f"{path / 'task.json'} is invalid: {where + ': ' if where else ''}{err['msg']}") from None
     if cfg.name != path.name:
-        log.warning("%s names task %r; using its folder name %r", path / "task.json", cfg.name, path.name)
+        # While a change holds the task, it is likely a rename between moving the folder and saving
+        # the new name: not worth a warning.
+        level = logging.DEBUG if write_locked(path / ".lock") else logging.WARNING
+        log.log(level, "%s names task %r; using its folder name %r", path / "task.json", cfg.name, path.name)
         cfg = cfg.model_copy(update={"name": path.name})
     return cfg, stamp
 

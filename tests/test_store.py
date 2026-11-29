@@ -3,13 +3,14 @@ descriptions."""
 
 import io
 import json
+import logging
 import os
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from fewshot import embedders, history, models, store
+from fewshot import embedders, fsutil, history, models, store
 from fewshot.images import image_id, load_image
 from fewshot.models import Example, TaskConfig
 from fewshot.store import Workspace
@@ -376,6 +377,23 @@ def test_a_file_in_the_way_of_a_task_is_named(ws):
         ws.create("f")
 
 
+def test_links_to_nothing_in_the_way_of_a_task_are_named(ws):
+    """A link to nothing where a task's folder would be, or a folder whose task.json is one, is no
+    task, and a create or rename says which, not that the task exists or has no task.json."""
+    ws.create("a")
+    tasks = ws.root / "tasks"
+    (tasks / "d").symlink_to(tasks / "nowhere")
+    (tasks / "j").mkdir()
+    (tasks / "j" / "task.json").symlink_to(tasks / "nowhere.json")
+    for make in (lambda: ws.create("d"), lambda: ws.rename("a", "d")):
+        with pytest.raises(ValueError, match=r"^tasks/d is a link to something that isn't there, not a task"):
+            make()
+    for make in (lambda: ws.create("j"), lambda: ws.rename("a", "j")):
+        with pytest.raises(ValueError, match=r"^tasks/j/task.json is a link to something that isn't there, so "
+                                             r"tasks/j isn't a task"):
+            make()
+
+
 def test_a_folder_without_task_json_in_the_way_is_named(ws):
     """A name held by a folder with files but no task.json (not a task: not listed, not found)
     is refused saying so and what to do, not that the task exists."""
@@ -471,6 +489,22 @@ def test_corrupt_or_misnamed_tasks_are_skipped(ws, caplog):
     assert "names task 'other'; using its folder name 'moved'" in caplog.text
     moved.upsert_class("x")  # the next save writes the folder's name
     assert json.loads((moved.path / "task.json").read_text())["name"] == "moved"
+
+
+def test_a_rename_in_progress_is_no_warning(ws, caplog):
+    """A task.json naming another task, read while a change holds the task (a rename between
+    moving the folder and saving the new name), is logged only for debugging; with nothing
+    holding it, it is a warning."""
+    ws.create("moved")
+    _write_task_json(ws, "moved", lambda d: d.update(name="other"))
+    caplog.set_level(logging.DEBUG, logger="fewshot.models")
+    with fsutil.file_lock(ws.root / "tasks" / "moved" / ".lock"):
+        assert Workspace(ws.root).get("moved").name == "moved"
+    assert Workspace(ws.root).get("moved").name == "moved"
+    (ws.root / "tasks" / "moved" / ".lock").unlink()  # a folder renamed by hand from a copy without one
+    assert Workspace(ws.root).get("moved").name == "moved"
+    assert ([r.levelno for r in caplog.records if "names task 'other'" in r.message]
+            == [logging.DEBUG, logging.WARNING, logging.WARNING])
 
 
 def test_legacy_16_char_ids_still_match(ws):

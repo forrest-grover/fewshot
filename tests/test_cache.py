@@ -307,13 +307,81 @@ def test_a_slow_change_holds_up_other_changes_only_briefly(ws, monkeypatch):
     assert waited == [True]
 
 
+def _overlapping_changes(ws, hold, stop):
+    """Two "processes" each making a change that holds the workspace lock ``hold`` seconds, again
+    and again, half a change apart, so one is always in progress; returns their threads and the
+    longest any of them waited to get in."""
+    waits = [0.0]
+
+    def changing(delay):
+        time.sleep(delay)
+        while not stop.is_set():
+            start = time.monotonic()
+            with fsutil.workspace_lock(ws.root / "tasks", shared=True):
+                waits[0] = max(waits[0], time.monotonic() - start)
+                time.sleep(hold)
+
+    threads = [threading.Thread(target=changing, args=(i * hold / 2,)) for i in range(2)]
+    for th in threads:
+        th.start()
+    time.sleep(hold * 0.75)  # both are in
+    return threads, waits
+
+
+def test_overlapping_slow_changes_cannot_starve_a_prune(ws, monkeypatch):
+    """Changes each longer than the turnstile's first wait, always one in progress, would keep a
+    prune waiting for ever were the waits all as long: they double until one outlasts a change,
+    and no change waits longer than the wait it came in. (The defaults, scaled down to be quick.)"""
+    two_each(ws)
+    scale = 0.1
+    turnstile, longest = fsutil.TURNSTILE_SECONDS * scale, fsutil.TURNSTILE_MAX_SECONDS * scale
+    monkeypatch.setattr(fsutil, "TURNSTILE_SECONDS", turnstile)
+    monkeypatch.setattr(fsutil, "TURNSTILE_MAX_SECONDS", longest)
+    monkeypatch.setattr(fsutil, "_TURNSTILE_GAP", fsutil._TURNSTILE_GAP * scale)  # pylint: disable=protected-access
+    hold = turnstile * 1.5
+    stop = threading.Event()
+    threads, waits = _overlapping_changes(ws, hold, stop)
+    start = time.monotonic()
+    done: list[tuple[int, int]] = []
+    pruning = threading.Thread(target=lambda: done.append(prune_unused(ws)))
+    pruning.start()
+    pruning.join(10 * turnstile)
+    stop.set()
+    for th in [pruning, *threads]:
+        th.join(10)
+    assert done == [(0, 0)]
+    assert time.monotonic() - start < 2 * turnstile + 2 * hold + 1  # the second wait outlasts any change
+    assert waits[0] < 2 * turnstile + 0.5  # a change waits at most the wait it comes in
+
+
+def test_concurrent_prunes_take_turns(ws, monkeypatch):
+    """A prune first waits its turn behind any other prune, on a lock file beside the tasks folder
+    (not a task), without holding up changes meanwhile; then it prunes."""
+    two_each(ws)
+    monkeypatch.setattr(fsutil, "WAIT_NOTICE_SECONDS", 0.1)
+    waited = threading.Event()
+    done: list[tuple[int, int]] = []
+    with fsutil.file_lock(ws.root / fsutil.PRUNE_QUEUE):  # another prune's turn
+        pruning = threading.Thread(target=lambda: done.append(prune_unused(ws, waiting=waited.set)))
+        pruning.start()
+        assert waited.wait(5)
+        assert not done
+        start = time.monotonic()
+        Workspace(ws.root).get("t").upsert_class("x")  # changes aren't held up by it
+        assert time.monotonic() - start < 0.5
+    pruning.join(5)
+    assert done == [(0, 0)]
+    assert sorted(p.name for p in ws.task_folders()) == ["t"]
+
+
 def test_prune_needs_no_turnstile_it_cannot_open(ws, monkeypatch):
-    """A workspace folder this user can't open has no turnstile; locking goes on without it."""
+    """A workspace folder this user can't open has no turnstile, nor a prune queue; locking goes on
+    without them."""
     two_each(ws)
     real = os.open
 
     def no_root(path, *args, **kw):
-        if os.fspath(path) == os.fspath(ws.root):
+        if os.fspath(path) in (os.fspath(ws.root), os.fspath(ws.root / fsutil.PRUNE_QUEUE)):
             raise PermissionError(13, "Permission denied", str(path))
         return real(path, *args, **kw)
 

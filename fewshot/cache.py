@@ -245,9 +245,10 @@ def prune_unused(ws: Workspace, dry_run: bool = False, vacuum: bool = False,
     Every task is held still (see ``_hold_every_task``) while the vectors to keep are worked out
     and the others deleted, so an image added meanwhile can't lose its vector, and no task is
     renamed, made or deleted meanwhile: changes wait until then, reads don't. Before that it waits
-    for the changes in progress, holding up new ones for at most ``fsutil.TURNSTILE_SECONDS`` at a
-    time (see ``workspace_lock``); ``waiting`` is called if that takes a second or more. Raises ``ValueError`` if
-    a task can't be read, since its vectors would be lost."""
+    for the changes in progress, holding up new ones for ``fsutil.TURNSTILE_SECONDS`` at first,
+    and twice as long each time after (see ``workspace_lock``), and for any other prune to finish;
+    ``waiting`` is called if that takes a second or more. Raises ``ValueError`` if a task can't be
+    read, since its vectors would be lost."""
     try:  # a dry run writes nothing, so it works where this user can't write
         cache = EmbeddingCache(ws.cache_path, read_only=dry_run)
     except FileNotFoundError:  # nothing cached yet

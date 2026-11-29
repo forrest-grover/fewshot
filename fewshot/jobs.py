@@ -31,7 +31,7 @@ class Job:  # pylint: disable=too-many-instance-attributes  # a record of a job'
     kind: str
     revision: int = 0  # of the task when the job started
     uid: str = ""  # the task's uid: a task deleted or renamed and re-created under its name has another
-    key: str = ""  # with uid, kind and revision, what makes two jobs the same work (see ``Jobs.start``)
+    key: str = ""  # with task, uid, kind and revision, what makes two jobs the same work (see ``Jobs.start``)
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     status: str = "running"  # running | cancelling | done | failed | cancelled
     stage: str = "starting"
@@ -86,8 +86,10 @@ class Jobs:
     def start(self, job: Job, work: Callable[[Callable[[str, int, int], None]], Any], limit: int | None = None) -> Job:
         """Run ``work(progress)`` in a thread; its return value becomes ``job.result``.
 
-        If the same work (the same task, by uid, and kind, revision and key) is already running and not being
-        cancelled, that job is returned instead and nothing starts. Otherwise, if ``limit`` jobs
+        If the same work (the same task, by name and uid, and kind, revision and key) is already running and not
+        being cancelled, that job is returned instead and nothing starts. The uid tells a task deleted and made
+        again under its name from the old one; the name, a task folder copied by hand (which keeps its
+        uid, and maybe revision) from its original. Otherwise, if ``limit`` jobs
         are running already, raises ``TooManyJobs``. Jobs being cancelled count too: their threads
         run until the work's next progress step, which may be a while (loading a model has none),
         so not counting them would let start-and-cancel pile up threads without bound. Both are
@@ -108,10 +110,10 @@ class Jobs:
             with self._lock:
                 self._forget_old()
 
-        same = (job.uid or job.task, job.kind, job.revision, job.key)
+        same = (job.task, job.uid, job.kind, job.revision, job.key)
         with self._lock:
             for j in self._jobs.values():
-                if j.status == "running" and (j.uid or j.task, j.kind, j.revision, j.key) == same:
+                if j.status == "running" and (j.task, j.uid, j.kind, j.revision, j.key) == same:
                     return j
             if limit is not None and sum(j.finished is None for j in self._jobs.values()) >= limit:
                 raise TooManyJobs

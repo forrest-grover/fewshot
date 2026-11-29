@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any
 from . import exceptions as exc
 from .fsutil import os_reason
 from .fsutil import write_atomic as _write_atomic
-from .jobs import Cancelled
 from .models import _now, _read_config
 
 if TYPE_CHECKING:
@@ -50,35 +49,44 @@ def holds_task(path: Path, uid: str) -> bool:
         return False
 
 
-def following[R](t: Task, work: Callable[[R | None], R], failed: Callable[[R], bool] = lambda _: False,
-                 again: R | None = None) -> R:
+FOLLOW_RENAMES = 3  # how many times ``following`` runs an evaluation again after the server renamed its task
+# What reading a task's files can raise when its folder moves away underneath: the file missing
+# (OSError), unreadable in its way (ValueError: audio decoding reports a missing file so), or the
+# task gone (KeyError).
+_MOVED_ERRORS = (OSError, ValueError, KeyError)
+
+
+def following[R](t: Task, work: Callable[[R | None], R], failed: Callable[[R], bool] = lambda _: False) -> R:
     """``work(again)``, an evaluation of ``t``, which reads the task's files as it goes; ``failed``
     tells a result of work that met an error on the way (a comparison keeps each embedder's), and
-    ``work`` is given that result if it runs again with the task unchanged but for its name (so
-    a comparison runs again only what failed).
-    Whatever the error, if the task's folder no longer holds the task afterwards, the folder moved
-    away under it (a file it read went with it, whatever error that made: audio decoding reports
-    a missing file as unreadable): it is run again if this server renamed the task (which moved
-    ``t`` along; what it embedded is cached by then), and otherwise, the task renamed by another
-    process or deleted, fails with ``TaskNotFound`` (404 TASK_NOT_FOUND) rather than as an
-    internal error or a refusal. A cancelled job stays cancelled."""
-    name, uid, path, before = t.name, t.config.uid, t.path, t.config.model_copy(deep=True)
-    try:
-        result = work(again)
-    except Cancelled:
-        raise
-    except Exception as e:  # pylint: disable=broad-exception-caught  # re-raised unless the task moved
-        if holds_task(path, uid):  # an error of its own (or a file missing from a task still there)
-            raise
-        error: Exception | None = e
-        done: R | None = None
-    else:
-        if not failed(result) or holds_task(path, uid):
-            return result
-        error, done = None, result
-    if t.path != path and holds_task(t.path, uid):
-        renamed = t.config.model_copy(update={"name": before.name, "revision": before.revision}) == before
-        return following(t, work, failed, done if renamed else None)
+    ``work`` is given that result as ``again`` if it runs again with the task unchanged but for
+    its name (so a comparison runs again only what failed; otherwise ``again`` is None).
+    If work fails with an error that reading a moved file makes (``_MOVED_ERRORS``), or with
+    such errors in its result, and the task's folder no longer holds the task afterwards, the
+    folder moved away under it: it is run again if this server renamed the task (which moved ``t``
+    along; what it embedded is cached by then), up to ``FOLLOW_RENAMES`` times, and otherwise
+    (the task renamed by another process, deleted, or renamed again and again) fails with
+    ``TaskNotFound`` (404 TASK_NOT_FOUND) rather than as an internal error or a refusal. Any other
+    error is raised as it is; a cancelled job stays cancelled."""
+    name, uid = t.name, t.config.uid
+    again: R | None = None
+    error: Exception | None = None
+    for _ in range(FOLLOW_RENAMES + 1):
+        path, before = t.path, t.config.model_copy(deep=True)
+        try:
+            result = work(again)
+        except _MOVED_ERRORS as e:  # a cancelled job (``Cancelled``) is none of these: it stays cancelled
+            if holds_task(path, uid):  # an error of its own (or a file missing from a task still there)
+                raise
+            error, again = e, None
+        else:
+            if not failed(result) or holds_task(path, uid):
+                return result
+            error, again = None, result
+        if t.path == path or not holds_task(t.path, uid):  # not moved along by this server
+            break
+        if t.config.model_copy(update={"name": before.name, "revision": before.revision}) != before:
+            again = None  # changed meanwhile: run all of it again
     raise exc.TaskNotFound(f"Task {name!r} was renamed or deleted while it was being evaluated",
                            task=name) from error
 

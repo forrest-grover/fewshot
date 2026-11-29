@@ -33,8 +33,10 @@ log = logging.getLogger(__name__)
 
 _held = threading.local()  # ``count``: the file and workspace locks this thread holds (see ``workspace_lock``)
 WAIT_NOTICE_SECONDS = 1.0  # how long an exclusive ``workspace_lock`` waits before saying so
-TURNSTILE_SECONDS = 2.0  # the longest an exclusive ``workspace_lock`` keeps new changes waiting at a time
-_TURNSTILE_GAP = 0.05  # how long it then lets them through before closing the turnstile again
+TURNSTILE_SECONDS = 2.0  # how long an exclusive ``workspace_lock`` first keeps new changes waiting
+TURNSTILE_MAX_SECONDS = 60.0  # each wait after that is twice as long as the last, up to this
+_TURNSTILE_GAP = 0.05  # how long it lets them through between waits before closing the turnstile again
+PRUNE_QUEUE = ".prune.lock"  # in the workspace folder: exclusive ``workspace_lock`` holders take turns on it
 
 
 @contextlib.contextmanager
@@ -140,10 +142,15 @@ def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None
     a prune started wait for it, while the changes in progress finish. Not for long, though: a
     slow change in progress would hold up every other change in every process, so after
     ``TURNSTILE_SECONDS`` the prune opens the turnstile briefly, lets the changes waiting there
-    through, and closes it again to wait for them. A thread already holding a task's lock or the
-    workspace lock doesn't wait at the turnstile: the prune may be waiting for a change that waits
-    for that lock. ``waiting`` is called once if the exclusive lock isn't had within
-    ``WAIT_NOTICE_SECONDS``.
+    through, and closes it again to wait for them, each time twice as long as the last (up to
+    ``TURNSTILE_MAX_SECONDS``): a change waits no longer than the wait it comes in, and once a
+    wait outlasts the longest of the changes in progress, the prune gets in, however they overlap
+    (unless each takes longer than ``TURNSTILE_MAX_SECONDS``). A thread already holding a task's
+    lock or the workspace lock doesn't wait at the turnstile: the prune may be waiting for a change
+    that waits for that lock.
+    Exclusive holders first take turns on a lock file (``PRUNE_QUEUE``, in the workspace folder,
+    beside ``tasks/``), so two prunes don't both hold the turnstile, each taking the other's gap.
+    ``waiting`` is called once if the exclusive lock isn't had within ``WAIT_NOTICE_SECONDS``.
 
     No-op without ``fcntl`` (Windows, whose locks are only exclusive: there a prune doesn't hold
     the tasks still)."""
@@ -161,12 +168,58 @@ def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None
         yield
         return
     try:
-        if shared:
-            fcntl.flock(fd, fcntl.LOCK_SH)
-        else:
-            _wait_exclusive(fd, tasks.parent, waiting)
-        with _holding():
-            yield
+        with contextlib.ExitStack() as queue:
+            if shared:
+                fcntl.flock(fd, fcntl.LOCK_SH)
+            else:
+                tick = _notice(waiting)
+                queue.enter_context(_queue(tasks.parent / PRUNE_QUEUE, tick))
+                _wait_exclusive(fd, tasks.parent, tick)
+            with _holding():
+                yield
+    finally:
+        os.close(fd)
+
+
+def _notice(waiting: Callable[[], None] | None) -> Callable[[], None]:
+    """A function to call while waiting: it calls ``waiting`` once ``WAIT_NOTICE_SECONDS`` have passed."""
+    notice = time.monotonic() + WAIT_NOTICE_SECONDS
+
+    def tick() -> None:
+        nonlocal waiting
+        if waiting is not None and time.monotonic() >= notice:
+            waiting()
+            waiting = None
+    return tick
+
+
+def _poll(fd: int, until: float, tick: Callable[[], None]) -> bool:
+    """Try for an exclusive ``flock`` on ``fd`` until ``until`` (``time.monotonic``), calling
+    ``tick`` between tries; returns whether it is had."""
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            pass
+        tick()
+        if time.monotonic() >= until:
+            return False
+        time.sleep(0.02)
+
+
+@contextlib.contextmanager
+def _queue(path: Path, tick: Callable[[], None]) -> Iterator[None]:
+    """Hold an exclusive ``flock`` on lock file ``path`` (created if missing), calling ``tick``
+    while waiting for it; nothing if it can't be opened (a workspace this user can't write to)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o666)
+    except OSError:
+        yield
+        return
+    try:
+        _poll(fd, float("inf"), tick)
+        yield
     finally:
         os.close(fd)
 
@@ -186,26 +239,15 @@ def _turnstile(folder: Path, shared: bool = False) -> Iterator[None]:
         os.close(fd)
 
 
-def _wait_exclusive(fd: int, turnstile: Path, waiting: Callable[[], None] | None) -> None:
-    """Take an exclusive ``flock`` on ``fd``, holding the ``turnstile`` for ``TURNSTILE_SECONDS``
-    at a time, and calling ``waiting`` once it has waited ``WAIT_NOTICE_SECONDS``."""
-    notice = time.monotonic() + WAIT_NOTICE_SECONDS
+def _wait_exclusive(fd: int, turnstile: Path, tick: Callable[[], None]) -> None:
+    """Take an exclusive ``flock`` on ``fd``, holding the ``turnstile`` for ``TURNSTILE_SECONDS``,
+    then twice as long each time (up to ``TURNSTILE_MAX_SECONDS``), and calling ``tick`` meanwhile."""
+    hold = TURNSTILE_SECONDS
     while True:
         with _turnstile(turnstile):
-            until = time.monotonic() + TURNSTILE_SECONDS
-            while True:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    return
-                except BlockingIOError:
-                    pass
-                now = time.monotonic()
-                if waiting is not None and now >= notice:
-                    waiting()
-                    waiting = None
-                if now >= until:
-                    break
-                time.sleep(0.02)
+            if _poll(fd, time.monotonic() + hold, tick):
+                return
+        hold = min(2 * hold, TURNSTILE_MAX_SECONDS)
         time.sleep(_TURNSTILE_GAP)  # the changes waiting at the turnstile go through
 
 
@@ -264,6 +306,24 @@ def dir_locked(path: Path) -> bool:
         return True
     finally:
         os.close(fd)  # releases the probe's own lock, never another holder's (flock is per open file)
+    return False
+
+
+def write_locked(path: Path) -> bool:
+    """Whether some process (this one included) holds an exclusive ``file_lock`` on ``path``: a
+    change to the task it guards is in progress. False if ``path`` can't be opened."""
+    if fcntl is None:  # pragma: no cover  # Windows
+        return False
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
     return False
 
 
@@ -408,11 +468,19 @@ def os_reason(e: Exception) -> str:
 
 def name_taken(folder: Path) -> exc.TaskExists:
     """Why a new task can't take the name of ``folder``, which exists: a task has it, or something
-    that isn't one is in the way: a file, a folder holding files but no task.json (see
-    ``abandoned``), or an empty folder too new to be taken for a crash's leftover."""
+    that isn't one is in the way: a file, a link to nothing, a folder whose task.json is a link to
+    nothing, a folder holding files but no task.json (see ``abandoned``), or an empty folder too
+    new to be taken for a crash's leftover."""
     name = folder.name
+    if folder.is_symlink() and not folder.exists():
+        return exc.TaskExists(f"tasks/{name} is a link to something that isn't there, not a task, but takes its "
+                              "name: remove it or put back what it links to", task=name)
     if folder.exists() and not folder.is_dir():
         return exc.TaskExists(f"tasks/{name} is a file, not a task, but takes its name: move it away", task=name)
+    if (folder / "task.json").is_symlink() and not (folder / "task.json").exists():
+        return exc.TaskExists(f"tasks/{name}/task.json is a link to something that isn't there, so tasks/{name} "
+                              "isn't a task but takes its name: put back what it links to or move the folder "
+                              "away", task=name)
     if folder.is_dir() and not (folder / "task.json").exists():
         if holds_files(folder):
             return exc.TaskExists(f"The folder tasks/{name} holds files but no task.json, so it isn't a task but "

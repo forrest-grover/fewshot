@@ -10,6 +10,8 @@ import fewshot.api
 import fewshot.evaluate
 from fewshot import Workspace
 from fewshot.embedders import register_embedder, unregister_embedder
+from fewshot.evaluations import FOLLOW_RENAMES, following
+from fewshot.exceptions import TaskNotFound
 from fewshot.jobs import Job, Jobs, TooManyJobs
 from tests.conftest import HIGH, LOW, ColorEmbedder, api_task, set_settings, wait_for_job, wav
 
@@ -126,6 +128,19 @@ def test_a_recreated_task_doesnt_get_the_old_tasks_job(client, monkeypatch):
     release.set()
     assert [wait_for_job(client, j["id"])["status"] for j in (first, second)] == ["done", "done"]
     assert len(set(seen)) == 2
+
+
+def test_a_task_copied_by_hand_doesnt_get_the_originals_job():
+    """A task folder copied by hand keeps its uid (one saved before tasks had uids too: it is
+    derived from what the copy holds), and maybe its revision: jobs are shared by name as well."""
+    jobs, release = Jobs(), threading.Event()
+    first = jobs.start(Job(task="foo", kind="evaluate", revision=3, uid="u"), lambda _p: release.wait(5))
+    again = jobs.start(Job(task="foo", kind="evaluate", revision=3, uid="u"), lambda _p: None)
+    copy = jobs.start(Job(task="foo-copy", kind="evaluate", revision=3, uid="u"), lambda _p: None)
+    assert again is first
+    assert copy is not first
+    assert copy.task == "foo-copy"
+    release.set()
 
 
 def test_a_cancelled_evaluation_is_not_shared(client, monkeypatch):
@@ -346,6 +361,58 @@ def test_a_job_whose_task_went_away_says_so(client, monkeypatch, kind, change, m
     job = wait_for_job(client, jid)
     assert (job["status"], job["problem"]["code"], job["problem"]["status"]) == ("failed", "TASK_NOT_FOUND", 404)
     assert job["error"] == f"Task {task!r} was renamed or deleted while it was being evaluated"
+
+
+def test_an_error_not_from_the_move_is_not_run_again(ws):
+    """An evaluation failing in a way a moved file doesn't (out of memory, a bug) fails as it is,
+    though the server renamed its task meanwhile: it isn't run again."""
+    t = ws.create("a")
+    runs = []
+
+    def work(_again):
+        runs.append(t.name)
+        ws.rename(t.name, f"b{len(runs)}")
+        raise MemoryError("out of memory")
+
+    with pytest.raises(MemoryError):
+        following(t, work)
+    assert runs == ["a"]
+
+
+def test_an_evaluation_follows_only_so_many_renames(ws):
+    """An evaluation whose task the server renames under it on every run is run again only
+    ``FOLLOW_RENAMES`` times, then fails with TaskNotFound."""
+    t = ws.create("a")
+    runs = []
+
+    def work(_again):
+        runs.append(t.name)
+        ws.rename(t.name, f"b{len(runs)}")
+        raise FileNotFoundError(2, "No such file or directory")
+
+    with pytest.raises(TaskNotFound, match="'a' was renamed or deleted"):
+        following(t, work)
+    assert runs == ["a", "b1", "b2", "b3"][:FOLLOW_RENAMES + 1]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_run_again_after_a_rename_keeps_what_was_done_unless_the_task_changed(ws, changed):
+    """A result with errors met as the server renamed the task is handed to the next run, to
+    redo only what failed; not if the task changed meanwhile."""
+    t = ws.create("a")
+    given = []
+
+    def work(again):
+        given.append(again)
+        if len(given) > 1:
+            return "ok"
+        ws.rename("a", "b")
+        if changed:
+            t.upsert_class("x")
+        return "partly"
+
+    assert following(t, work, failed=lambda r: r == "partly") == "ok"
+    assert given == [None, None if changed else "partly"]
 
 
 def test_a_comparison_after_a_rename_runs_again_only_what_failed(client, monkeypatch):
