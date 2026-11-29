@@ -365,6 +365,19 @@ def test_create_race_is_a_clean_error(ws, monkeypatch):
         ws.create("t")
 
 
+def test_a_folder_without_task_json_in_the_way_is_named(ws):
+    """A name held by a folder with files but no task.json (not a task: not listed, not found)
+    is refused saying so and what to do, not that the task exists."""
+    ws.create("a")
+    (ws.root / "tasks" / "b" / "images").mkdir(parents=True)
+    assert [t.name for t in ws.list_tasks()] == ["a"]
+    with pytest.raises(KeyError):
+        ws.get("b")
+    for make in (lambda: ws.create("b"), lambda: ws.rename("a", "b")):
+        with pytest.raises(ValueError, match=r"^The folder tasks/b holds files but no task.json.*move the folder away$"):
+            make()
+
+
 def test_load_image_reports_decompression_bombs(monkeypatch):
     """Pillow's DecompressionBombError (not an OSError) becomes ValueError."""
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)

@@ -52,7 +52,16 @@ from .classifiers import CLASSIFIERS
 from .embedders import check_embedder, loaded_embedders
 from .evaluations import TaskEvaluations
 from .folders import Duplicate, import_items
-from .fsutil import FileStamp, create_lock_file, move_back, reclaim, replace_reserved, spelt_as_listed, unreadable_task
+from .fsutil import (
+    FileStamp,
+    create_lock_file,
+    holds_files,
+    move_back,
+    reclaim,
+    replace_reserved,
+    spelt_as_listed,
+    unreadable_task,
+)
 from .fsutil import dir_lock as _dir_lock
 from .fsutil import file_lock as _file_lock
 from .fsutil import fsync_dir as _fsync_dir
@@ -923,6 +932,11 @@ class Workspace:
             p.mkdir()  # atomic: of two concurrent creates, exactly one succeeds
         except FileExistsError:
             if not reclaim(p, STALE_SECONDS):  # unless left by a crash: then take the name back
+                if p.is_dir() and not (p / "task.json").exists() and holds_files(p):  # not a task (see ``gc``)
+                    raise exc.TaskExists(
+                        f"The folder tasks/{name} holds files but no task.json, so it isn't a task but takes "
+                        "its name (a partial restore or sync, say): put back its task.json (its history/ "
+                        "folder may keep earlier versions) or move the folder away", task=name) from None
                 raise exc.TaskExists(f"Task {name!r} already exists", task=name) from None
             try:
                 p.mkdir()
