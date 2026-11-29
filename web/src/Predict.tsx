@@ -132,8 +132,15 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
   const patch = (key: number, p: Partial<Item>) => {
     setResults((r) => ({ ...r, items: r.items.map((it) => (it.key === key ? { ...it, ...p } : it)) }));
   };
+  const fail = (message: string) => { void run(Promise.reject(new Error(message))); };
   const addAs = async (it: Item, label: string) => {
     if (it.adding || addedAs(it)) return;
+    // Predicted before the class was deleted (here: one deleted elsewhere is said by the server,
+    // and adding remakes it with Undo offered): adding would quietly make it again.
+    if (!classNames.includes(label)) {
+      fail(`There is no class “${label}” any more. Pick a class to add it as, or add the class again on the Examples tab.`);
+      return;
+    }
     patch(it.key, { adding: true });
     const r = await run(it.file ? api.addExamples(task.name, label, [it.file]) : api.addExampleUrls(task.name, label, [it.url]));
     // Already an example (of this class, or moved from another) counts as added too.
@@ -152,7 +159,6 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
     : task.supports_text ? `Add ${things(task.media)} or a description to a class on the Examples tab first.`
       : `Add ${things(task.media)} to a class on the Examples tab first.`;
   const ready = notReady === null;
-  const fail = (message: string) => { void run(Promise.reject(new Error(message))); };
   usePasteImages((fs) => {
     if (notReady) fail(notReady);
     else if (busy) fail("Still classifying. Paste again when it finishes.");
@@ -274,7 +280,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
                     <span className="ok">Added as {addedAs(it)}</span>
                   ) : (
                     <>
-                      {!it.pred.rejected && it.pred.top_label && (
+                      {!it.pred.rejected && it.pred.top_label && classNames.includes(it.pred.top_label) && (
                         <button className="small" disabled={it.adding} onClick={() => { if (it.pred.top_label) void addAs(it, it.pred.top_label); }}>Add as {it.pred.top_label}</button>
                       )}
                       <ClassSelect className="small" classes={classNames} numbered disabled={it.adding} aria-label="Add as another class"

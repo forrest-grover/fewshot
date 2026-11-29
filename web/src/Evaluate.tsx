@@ -42,11 +42,16 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
 
   const starts = useRef(new Gate()).current;
   /** Start an evaluation; a second click while it is starting does nothing. */
+  const uidNow = useRef(task.uid); // the task shown now, for a reply to a request sent earlier
+  uidNow.current = task.uid;
   const go = () => starts.run(async () => {
     setStarting(true);
+    const uid = task.uid;
     const j = await run(api.startEvaluation(task.name));
     setStarting(false);
-    if (j) update({ job: j });
+    // Not if the task was deleted and made again (elsewhere) meanwhile: ``update`` would put the
+    // job under the old task's uid, over what is kept for the new one.
+    if (j && uidNow.current === uid) update({ job: j });
   });
 
   const fix = async (p: Promise<TaskDetail>) => { const t = await run(p); if (t) setTask(t); };

@@ -51,11 +51,18 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
   /** Add class ``name``. One whose name is close to an existing class's (``c2`` next to ``c1``),
    * which the server refuses as a likely typo, is made only once the user says it isn't one;
    * resolves to whether the class was added. One already there is said to be (and left as it is:
-   * no description is sent, which would replace its own). One at a time: a second Enter while the
+   * no description is sent, which would replace its own), once the task is fetched again to see
+   * it still is (it may have been deleted elsewhere). One at a time: a second Enter while the
    * first is unanswered would ask about the same name twice. */
   const adding = useRef(new Gate()).current;
   const addClass = (name: string) => adding.run(async () => {
-    if (task.classes.some((c) => c.name === name)) { fail(`Class “${name}” already exists.`); return false; }
+    if (task.classes.some((c) => c.name === name)) {
+      // Shown, but maybe deleted elsewhere since: look again before saying so.
+      const fresh = await run(api.task(task.name));
+      if (!fresh) return false;
+      setTask(fresh);
+      if (fresh.classes.some((c) => c.name === name)) { fail(`Class “${name}” already exists.`); return false; }
+    }
     return save(api.addClass(task.name, name).catch((e: unknown) => {
       if (!(e instanceof HttpError && e.code === "CLASS_NAME_NEAR_MISS")) throw e;
       const close = e.similarTo.length ? e.similarTo[0] : null;

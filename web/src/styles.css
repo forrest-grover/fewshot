@@ -1091,6 +1091,14 @@ label.inline {
   white-space: nowrap;
 }
 
+.toast-region {
+  position: fixed; /* out of the page's grid; the toast in it places itself */
+}
+
+main:focus {
+  outline: none; /* focused only to put focus back somewhere when a dialog closes */
+}
+
 .toast {
   position: fixed;
   left: 50%;

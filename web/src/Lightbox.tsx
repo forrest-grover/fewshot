@@ -41,6 +41,7 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
       const t = e.target instanceof Element ? e.target : null;
       if (e.key !== "Escape" && t?.closest("input, select, textarea")) return; // typing
       if ((e.key === "Enter" || e.key === " ") && t?.closest("button")) return; // pressing the button
+      if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && t?.closest("audio")) return; // seeking in the player
       let handled = true;
       if (e.key === "Escape") latest.current.onClose();
       else if (e.key === "ArrowRight" || e.key === "j") latest.current.onIndex(Math.min(list.length - 1, i + 1));

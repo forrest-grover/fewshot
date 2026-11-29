@@ -230,7 +230,12 @@ export default function App() {
   const uploadStopped = ({ task: name, added, total, error }: UploadStop) => {
     const text = `Upload${name === currentTask.current ? "" : ` to ${name}`} stopped: ${String(added)} of ${String(total)} added`;
     if (error instanceof HttpError && error.status === 401) setMissed((m) => [...m, `${text}; add the other ${String(total - added)} again`]);
-    else if (error) setError(`${error.message}. ${text}`);
+    else if (error instanceof HttpError && error.code === "CLASS_NAME_NEAR_MISS") {
+      // Dropped on a class that is gone (deleted elsewhere), named close to one left: as in ``run``.
+      const open = name === currentTask.current;
+      if (open) reloadTask();
+      setError(`There is no class “${error.label ?? ""}” any more: the task changed elsewhere${open ? " and has been reloaded" : ""}. ${text}`);
+    } else if (error) setError(`${error.message}. ${text}`);
     else setToast({ text, key: Date.now() });
   };
   // Uploads live here so they go on while tabs are switched; opening another task stops them.
@@ -295,11 +300,19 @@ export default function App() {
     }
   };
   const undo = () => step("undo");
-  useEffect(() => { // the toast goes after a few seconds
-    if (!toast) return;
+  // The toast goes after a few seconds, but not while the pointer is over it or focus is in it
+  // (its button is being reached for); then a few seconds after it leaves. Kept by the toast's
+  // key: one that goes under the pointer or with focus in it gets no leave or blur event.
+  const [toastHeld, setToastHeld] = useState({ key: 0, hover: false, focus: false });
+  const held = toastHeld.key === toast?.key && (toastHeld.hover || toastHeld.focus);
+  const holdToast = (k: number, p: Partial<typeof toastHeld>) => {
+    setToastHeld((h) => (h.key === k ? { ...h, ...p } : { key: k, hover: false, focus: false, ...p }));
+  };
+  useEffect(() => {
+    if (!toast || held) return;
     const timer = setTimeout(() => { setToast(null); }, 6000);
     return () => { clearTimeout(timer); };
-  }, [toast]);
+  }, [toast, held]);
   // Ctrl/Cmd+Z undoes the task's last change and Ctrl/Cmd+Shift+Z (or Ctrl+Y) redoes it, unless
   // typing in a field (where they undo the typing); see taskUndoKey.
   const stepRef = useRef(step);
@@ -358,7 +371,7 @@ export default function App() {
         {authRequired && <button className="ghost small" onClick={logOut}>Log out</button>}
       </aside>
 
-      <main>
+      <main tabIndex={-1}>
         <ErrorBox error={error} onClose={() => { setError(null); }} />
         {!route.task && <Dashboard tasks={tasks} />}
         {!route.task && <NewTask models={models} run={run} onCreated={(t) => { void refreshTasks(); go(t.name); }} />}
@@ -443,17 +456,25 @@ export default function App() {
       ))}
       {help && <Shortcuts onClose={() => { setHelp(false); }} />}
       {signIn && <SignIn again={signedIn.current} onSignedIn={afterSignIn} />}
-      {toast && (
-        <div className="toast" role="status" key={toast.key}>
-          <span>{toast.text}</span>
-          {toast.then && task && task.name === toast.task && task.uid === toast.uid && task.revision === toast.rev && (
-            <button className="small secondary" onClick={() => { const then = toast.then; setToast(null); if (then) void step(then); }}>
-              {toast.then === "redo" ? "Redo" : "Undo"}
-            </button>
-          )}
-          <button className="ghost small" aria-label="Dismiss" onClick={() => { setToast(null); }}>×</button>
-        </div>
-      )}
+      {/* Always there, so screen readers that only announce changes to a live region they already
+          know of read each toast. */}
+      <div className="toast-region" role="status">
+        {toast && (
+          <div className="toast" key={toast.key}
+            onMouseEnter={() => { holdToast(toast.key, { hover: true }); }}
+            onMouseLeave={() => { holdToast(toast.key, { hover: false }); }}
+            onFocus={() => { holdToast(toast.key, { focus: true }); }}
+            onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) holdToast(toast.key, { focus: false }); }}>
+            <span>{toast.text}</span>
+            {toast.then && task && task.name === toast.task && task.uid === toast.uid && task.revision === toast.rev && (
+              <button className="small secondary" onClick={() => { const then = toast.then; setToast(null); if (then) void step(then); }}>
+                {toast.then === "redo" ? "Redo" : "Undo"}
+              </button>
+            )}
+            <button className="ghost small" aria-label="Dismiss" onClick={() => { setToast(null); }}>×</button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

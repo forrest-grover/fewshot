@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { useFocusTrap } from "./keys";
 import { ErrorBox } from "./ui";
@@ -12,6 +12,16 @@ export default function SignIn({ again, onSignedIn }: { again: boolean; onSigned
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useFocusTrap(box);
+  // Closed, focus goes back where it was (the dialog opens when a request is refused, not always
+  // from a control), or if that is gone, to the page's content rather than nowhere.
+  const opener = useRef(document.activeElement); // read on the first render, before autoFocus moves it
+  useEffect(() => {
+    const prev = opener.current;
+    return () => {
+      const back = prev instanceof HTMLElement && prev.isConnected && prev !== document.body ? prev : document.querySelector("main");
+      back?.focus();
+    };
+  }, []);
   return (
     <div className="modal-backdrop">
       <div ref={box} className="modal sign-in" role="dialog" aria-modal="true" aria-labelledby="sign-in-title">

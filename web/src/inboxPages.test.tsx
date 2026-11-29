@@ -185,3 +185,18 @@ describe("Inbox reloads", () => {
     expect(await screen.findByAltText("0.jpg")).toBeDefined();
   });
 });
+
+describe("Inbox suggestions", () => {
+  it("offers none as a class deleted since the list was fetched, which accepting would make again", async () => {
+    vi.spyOn(api, "inbox").mockResolvedValue({ items: [suggest(0)], total: 1, offset: 0 });
+    const accept = vi.spyOn(api, "acceptInbox");
+    const props = { setTask: vi.fn(), run: <T,>(p: Promise<T>) => p, uploads: idleUploads() };
+    const { rerender } = render(<Inbox task={taskDetail({ classes, inbox_count: 1 })} {...props} />);
+    await screen.findByRole("button", { name: "Accept cat" });
+    rerender(<Inbox task={taskDetail({ classes: classes.slice(1), inbox_count: 1 })} {...props} />);
+    expect(screen.queryByRole("button", { name: "Accept cat" })).toBeNull();
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    await later(10);
+    expect(accept).not.toHaveBeenCalled();
+  });
+});

@@ -377,6 +377,35 @@ describe("App", () => {
     await waitFor(() => { expect(taskLoads("pets")).toBe(2); });
   });
 
+  const nearMiss = () => json({ status: 422, code: "CLASS_NAME_NEAR_MISS", label: "dog", similar_to: ["dot"],
+    detail: "No class 'dog' in pets; did you mean 'dot'? Send new_class=true to create it" }, 422);
+
+  it("says a class an upload was dropped on is gone, in its words, when the server takes it for a typo", async () => {
+    serve((c) => (c.method === "POST" && c.url.endsWith("/examples") ? nearMiss() : undefined));
+    const { container } = render(<App />);
+    await screen.findByRole("heading", { name: "dog" });
+    drop(container, 1, 1);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("There is no class “dog” any more: the task changed elsewhere and has been reloaded. Upload stopped: 0 of 1 added");
+    expect(alert.textContent).not.toContain("new_class");
+    await waitFor(() => { expect(taskLoads("pets")).toBe(2); });
+  });
+
+  it("says so of an upload to a task left meanwhile, without reloading the one open", async () => {
+    let answer: (r: Response) => void = () => undefined;
+    serve((c) => (c.method === "POST" && c.url.endsWith("/examples") ? new Promise<Response>((res) => { answer = res; }) : undefined));
+    const { container } = render(<App />);
+    await screen.findByRole("heading", { name: "dog" });
+    drop(container, 1, 1);
+    await screen.findByText(/Uploading 0 \/ 1/);
+    await open("#/birds/examples");
+    await screen.findByRole("heading", { name: "birds" });
+    act(() => { answer(nearMiss()); });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("There is no class “dog” any more: the task changed elsewhere. Upload to pets stopped: 0 of 1 added×");
+    expect(taskLoads("birds")).toBe(1);
+  });
+
   it("says so when labelling as a class shown made it again, it having been deleted elsewhere", async () => {
     serve((c) => (c.method === "PATCH" ? json({ ...pets, revision: 5, created_classes: ["dog"] }) : undefined));
     render(<App />);
@@ -401,6 +430,42 @@ describe("App", () => {
     await waitFor(() => { expect(calls.some((c) => c.method === "PATCH")).toBe(true); });
     await act(() => new Promise((r) => setTimeout(r, 20)));
     expect(document.querySelector(".toast")).toBeNull();
+  });
+
+  it("says each toast in a live region that is always there, and keeps it while pointed at or focused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve((c) => (c.url === "/api/tasks/pets/undo" ? json({ ...pets, revision: 4, can_redo: true, redo_label: "x" }) : undefined));
+      render(<App />);
+      await screen.findByRole("heading", { name: "cat" });
+      const region = document.querySelector(".toast-region");
+      expect(region?.getAttribute("role")).toBe("status");
+      expect(region?.textContent).toBe("");
+      fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+      const toast = await waitFor(() => { const t = document.querySelector<HTMLElement>(".toast"); if (!t) throw new Error("no toast"); return t; });
+      const redo = within(toast).getByRole("button", { name: "Redo" });
+      expect(document.querySelector(".toast-region")).toBe(region);
+      expect(region?.textContent).toContain("Undid");
+      const dismiss = within(toast).getByRole("button", { name: "Dismiss" });
+      const later = (ms: number) => { act(() => { vi.advanceTimersByTime(ms); }); };
+      fireEvent.focusIn(redo);
+      later(7000);
+      fireEvent.focusOut(redo, { relatedTarget: dismiss }); // focus moves within it
+      fireEvent.focusIn(dismiss);
+      later(7000);
+      expect(document.querySelector(".toast")).not.toBeNull();
+      fireEvent.focusOut(dismiss, { relatedTarget: document.body });
+      fireEvent.mouseEnter(toastEl());
+      later(7000);
+      expect(document.querySelector(".toast")).not.toBeNull();
+      fireEvent.mouseLeave(toastEl());
+      later(5000);
+      expect(document.querySelector(".toast")).not.toBeNull(); // a few seconds after the pointer left
+      later(1500);
+      expect(document.querySelector(".toast")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("drops the toast's Redo once the task changed", async () => {

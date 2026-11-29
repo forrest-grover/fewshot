@@ -39,6 +39,21 @@ describe("Predict", () => {
     expect(add).toHaveBeenCalledWith("pets", "cat", ["https://example.com/c.jpg"]);
   });
 
+  it("doesn't add a result as its prediction once that class is deleted, which would make it again", async () => {
+    vi.spyOn(api, "predictUrls").mockResolvedValue([pred("cat")]);
+    const add = vi.spyOn(api, "addExampleUrls");
+    const errors: string[] = [];
+    const { rerender } = render(<Host task={pets} errors={errors} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Image URLs to classify" }), { target: { value: "https://example.com/c.jpg" } });
+    fireEvent.click(screen.getByRole("button", { name: "Classify URLs" }));
+    await screen.findByRole("button", { name: "Add as cat" });
+    rerender(<Host task={{ ...pets, classes: pets.classes.slice(1) }} errors={errors} />); // cat deleted here
+    expect(screen.queryByRole("button", { name: "Add as cat" })).toBeNull();
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    await waitFor(() => { expect(errors).toEqual(["There is no class “cat” any more. Pick a class to add it as, or add the class again on the Examples tab."]); });
+    expect(add).not.toHaveBeenCalled();
+  });
+
   it.each([
     [[], true, "Add a class on the Examples tab first."],
     [[{ name: "cat", description: "", count: 0, reject_below: null }], true, "Add images or a description to a class on the Examples tab first."],

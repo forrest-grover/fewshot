@@ -4,6 +4,8 @@ import { api, type HeldOut, type InboxEntry } from "./api";
 import App from "./App";
 import Examples from "./Examples";
 import Inbox from "./Inbox";
+import Lightbox from "./Lightbox";
+import SignIn from "./SignIn";
 import { idleUploads, taskDetail } from "./test-data";
 import Threshold from "./Threshold";
 
@@ -82,5 +84,48 @@ describe("the ? key", () => {
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     fireEvent.keyDown(document.body, { key: "?" });
     expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeDefined();
+  });
+});
+
+describe("the sign-in dialog, closed", () => {
+  it("gives focus back to where it was", () => {
+    const { getByRole, rerender } = render(<div><button>Before</button></div>);
+    getByRole("button", { name: "Before" }).focus();
+    rerender(<div><button>Before</button><SignIn again onSignedIn={vi.fn()} /></div>);
+    expect(document.activeElement).toBe(screen.getByLabelText("Token"));
+    rerender(<div><button>Before</button></div>);
+    expect(document.activeElement).toBe(getByRole("button", { name: "Before" }));
+  });
+
+  it.each([
+    ["was on nothing", false],
+    ["was on something since removed", true],
+  ])("puts focus on the page's content if it %s", (_what, removed) => {
+    const opener = <button key="o">Opener</button>;
+    const { rerender } = render(<div><main tabIndex={-1} />{removed && opener}</div>);
+    if (removed) screen.getByRole("button", { name: "Opener" }).focus();
+    rerender(<div><main tabIndex={-1} /><SignIn again={false} onSignedIn={vi.fn()} /></div>);
+    rerender(<div><main tabIndex={-1} /></div>);
+    expect(document.activeElement).toBe(screen.getByRole("main"));
+  });
+
+  it("leaves focus be if there is no content to put it on", () => {
+    const { unmount } = render(<SignIn again={false} onSignedIn={vi.fn()} />);
+    unmount();
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe("the image viewer's audio player", () => {
+  it("seeks with the arrow keys while focused, rather than change item", () => {
+    const onIndex = vi.fn();
+    const items = [{ url: "/a.wav", title: "a", audio: true }, { url: "/b.wav", title: "b", audio: true }];
+    const { container } = render(<Lightbox items={items} index={0} onIndex={onIndex} onClose={vi.fn()} />);
+    const player = container.querySelector("audio");
+    if (!player) throw new Error("no player");
+    expect(fireEvent.keyDown(player, { key: "ArrowRight" })).toBe(true); // not prevented: the player seeks
+    expect(onIndex).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowRight" });
+    expect(onIndex).toHaveBeenCalledWith(1);
   });
 });

@@ -77,6 +77,7 @@ describe("Examples new classes", () => {
 
   it("says a class is already there rather than send it (which could change it) and clear the name", async () => {
     const add = vi.spyOn(api, "addClass");
+    const load = vi.spyOn(api, "task").mockResolvedValue(pets(1)); // still there
     const errors: unknown[] = [];
     const run = <T,>(p: Promise<T>) => p.catch((e: unknown) => { errors.push(e); return undefined; });
     render(<Examples task={pets(1)} setTask={vi.fn()} run={run} uploads={idleUploads()} />);
@@ -86,6 +87,33 @@ describe("Examples new classes", () => {
     expect((errors[0] as Error).message).toBe("Class “cat” already exists.");
     expect(add).not.toHaveBeenCalled();
     expect(screen.getByPlaceholderText<HTMLInputElement>("New class name").value).toBe(" cat ");
+    expect(load).toHaveBeenCalledWith("pets");
+  });
+
+  it("adds a class shown that the task, fetched again, no longer has (deleted elsewhere)", async () => {
+    const gone = { ...pets(2), classes: pets(2).classes.slice(1) };
+    vi.spyOn(api, "task").mockResolvedValue(gone);
+    const add = vi.spyOn(api, "addClass").mockResolvedValue(pets(3));
+    const setTask = vi.fn();
+    render(<Examples task={pets(1)} setTask={setTask} run={(p) => p} uploads={idleUploads()} />);
+    fireEvent.change(screen.getByPlaceholderText("New class name"), { target: { value: "cat" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add class" }));
+    await waitFor(() => { expect(setTask).toHaveBeenCalledWith(pets(3)); });
+    expect(setTask.mock.calls[0]).toEqual([gone]);
+    expect(add.mock.calls).toEqual([["pets", "cat"]]);
+  });
+
+  it("adds nothing if the task can't be fetched again to check a class shown is still there", async () => {
+    vi.spyOn(api, "task").mockRejectedValue(new Error("offline"));
+    const add = vi.spyOn(api, "addClass");
+    const errors: unknown[] = [];
+    const run = <T,>(p: Promise<T>) => p.catch((e: unknown) => { errors.push(e); return undefined; });
+    render(<Examples task={pets(1)} setTask={vi.fn()} run={run} uploads={idleUploads()} />);
+    fireEvent.change(screen.getByPlaceholderText("New class name"), { target: { value: "cat" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add class" }));
+    await waitFor(() => { expect(errors).toHaveLength(1); });
+    expect((errors[0] as Error).message).toBe("offline");
+    expect(add).not.toHaveBeenCalled();
   });
 
   it("asks once about a near miss submitted twice before the answer", async () => {
