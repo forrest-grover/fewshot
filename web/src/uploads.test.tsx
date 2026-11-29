@@ -128,6 +128,17 @@ describe("useUploads", () => {
     expect(stops).toMatchObject([{ added: 0, total: 5, error: new HttpError(413, "413 Request Entity Too Large") }]);
   });
 
+  it("sends a batch the server itself finds too large (413 PAYLOAD_TOO_LARGE) again in halves", async () => {
+    const { hook, stops, onTask } = setup("pets");
+    const send = vi.fn<SendBatch>((batch) => (batch.length > 1 && batch[1].name === "1.jpg"
+      ? Promise.reject(new HttpError(413, "Request is larger than the 1 MB limit", "PAYLOAD_TOO_LARGE"))
+      : Promise.resolve({ added: batch, errors: [], task: taskDetail() })));
+    let skipped: Awaited<ReturnType<typeof hook.result.current.start>> = null;
+    await act(async () => { skipped = await hook.result.current.start("cat", files(4), send); });
+    expect(send.mock.calls.map((c) => c[0].map((f) => f.name))).toEqual([["0.jpg", "1.jpg"], ["0.jpg"], ["1.jpg"], ["2.jpg", "3.jpg"]]);
+    expect([skipped, stops, onTask.mock.calls.length]).toEqual([[], [], 3]);
+  });
+
   it("goes on while the task stays open, and stops when another opens, counting the batch in flight", async () => {
     const { hook, stops } = setup("pets");
     const { send, release } = gatedSend();

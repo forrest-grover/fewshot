@@ -51,6 +51,7 @@ from .evaluations import TaskEvaluations
 from .folders import class_folders, read_or_empty, readable_name
 from .fsutil import FileStamp, create_lock_file, move_back, os_reason, reclaim, replace_reserved, spelt_as_listed
 from .fsutil import abandoned as _abandoned
+from .fsutil import cut_path as _cut_path
 from .fsutil import dir_lock as _dir_lock
 from .fsutil import file_lock as _file_lock
 from .fsutil import fsync_dir as _fsync_dir
@@ -86,9 +87,7 @@ def _unreadable(name: str, folder: Path, e: Exception) -> exc.TaskUnreadable:
     else:
         reason = str(e)
         for p in dict.fromkeys([folder, folder.resolve()]):
-            root = p.parent.parent  # the workspace: <root>/tasks/<name>
-            reason = reason.replace(f"{p}{os.sep}", "").replace(str(p), "the task folder")
-            reason = reason.replace(f"{root}{os.sep}", "").replace(str(root), "the workspace")
+            reason = _cut_path(_cut_path(reason, p, "the task folder"), p.parent.parent, "the workspace")
     return exc.TaskUnreadable(f"Task {name!r} can't be loaded: {reason}", task=name)
 
 

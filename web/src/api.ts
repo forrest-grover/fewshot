@@ -73,7 +73,8 @@ async function req<T>(method: string, url: string, body?: unknown, signal?: Abor
     throw new HttpError(401, "Not signed in");
   }
   if (!r.ok) {
-    let msg = `${String(r.status)} ${r.statusText}`;
+    // HTTP/2 has no reason phrase: then the status alone.
+    let msg = r.statusText ? `${String(r.status)} ${r.statusText}` : `HTTP ${String(r.status)}`;
     let code: string | undefined;
     let fileErrors: { file: string | null; error: string }[] = [];
     try {

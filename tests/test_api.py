@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -469,6 +470,11 @@ def test_an_unreadable_tasks_reason_never_names_the_workspace(tmp_path):
         assert str(tmp_path) not in msg, msg
     assert str(_unreadable("t", folder, ValueError(f"see {folder}/history/1.json and {tmp_path}/ws/blobs"))) == (
         "Task 't' can't be loaded: see history/1.json and blobs")
+    ws = tmp_path / "ws"
+    assert str(_unreadable("t", folder, ValueError(f"{folder}2/task.json, {ws}base/x; in {folder}. or {ws}"))) == (
+        f"Task 't' can't be loaded: tasks/t2/task.json, {ws}base/x; in the task folder. or the workspace")
+    assert str(_unreadable("t", Path("/tasks/t"), ValueError("/tasks/t/a.json in /usr/lib, a/b"))) == (
+        "Task 't' can't be loaded: a.json in /usr/lib, a/b")  # a workspace at / hides nothing
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")

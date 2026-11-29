@@ -7,6 +7,7 @@ import errno
 import functools
 import importlib
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -330,3 +331,16 @@ def reclaim(folder: Path, stale_seconds: float) -> bool:
             return False
     shutil.rmtree(trash, ignore_errors=True)
     return True
+
+
+_AROUND_PATH = r"\s'\"`:,;=()\[\]{}<>."  # what can follow a path in a message
+
+
+def cut_path(text: str, path: Path, name: str) -> str:
+    """``text`` with each path below ``path`` cut to the part below it, and ``path`` itself (not
+    a longer name it begins: ``/data`` leaves ``/database`` alone) as ``name``. The filesystem
+    root reveals nothing, and is left as it is."""
+    if path == Path(path.anchor):
+        return text
+    text = text.replace(f"{path}{os.sep}", "")
+    return re.sub(re.escape(str(path)) + rf"(?![^{_AROUND_PATH}])", name, text)

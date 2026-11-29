@@ -86,7 +86,8 @@ export function useUploads(task: string | null, options: UploadOptions) {
 
   /** Upload ``files`` to ``slot`` with ``send``. Resolves to the files skipped, or null if it
    * stopped before the end (cancelled or failed; reported to ``onStop``). A batch the server
-   * refused as a whole (400: no usable image; 413: one file too large) is skipped, not the end of the upload. */
+   * refused as a whole (400: no usable image; 413: one file too large) is skipped, not the end of the upload;
+   * one of several files the server finds too large is sent again in halves. */
   const start = useCallback(async (slot: string, files: File[], send: SendBatch): Promise<Skip[] | null> => {
     const hard = new AbortController(), soft = new AbortController();
     let finished: () => void = () => { /* set below */ };
@@ -114,13 +115,21 @@ export function useUploads(task: string | null, options: UploadOptions) {
     const skipped = (e: unknown, fs: File[]): null => {
       // Refused as a whole: no usable image (400, with each file's reason), or larger than the
       // server takes (413: a file the browser couldn't shrink, sent alone). Skip it, go on. A 413
-      // for several files means the batches are too large for the server (a proxy in front with
-      // a lower limit than the one /api/health gives): every batch would fail, so stop.
+      // for several files that isn't the server's (``one`` splits those) is a proxy in front with
+      // a lower limit than the one /api/health gives: every batch would fail, so stop.
       if (!(e instanceof HttpError && (e.status === 400 || (e.status === 413 && fs.length === 1)))) throw e;
       if (e.fileErrors.length) skips.push(...e.fileErrors);
       else if (e.status === 413) skips.push(...fs.map((f) => ({ file: f.name, error: e.message })));
       else skips.push({ file: null, error: e.message });
       return null;
+    };
+    const landed = (b: Uploaded | null) => {
+      if (!b) return;
+      r.added += b.added.length + (b.unchanged?.length ?? 0) + (b.moved?.length ?? 0); // each is there now
+      revisions.current.get(group)?.push(b.task.revision);
+      moved += b.moved?.length ?? 0;
+      skips.push(...b.errors);
+      opts.current.onTask(b.task);
     };
     const one = async (fs: File[], signal: AbortSignal): Promise<Uploaded | null> => {
       for (;;) {
@@ -135,6 +144,15 @@ export function useUploads(task: string | null, options: UploadOptions) {
             await pendingRename.current;
             if (r.task !== to) continue;
           }
+          // The server takes less than the batch was sized for (before /api/health answered, the
+          // default limits): send it in halves, the first's result counted here.
+          if (e instanceof HttpError && e.status === 413 && e.code === "PAYLOAD_TOO_LARGE" && fs.length > 1) {
+            const half = Math.ceil(fs.length / 2);
+            landed(await one(fs.slice(0, half), signal));
+            signal.throwIfAborted();
+            soft.signal.throwIfAborted();
+            return one(fs.slice(half), signal);
+          }
           return skipped(e, fs);
         }
       }
@@ -147,14 +165,7 @@ export function useUploads(task: string | null, options: UploadOptions) {
             skipped: s?.skipped ?? [], progress: { done, total, cancel: r.stop, stopping: soft.signal.aborted },
           }));
         },
-        onBatch: (b) => {
-          if (!b) return;
-          r.added += b.added.length + (b.unchanged?.length ?? 0) + (b.moved?.length ?? 0); // each is there now
-          revisions.current.get(group)?.push(b.task.revision);
-          moved += b.moved?.length ?? 0;
-          skips.push(...b.errors);
-          opts.current.onTask(b.task);
-        },
+        onBatch: landed,
       });
       return skips;
     } catch (e) {

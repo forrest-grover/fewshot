@@ -29,5 +29,7 @@ describe("api errors", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<html>bad gateway</html>", { status: 502, statusText: "Bad Gateway" }));
     const e = (await api.tasks().catch((x: unknown) => x)) as HttpError;
     expect([e.status, e.code, e.message]).toEqual([502, undefined, "502 Bad Gateway"]);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<html>too large</html>", { status: 413 })); // HTTP/2: no reason phrase
+    expect(((await api.tasks().catch((x: unknown) => x)) as HttpError).message).toBe("HTTP 413");
   });
 });

@@ -346,7 +346,36 @@ def test_a_batch_too_large_for_the_server_doesnt_lose_the_others(small_server):
     fs = Client(small_server, token="secret-0123456789")
     fs.create_task("t", embedder="fake:color")
     r = fs.add_examples("t", "red", [("small.png", png(RED)), ("huge.png", b"x" * (100 * 1024))])
-    assert (len(r["added"]), r["errors"][0]["file"]) == (1, None)
+    assert (len(r["added"]), r["errors"][0]["file"]) == (1, "huge.png")
+
+
+def test_a_batch_larger_than_the_server_said_is_sent_again_in_halves(small_server):
+    """Batches sized by a limit the server doesn't keep (an older answer, say) are refused by the
+    server (413 PAYLOAD_TOO_LARGE) and sent again in halves, until each fits."""
+    fs = Client(small_server, token="secret-0123456789")
+    fs.create_task("t", embedder="fake:color")
+    fs._batch_bytes = 1024 * 1024  # pylint: disable=protected-access  # more than the server takes
+    images = [(f"{i}.png", png(RED, size=90, noise=60, seed=i)) for i in range(4)]
+    assert all(20_000 < len(b) < 30_000 for _, b in images)  # two fit in 64 KB, three don't
+    r = fs.add_examples("t", "red", images)
+    assert (len(r["added"]), r["errors"]) == (4, [])
+
+
+def test_a_proxys_413_for_several_images_stops_the_upload(server, monkeypatch):
+    """A 413 that isn't the server's (a proxy in front with a lower limit) would refuse every
+    batch: it is raised, rather than each batch becoming an error."""
+    fs = Client(server, token="secret-0123456789")
+    fs.create_task("t", embedder="fake:color")
+    request = fs.request
+
+    def proxied(method, path, **kw):
+        if len(kw.get("files", ())) > 1:
+            raise fewshot.client._api_error(413, b"<html>413 Request Entity Too Large</html>")  # pylint: disable=protected-access
+        return request(method, path, **kw)
+    monkeypatch.setattr(fs, "request", proxied)
+    with pytest.raises(ApiError) as e:
+        fs.add_examples("t", "red", [("a.png", png(RED, seed=1)), ("b.png", png(RED, seed=2))])
+    assert (e.value.status, e.value.code) == (413, "HTTP_413")  # no problem body: no server code
 
 
 def test_names_that_arent_utf8_are_sent():
