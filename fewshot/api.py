@@ -926,7 +926,7 @@ def task_jobs(srv: Srv, name: str) -> Response:
     """The task's evaluation and comparison jobs this server remembers, running and recently
     finished, newest first: a client that lost track of one (a page reloaded) finds it here."""
     t = srv.task(name)
-    return json_response(list[JobOut], [_job_dict(j) for j in srv.jobs.for_task(t.config.uid)])
+    return json_response(list[JobOut], [_job_dict(j) for j in srv.jobs.for_task(t.name, t.config.uid)])
 
 
 @router.get("/api/tasks/{name}/evaluation", response_model=EvaluationOut, tags=["evaluate"],

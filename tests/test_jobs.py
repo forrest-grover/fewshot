@@ -1,5 +1,6 @@
 """Background jobs: evaluation jobs over the API, cancelling, limits, sharing and forgetting."""
 
+import shutil
 import threading
 import time
 import uuid
@@ -164,6 +165,19 @@ def test_a_cancelled_evaluation_is_not_shared(client, monkeypatch):
 
 
 @pytest.mark.usefixtures("task_t")
+def test_a_task_copied_by_hand_doesnt_list_the_originals_jobs(client):
+    """A task's jobs are those of its name and uid, as jobs are shared: a copy made by hand (same
+    uid) doesn't list its original's."""
+    task = api_task(client, n=1)
+    jid = client.post(f"/api/tasks/{task}/evaluate/jobs").json()["id"]
+    assert wait_for_job(client, jid)["status"] == "done"
+    tasks = client.srv.ws.root / "tasks"
+    shutil.copytree(tasks / task, tasks / "copy")
+    assert client.get("/api/tasks/copy").json()["uid"] == client.get(f"/api/tasks/{task}").json()["uid"]
+    assert client.get("/api/tasks/copy/jobs").json() == []
+    assert [j["id"] for j in client.get(f"/api/tasks/{task}/jobs").json()] == [jid]
+
+
 def test_unknown_jobs_say_why(client):
     """A job id the server doesn't know may be from before a restart; the message says so."""
     r = client.get("/api/jobs/abc")

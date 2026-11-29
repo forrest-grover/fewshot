@@ -140,10 +140,12 @@ class Jobs:
         with self._lock:
             return self._jobs.get(jid)
 
-    def for_task(self, uid: str) -> list[Job]:
-        """The jobs of the task with ``uid`` (whatever it is called now), newest first."""
+    def for_task(self, name: str, uid: str) -> list[Job]:
+        """The jobs of the task called ``name`` with ``uid``, newest first. Both, as ``start`` tells
+        jobs apart: a task folder copied by hand keeps its original's uid, but not its jobs (a
+        rename by this server takes the task's jobs to its new name: see ``renamed``)."""
         with self._lock:
-            return [j for j in reversed(self._jobs.values()) if j.uid == uid]
+            return [j for j in reversed(self._jobs.values()) if (j.task, j.uid) == (name, uid)]
 
     def renamed(self, old: str, task: Task) -> Task:
         """``task`` was called ``old`` before the rename it just saved: so are its jobs now, and those
