@@ -344,18 +344,19 @@ def evaluate(pipe: Pipeline, task: Task, folds: int | None = None, progress: Pro
     """Cross-validate ``task`` and record the result for the dashboard. With
     ``apply_class_thresholds``, each class then gets its suggested reject threshold (thresholds
     don't change what evaluation measures, so the report stays current). Raises ``ValueError`` if
-    the task can't be evaluated (see ``models.check_evaluable``), and ``KeyError`` if a class went away
-    before its threshold was set."""
+    the task can't be evaluated (see ``models.check_evaluable``), and ``KeyError`` if a class (or the
+    task: deleted, or deleted and made again) went away before its threshold was set."""
     from .evaluate import evaluate_task  # pylint: disable=import-outside-toplevel  # torch-backed
 
+    uid = task.config.uid  # before the snapshot it evaluates: ``task`` may hold another by the end
     report = evaluate_task(pipe, task, folds, progress=progress)
     suggested = report["suggested_class_thresholds"]
     if apply_class_thresholds and suggested:
         current = report["revision"] == task.config.revision
-        task.set_class_thresholds(suggested)
+        task.set_class_thresholds(suggested, uid=uid)
         if current:
             report = {**report, "revision": task.config.revision}
-    task.record_evaluation(report)
+    task.record_evaluation(report, uid)
     return report
 
 
@@ -365,8 +366,9 @@ def compare(pipe: Pipeline, task: Task, specs: Sequence[str], folds: int | None 
     result, so it can be shown again later."""
     from .evaluate import compare_embedders  # pylint: disable=import-outside-toplevel  # torch-backed
 
+    uid = task.config.uid  # as ``evaluate``
     report = compare_embedders(pipe, task, specs, folds, progress=progress)
-    task.record_comparison(report)
+    task.record_comparison(report, uid)
     return report
 
 

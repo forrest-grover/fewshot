@@ -93,6 +93,14 @@ def embedder_loads(spec: str) -> None:
         check_embedder(spec)
 
 
+def holds_task(path: Path, uid: str) -> bool:
+    """Whether the folder ``path`` holds the task with ``uid`` (a readable one)."""
+    try:
+        return _read_config(path)[0].uid == uid
+    except (OSError, ValueError):
+        return False
+
+
 class _NewImage(NamedTuple):
     """An image checked and ready to store."""
 
@@ -510,16 +518,19 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
             self._save(gone=[e.file for e in gone], label=f"delete class {name}")  # files stay while undo needs them
             return len(gone)
 
-    def set_class_thresholds(self, thresholds: dict[str, float | None]) -> None:
+    def set_class_thresholds(self, thresholds: dict[str, float | None], uid: str | None = None) -> None:
         """Set (or, with None, clear) per-class reject thresholds in one change. Raises ``KeyError``
-        for an unknown class and ``ValueError`` for a value outside -1..1; then nothing changes.
-        An empty dict changes nothing (and adds no undo step)."""
+        for an unknown class, or with ``uid`` if the task is no longer that one (deleted, and
+        perhaps made again under its name), and ``ValueError`` for a value outside -1..1; then
+        nothing changes. An empty dict changes nothing (and adds no undo step)."""
         if not thresholds:
             return
         for k, v in thresholds.items():
             if v is not None and not -1.0 <= v <= 1.0:
                 raise ValueError(f"The threshold of {k!r} must be between -1 and 1, got {v}")
         with self._writing():
+            if uid and self.config.uid != uid:
+                raise exc.TaskNotFound(f"Task {self.name!r} was deleted and made again since", task=self.name)
             for k in thresholds:
                 self._class(k)
             cfg = self.config

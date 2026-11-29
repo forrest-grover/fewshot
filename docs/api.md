@@ -38,7 +38,7 @@ curl -s -i -X POST $B/tasks/pets/evaluate/jobs   # 202, Location: /api/jobs/JOB_
 curl -s $B/jobs/JOB_ID                          # poll until status is done; result is the report
 ```
 
-The server runs four jobs at a time, and a fifth is refused with 429 and `Retry-After`. The last 10 finished jobs keep their results. Jobs live in the server's memory, and the server must [run as one process](deploying.md#one-process).
+The server runs four jobs at a time, and a fifth is refused with 429 and `Retry-After`. The last 10 finished jobs keep their results. A job follows its task through a rename made over this API, and keeps its report under the new name. If the task is deleted while the job runs, or renamed by another process such as the CLI, the job fails with `TASK_NOT_FOUND`. A task deleted and made again under the same name doesn't receive the old task's report. Jobs live in the server's memory, and the server must [run as one process](deploying.md#one-process).
 
 ## Errors
 

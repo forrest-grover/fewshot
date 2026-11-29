@@ -47,16 +47,18 @@ class TaskEvaluations:
     def _writing(self) -> contextlib.AbstractContextManager[None]:  # pragma: no cover  # Task's
         raise NotImplementedError
 
-    def record_evaluation(self, report: dict[str, Any]) -> None:
+    def record_evaluation(self, report: dict[str, Any], uid: str | None = None) -> None:
         """Remember an evaluation: its headline (``eval.json``, for the dashboard: when, at which
         revision, and how well), the whole report (``eval-report.json``) and its headline with how
         it was made at the end of a short history (``eval-history.json``, the last ``EVAL_HISTORY``).
 
-        Does nothing if the task was deleted, or deleted and made again, since this object read it:
-        an evaluation that finishes late must not land on a different task of the same name.
-        If the task can't be written to (a workspace this process may only read), it is logged
-        and nothing is kept: the evaluation itself still stands."""
-        uid = self.config.uid
+        ``uid`` is that of the task as it was evaluated (by default, as this object holds it now:
+        give it, since this object follows the task's name and may hold a task made again under
+        it by the time the evaluation ends). Does nothing if the task was deleted, or deleted and
+        made again, since: an evaluation that finishes late must not land on a different task of
+        the same name. If the task can't be written to (a workspace this process may only read),
+        it is logged and nothing is kept: the evaluation itself still stands."""
+        uid = uid or self.config.uid
         at = report.get("finished_at") or _now()
         try:
             with self._writing():
@@ -72,9 +74,10 @@ class TaskEvaluations:
         except OSError as e:  # a task this process can't write to: the report is still returned
             log.warning("%s: the evaluation couldn't be kept: %s", self.path, os_reason(e))
 
-    def record_comparison(self, report: dict[str, Any]) -> None:
-        """Remember a comparison of embedders (``compare.json``), as ``record_evaluation`` does."""
-        uid = self.config.uid
+    def record_comparison(self, report: dict[str, Any], uid: str | None = None) -> None:
+        """Remember a comparison of embedders (``compare.json``) of the task with ``uid``, as
+        ``record_evaluation`` does."""
+        uid = uid or self.config.uid
         try:
             with self._writing():
                 if self.config.uid == uid:

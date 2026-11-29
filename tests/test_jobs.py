@@ -8,6 +8,7 @@ import pytest
 
 import fewshot.api
 import fewshot.evaluate
+from fewshot import Workspace
 from fewshot.jobs import Job, Jobs, TooManyJobs
 from tests.conftest import api_task, wait_for_job
 
@@ -265,3 +266,98 @@ def test_only_recent_results_are_kept():
     assert kept[0] is not None
     assert kept[0].result is None
     assert kept[0].to_dict()["expired"] is True
+
+
+# ---- a task renamed or deleted under its job ------------------------------
+def stall_embedding(client, monkeypatch):
+    """Make the server's next embedding of images wait, its files already named, until the
+    returned ``release`` is set; ``started`` is set once it waits."""
+    started, release = threading.Event(), threading.Event()
+    real = client.srv.pipe.embed_images
+
+    def stalled(*args, **kw):
+        if not started.is_set():
+            started.set()
+            release.wait(5)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(client.srv.pipe, "embed_images", stalled)
+    return started, release
+
+
+def start_job(client, task, kind):
+    """Start an evaluation or a comparison (of fake:color alone) of ``task``; its id."""
+    if kind == "evaluate":
+        return client.post(f"/api/tasks/{task}/evaluate/jobs").json()["id"]
+    return client.post(f"/api/tasks/{task}/compare/jobs", json={"embedders": ["fake:color"]}).json()["id"]
+
+
+@pytest.mark.parametrize("kind", ["evaluate", "compare"])
+def test_a_job_follows_its_task_renamed_by_the_server(client, monkeypatch, kind):
+    """A task renamed over the API while its evaluation reads it is evaluated at its new place,
+    and the report is kept there."""
+    task = api_task(client, n=2)
+    started, release = stall_embedding(client, monkeypatch)
+    jid = start_job(client, task, kind)
+    assert started.wait(5)
+    assert client.post(f"/api/tasks/{task}/rename", json={"name": "moved"}).status_code == 200
+    release.set()
+    job = wait_for_job(client, jid)
+    assert job["status"] == "done", job
+    kept = client.get("/api/tasks/moved/evaluation").json()
+    if kind == "evaluate":
+        assert kept["report"]["accuracy"] == job["result"]["accuracy"] == 1.0
+    else:
+        assert [r.get("error") for r in job["result"]["results"]] == [None]
+        assert kept["comparison"] == job["result"]
+
+
+@pytest.mark.parametrize("change", ["delete", "rename elsewhere"])
+@pytest.mark.parametrize("kind", ["evaluate", "compare"])
+def test_a_job_whose_task_went_away_says_so(client, monkeypatch, kind, change):
+    """A task deleted, or renamed by another process, while its evaluation reads it fails the job
+    with TASK_NOT_FOUND, not as an internal error."""
+    task = api_task(client, n=2)
+    started, release = stall_embedding(client, monkeypatch)
+    jid = start_job(client, task, kind)
+    assert started.wait(5)
+    if change == "delete":
+        assert client.delete(f"/api/tasks/{task}").status_code == 204
+    else:
+        Workspace(client.srv.ws.root).rename(task, "moved")
+    release.set()
+    job = wait_for_job(client, jid)
+    assert (job["status"], job["problem"]["code"], job["problem"]["status"]) == ("failed", "TASK_NOT_FOUND", 404)
+    assert job["error"] == f"Task {task!r} was renamed or deleted while it was being evaluated"
+
+
+@pytest.mark.parametrize("kind", ["evaluate", "compare"])
+def test_a_damaged_task_still_fails_as_internal(client, monkeypatch, kind):
+    """Image files missing from a task that is still there are a fault, not a task gone away."""
+    task = api_task(client, n=2)
+    started, release = stall_embedding(client, monkeypatch)
+    jid = start_job(client, task, kind)
+    assert started.wait(5)
+    for f in (client.srv.ws.root / "tasks" / task / "images").iterdir():
+        f.unlink()
+    release.set()
+    job = wait_for_job(client, jid)
+    if kind == "evaluate":
+        assert (job["status"], job["problem"]["code"]) == ("failed", "INTERNAL")
+    else:  # each embedder's error is in the result
+        assert job["status"] == "done"
+        assert job["result"]["results"][0]["error"] == "FileNotFoundError (see the server log)"
+
+
+def test_the_synchronous_evaluation_of_a_task_deleted_meanwhile(client, monkeypatch):
+    """POST .../evaluate answers 404 TASK_NOT_FOUND for a task deleted while it evaluates."""
+    task = api_task(client, n=2)
+    real = client.srv.pipe.embed_images
+
+    def deleting(*args, **kw):
+        Workspace(client.srv.ws.root).delete(task)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(client.srv.pipe, "embed_images", deleting)
+    r = client.post(f"/api/tasks/{task}/evaluate")
+    assert (r.status_code, r.json()["code"]) == (404, "TASK_NOT_FOUND")

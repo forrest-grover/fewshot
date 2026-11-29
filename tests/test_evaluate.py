@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import fewshot.evaluate as ev
-from fewshot import Pipeline, benchmark, evaluate_task
+from fewshot import Pipeline, Workspace, benchmark, evaluate_task, services
 from fewshot.classifiers import ClassData
 from fewshot.embedders import cache_namespace, register_embedder, unregister_embedder
 from fewshot.evaluate import _EpisodeSampler, _folds, _subset, load_folder_dataset  # pylint: disable=protected-access  # unit tests
@@ -365,6 +365,39 @@ def test_late_evaluation_lands_on_its_own_task_only(ws):
     new = ws.create("t", embedder="fake:color")
     old.record_evaluation(report)
     assert new.last_evaluation() is None
+
+
+@pytest.mark.parametrize("run", ["evaluate", "thresholds", "compare"])
+def test_an_evaluation_outlived_by_its_task_is_dropped(ws, monkeypatch, run):
+    """Another process deletes the task and makes it again, at the same revision, while it is
+    evaluated; this process's object for the name then refreshes to the new task (as any request
+    to a server does). The old task's report must not be kept as the new one's, nor its suggested
+    thresholds set on it."""
+    t = red_blue_task(ws)
+    real = ev.evaluate_task
+
+    def recreating(*args, **kw):
+        report = {**real(*args, **kw), "suggested_class_thresholds": {"red": 0.5}}
+        revision = t.config.revision
+        other = Workspace(ws.root)
+        other.delete("t")
+        new = red_blue_task(other)
+        while new.config.revision < revision:
+            new.update_settings(text_weight=new.config.text_weight + 1)
+        assert ws.get("t") is t and t.config.uid == new.config.uid  # it follows the name to the new task
+        return report
+
+    monkeypatch.setattr(ev, "evaluate_task", recreating)
+    if run == "compare":
+        services.compare(Pipeline(ws), t, ["fake:color"])
+        assert t.last_comparison() is None
+    elif run == "thresholds":
+        with pytest.raises(KeyError, match="deleted and made again"):
+            services.evaluate(Pipeline(ws), t, apply_class_thresholds=True)
+        assert all(c.reject_below is None for c in t.config.classes)
+    else:
+        assert services.evaluate(Pipeline(ws), t)["revision"] == t.config.revision  # it looks current
+    assert t.last_evaluation() is None and t.evaluation_history() == []
 
 
 def test_benchmark_flip_and_prompt_ensembles(ws, tmp_path, text_spec):
