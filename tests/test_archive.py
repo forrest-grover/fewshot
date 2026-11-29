@@ -11,7 +11,7 @@ import pytest
 
 import fewshot.api
 import fewshot.server
-from fewshot import archive, store
+from fewshot import archive, fsutil, store
 from fewshot.archive import export_task, import_task
 from fewshot.embedders import DEFAULT_SPEC
 from fewshot.images import image_id
@@ -342,18 +342,44 @@ def test_an_import_with_too_long_a_description_is_refused(ws):
 
 
 # ---- failures ------------------------------------------------------------
-def test_import_cleans_up_on_failure(ws, monkeypatch):
-    """If writing the new task fails, its folder is removed."""
+@pytest.mark.parametrize("where", ["unpacking", "building"])
+def test_import_cleans_up_on_failure(ws, monkeypatch, where):
+    """If unpacking the images or writing the new task fails, what it made is removed."""
     red_green_task(ws)
     buf, _ = _export(ws)
 
     def broken(*_args, **_kw):
         raise OSError("disk full")
 
-    monkeypatch.setattr(store.Task, "_store_image", broken)
+    if where == "unpacking":
+        monkeypatch.setattr(archive._blobs, "store_image", broken)  # pylint: disable=protected-access
+    else:
+        monkeypatch.setattr(store.Task, "_add_file", broken)
     with pytest.raises(OSError, match="disk full"):
         import_task(ws, buf, name="copy")
-    assert not (ws.root / "tasks" / "copy").exists()
+    assert [p.name for p in (ws.root / "tasks").iterdir()] == ["t"]
+
+
+def test_import_reads_its_images_before_taking_the_workspace_lock(ws, monkeypatch):
+    """The images are read, checked and stored before the task is built, so the build, which holds
+    the workspace lock (keeping a waiting prune, and every change behind it, waiting), only links
+    them in; they end up shared with the image store, and the unpacked copies are gone."""
+    red_green_task(ws)
+    buf, _ = _export(ws)
+    real = archive._read_member  # pylint: disable=protected-access
+    locked: list[int] = []
+
+    def reading(z, info, limit=None):
+        locked.append(getattr(fsutil._held, "count", 0))  # pylint: disable=protected-access
+        return real(z, info, limit)
+
+    monkeypatch.setattr(archive, "_read_member", reading)
+    t = import_task(ws, buf, name="copy")
+    assert locked
+    assert not any(locked)
+    assert sorted(p.name for p in (ws.root / "tasks").iterdir()) == ["copy", "t"]
+    for e in t.config.examples:
+        assert (t.path / e.file).stat().st_nlink == 3  # the store's copy, this task's and t's
 
 
 def test_failed_import_leaves_nothing(ws, monkeypatch):

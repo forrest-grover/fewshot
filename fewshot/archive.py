@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import shutil
 import struct
 import uuid
 import zipfile
@@ -13,7 +15,9 @@ from typing import IO, Any
 
 from pydantic import ValidationError
 
+from . import blobs as _blobs
 from .embedders import check_embedder, spec_media
+from .fsutil import dir_lock, fsync_dir
 from .images import image_id
 from .media import AUDIO_EXTS, NOUN, media_ext
 from .models import ClassDef, TaskConfig
@@ -90,6 +94,8 @@ def import_task(ws: Workspace, src: IO[bytes] | Path, name: str | None = None,  
     anything is written and raises to refuse it: by default ``check_embedder``, which loads the
     model (``ValueError`` if it can't be); the server passes one that also applies its model
     allowlist. ``embedder`` replaces the exported embedder (e.g. one this server doesn't allow).
+    The images are unpacked into a hidden folder before the task is built from them, so the build,
+    which holds the workspace lock, is quick however large the import (see ``cache.prune_unused``).
     Raises ``ValueError`` if the zip isn't a valid export, its embedder can't be loaded, or the
     name is bad or taken.
     """
@@ -102,17 +108,43 @@ def import_task(ws: Workspace, src: IO[bytes] | Path, name: str | None = None,  
             cfg, images = _read_export(z, embedder)
             (embedder_ok or check_embedder)(cfg.embedder)
             cfg = cfg.model_copy(update={"name": name or cfg.name, "uid": uuid.uuid4().hex, "revision": 0})
-
-            def checked() -> Iterator[tuple[str, bytes]]:
-                for e in [*cfg.examples, *cfg.inbox]:
-                    data = _read_member(z, images[e.file])
-                    if not image_id(data).startswith(e.id):  # not the bytes checked before
-                        raise ValueError(f"Not a valid task export: {e.file} changed while importing")
-                    yield e.file, data
-
-            return ws.build_task(cfg, checked())
+            with _staging(ws.root / "tasks") as stage:
+                return ws.build_task(cfg, _stage_images(ws, z, cfg, images, stage))
     except zipfile.BadZipFile as e:
         raise ValueError(f"Not a task export: {e}") from None
+
+
+@contextlib.contextmanager
+def _staging(tasks: Path) -> Iterator[Path]:
+    """A hidden folder in ``tasks`` to unpack an import into, locked (``dir_lock``) so ``gc``
+    doesn't take it for a crash's leftover however long it takes, and removed afterwards (by
+    ``gc``, after a crash)."""
+    stage = tasks / f".tmp-{uuid.uuid4().hex}"
+    stage.mkdir()
+    try:
+        with dir_lock(stage):
+            yield stage
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _stage_images(ws: Workspace, z: zipfile.ZipFile, cfg: TaskConfig, images: dict[str, zipfile.ZipInfo],
+                  stage: Path) -> list[tuple[str, Path]]:
+    """Store each image of ``cfg`` from zip ``z`` in folder ``stage`` (and the shared image store),
+    checking again that it hashes to its id, so building the task (with the workspace lock held,
+    keeping a waiting ``cache prune``, and every change behind it, waiting) only links them in;
+    returns the ``(file, source)`` to build it from."""
+    files: list[tuple[str, Path]] = []
+    unsynced: set[Path] = set()
+    for e in [*cfg.examples, *cfg.inbox]:
+        data = _read_member(z, images[e.file])
+        if not image_id(data).startswith(e.id):  # not the bytes checked before
+            raise ValueError(f"Not a valid task export: {e.file} changed while importing")
+        _blobs.store_image(stage, e.file, data, ws.blobs, unsynced)
+        files.append((e.file, stage / e.file))
+    for folder in unsynced - {stage / "images"}:  # the shared store's: the task syncs its own
+        fsync_dir(folder)
+    return files
 
 
 def _central_directory(f: IO[bytes]) -> tuple[int, int] | None:
