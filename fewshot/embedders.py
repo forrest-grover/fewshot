@@ -46,38 +46,38 @@ class EmbedderInfo:
     media: str = "image"  # what a task with this embedder holds: "image" or "audio"
 
 
-# Presets shown in the UI/CLI. Any valid spec string also works. Accuracy notes come from the
-# all-classes benchmark over six datasets of docs/models.md (GDA classifier, 3 seeds).
+# Presets shown in the UI/CLI. Any valid spec string also works. The notes say what each model
+# takes and needs, not how it scores: `fewshot compare` measures that on a task's own examples.
 PRESETS: list[EmbedderInfo] = [
     EmbedderInfo(
         "openclip:PE-Core-B-16@meta",
         "PE Core B/16 (Meta)",
         True,
-        "Default. Fast and accurate. Supports text descriptions.",
+        "Default. Supports text descriptions.",
     ),
     EmbedderInfo(
         "openclip:PE-Core-L-14-336@meta",
         "PE Core L/14, 336 px (Meta)",
         True,
-        "Most accurate. About 4x slower than PE Core B/16. Supports text descriptions.",
+        "Large. Supports text descriptions.",
     ),
     EmbedderInfo(
         "openclip:ViT-B-16-SigLIP2-256@webli",
         "SigLIP 2 B/16, 256 px (WebLI)",
         True,
-        "Close to PE Core B/16. Reads descriptions in many languages. Needs `pip install transformers`.",
+        "Reads descriptions in many languages. Needs `pip install transformers`.",
     ),
     EmbedderInfo(
         "openclip:ViT-B-32@laion2b_s34b_b79k",
         "CLIP ViT-B/32 (LAION-2B)",
         True,
-        "Smallest download. Less accurate than PE Core B/16.",
+        "Smallest download. Supports text descriptions.",
     ),
     EmbedderInfo(
         "timm:vit_small_patch14_dinov2.lvd142m",
         "DINOv2 ViT-S/14",
         False,
-        "Image-only, small. Can suit images unlike web photos.",
+        "Image-only, small.",
     ),
     EmbedderInfo(
         "timm:vit_large_patch14_dinov2.lvd142m",
@@ -96,7 +96,7 @@ PRESETS: list[EmbedderInfo] = [
         "whisper:openai/whisper-small",
         "Whisper small encoder (OpenAI)",
         False,
-        "Audio: spoken words and voices. No text descriptions. Weak on other sounds.",
+        "Audio: spoken words and voices. No text descriptions.",
         "audio",
     ),
 ]

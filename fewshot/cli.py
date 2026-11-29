@@ -139,7 +139,7 @@ def main() -> None:
 # ---- tasks ----------------------------------------------------------------------
 @app.command(rich_help_panel="Tasks", epilog=examples("fewshot models", "fewshot models --json"))
 def models(as_json: bool = JSON_OPT) -> None:
-    """List the preset embedders (any openclip: or timm: spec works too)."""
+    """List the preset embedders (any openclip:, timm:, clap: or whisper: spec works)."""
     if as_json:
         _echo_json([p.__dict__ for p in PRESETS])
         return

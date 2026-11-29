@@ -5,6 +5,7 @@
 ### Documentation
 
 - The README is a short front page: install, a worked Quickstart, one example per interface and the model presets. Reference material moved to `docs/`: the CLI, labelling and the web UI, the Python library and client, the REST API (routes, errors and the status policy, concurrent edits, the compatibility policy), models and classifiers with the benchmark protocol, audio, deploying, the workspace, and development with dependency pinning. Earlier entries that cite README sections refer to these pages. The docs give no accuracy or speed figures; `fewshot bench` and `fewshot compare` measure them on your own data.
+- **Changed:** the preset notes (`fewshot models`, `/api/models`, the UI's model menus) say what each model takes and needs, without accuracy or speed claims. `fewshot -h` says `clap:` and `whisper:` specs work as well as `openclip:` and `timm:`.
 
 ### Audio
 
