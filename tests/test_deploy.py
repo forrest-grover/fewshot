@@ -105,7 +105,8 @@ def test_watch_once_sorts_and_logs(run, task, tmp_path):
     (inbox / "broken.png").write_bytes(b"not an image")
     (inbox / "empty.png").write_bytes(b"")  # still being written: waits
     r = run("watch", task, inbox, "--out", out, "--once")
-    assert r.exit_code == 0, r.output
+    assert r.exit_code == 1, r.output  # one file went to _error
+    assert "1 of 3 images could not be read or moved" in r.output
     assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*.png")) == [
         "_error/broken.png", "blue/b.png", "red/r.png"]
     assert [p.name for p in inbox.iterdir()] == ["empty.png"]
@@ -226,7 +227,7 @@ def test_watch_survives_files_that_vanish(run, task, tmp_path, monkeypatch):
 
     monkeypatch.setattr("fewshot.cli_predict.shutil.move", move)
     r = run("watch", task, inbox, "--out", out, "--once")
-    assert r.exit_code == 0, r.output
+    assert r.exit_code == 1, r.output  # one file couldn't be moved
     assert "b.png: No such file" in r.output
     assert (out / "red" / "r.png").exists()
     assert len((out / "predictions.jsonl").read_text().splitlines()) == 1

@@ -25,6 +25,7 @@ from .cli_common import (
     fail_on,
     get_task,
     make_pipeline,
+    note,
     one_format,
     progress,
     say,
@@ -227,6 +228,18 @@ def _bench_runs(specs: list[str], classifiers: list[str], shots: list[int], text
                     yield e, c, s, tt
 
 
+def _bench_skips(specs: list[str], shots: list[int], text_template: str | None, names: bool) -> None:
+    """Warn of what ``_bench_runs`` leaves out or ignores: text options for embedders without a text
+    encoder, and 0-shot runs without text to classify by."""
+    for e in specs:
+        text = spec_supports_text(e)
+        if not text and (text_template or names):
+            note(f"{e} has no text encoder: --text-template and --names are ignored for it")
+        if 0 in shots and not (text and text_template):
+            note(f"Skipping the 0-shot runs of {e}: they need "
+                 + ("--text-template" if text else "an embedder with text (CLIP) and --text-template"))
+
+
 def _bench_one(pipe: Pipeline, folder: Path, run: tuple[str, str, int, str | None],
                opts: dict[str, Any]) -> dict[str, Any]:
     # evaluate imports the torch-backed pipeline; importing it lazily keeps `fewshot --help` fast.
@@ -295,9 +308,10 @@ def bench(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
     pipe = make_pipeline(workspace(root, create=True))
     opts = {"way": way, "query": query, "episodes": episodes, "flip": flip, "seed": seed, "names": names}
     template = "\n".join(text_template) if text_template else None
+    specs, shot_list = embedder or [DEFAULT_SPEC], [*(shots or []), *(shot or [])] or [1, 5]
+    _bench_skips(specs, shot_list, template, names)
     results = []
-    for n, run in enumerate(_bench_runs(embedder or [DEFAULT_SPEC], classifier, [*(shots or []), *(shot or [])]
-                                        or [1, 5], template)):
+    for n, run in enumerate(_bench_runs(specs, classifier, shot_list, template)):
         r = _bench_one(pipe, folder, run, opts)
         results.append(r)
         if fmt == "jsonl":
@@ -306,5 +320,7 @@ def bench(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
             write_csv(BENCH_FIELDS, [[r[k] for k in BENCH_FIELDS]], with_header=n == 0)
         elif fmt == "text":
             typer.echo(_bench_row(r))
+    if not results:
+        fail("Nothing to run: 0-shot runs need an embedder with text (CLIP) and --text-template")
     if fmt == "json":
         echo_json(results)

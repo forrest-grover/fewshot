@@ -5,6 +5,7 @@ import socket
 import threading
 import time
 from typing import ClassVar
+from unittest import mock
 
 import pytest
 import uvicorn
@@ -150,7 +151,7 @@ def test_client_sends_many_images_in_batches(server, monkeypatch):
     assert fs.predict("batched", []) == []
     inbox = fs.add_to_inbox("batched", [(f"u{i}.png", png(RED, noise=15, seed=20 + i)) for i in range(3)])
     assert (len(inbox["added"]), inbox["unchanged"]) == (3, [])
-    with pytest.raises(ValueError, match="No images given"):
+    with pytest.raises(BadRequestError, match="No images given"):  # a FewshotError, as every error is
         fs.add_to_inbox("batched", [])
     again = fs.add_examples("batched", "red", [(f"r{i}.png", png(RED, noise=15, seed=i)) for i in range(3)])
     assert (again["added"], len(again["unchanged"]), again["moved"]) == ([], 3, [])  # combined over 2 batches
@@ -376,6 +377,86 @@ def test_a_proxys_413_for_several_images_stops_the_upload(server, monkeypatch):
     with pytest.raises(ApiError) as e:
         fs.add_examples("t", "red", [("a.png", png(RED, seed=1)), ("b.png", png(RED, seed=2))])
     assert (e.value.status, e.value.code) == (413, "HTTP_413")  # no problem body: no server code
+    with pytest.raises(ApiError) as e:
+        fs.predict("t", [("a.png", png(RED, seed=1)), ("b.png", png(RED, seed=2))])
+    assert (e.value.status, e.value.code) == (413, "HTTP_413")
+
+
+def test_predictions_larger_than_the_server_said_are_sent_again_in_halves(small_server):
+    """predict sends a batch the server finds too large again in halves, keeping the results of
+    the batches before; an image too large on its own gets a failed prediction."""
+    fs = Client(small_server, token="secret-0123456789")
+    fs.create_task("t", embedder="fake:color")
+    fs.add_examples("t", "red", [("r.png", png(RED, seed=1))])
+    fs.add_examples("t", "blue", [("b.png", png(BLUE, seed=1))])
+    fs._batch_bytes = 1024 * 1024  # pylint: disable=protected-access  # more than the server takes
+    images = [(f"{i}.png", png(RED if i % 2 else BLUE, size=90, noise=60, seed=i)) for i in range(4)]
+    preds = fs.predict("t", [*images, ("huge.png", b"x" * (100 * 1024))])
+    assert [p["label"] for p in preds] == ["blue", "red", "blue", "red", None]
+    assert ([p["file"] for p in preds], preds[4]["error"] is not None) == (["0.png", "1.png", "2.png", "3.png",
+                                                                            "huge.png"], True)
+    with pytest.raises(NotFoundError):
+        fs.predict("nope", images[:1])
+
+
+def test_file_objects_are_measured_to_batch_them(tmp_path):
+    """A file object that can seek counts the bytes left in it, so batches fit the server's
+    limit; one that can't (or is closed) counts as 0."""
+    import io  # pylint: disable=import-outside-toplevel
+    f = io.BytesIO(b"x" * 10)
+    f.read(4)
+    assert [len(b) for b in _batches([f, f, f], max_bytes=15)] == [2, 1]
+    assert f.tell() == 4  # left where it was
+    path = tmp_path / "a.bin"
+    path.write_bytes(b"x" * 10)
+    with open(path, "rb") as g:
+        assert [len(b) for b in _batches([g, g], max_bytes=15)] == [1, 1]
+
+    class Stream:  # pylint: disable=too-few-public-methods
+        """Only read()."""
+
+        def read(self):
+            """No bytes."""
+            return b""
+
+    closed = io.BytesIO(b"x" * 10)
+    closed.close()
+    unseekable = mock.Mock(spec=["read", "seekable"], seekable=lambda: False)
+    assert [len(b) for b in _batches([Stream(), closed, unseekable], max_bytes=1)] == [3]
+
+
+def test_a_wrong_number_of_predictions_is_an_error(monkeypatch):
+    """A server answering with fewer predictions than images sent (or no list) raises a
+    FewshotError, not a bare StopIteration."""
+    fs = Client()
+    monkeypatch.setattr(Client, "batch_bytes", lambda self: 10**9)
+    answers: list[object] = [[], {"detail": "?"}]
+    for answer in answers:
+        monkeypatch.setattr(fs, "request", lambda *a, answer=answer, **k: answer)
+        with pytest.raises(FewshotError, match="predictions for 2 images"):
+            fs.predict("t", [b"a", b"b"])
+
+
+def test_predictions_name_files_by_the_path_given(server, tmp_path):
+    """``file`` is the path given, for a readable file as for one that can't be read."""
+    fs = Client(server, token="secret-0123456789")
+    fs.create_task("t", embedder="fake:color")
+    good = tmp_path / "r.png"
+    good.write_bytes(png(RED, seed=1))
+    fs.add_examples("t", "red", [good])
+    preds = fs.predict("t", [good, str(good), tmp_path / "missing.png", ("q.png", png(RED, seed=3))])
+    assert [p["file"] for p in preds] == [str(good), str(good), str(tmp_path / "missing.png"), "q.png"]
+
+
+def test_an_address_without_a_scheme_is_refused(monkeypatch):
+    """Client("127.0.0.1:8000") says the address needs http:// or https://, rather than failing to
+    connect later; FEWSHOT_URL is checked the same way."""
+    with pytest.raises(FewshotError, match="isn't an http:// or https:// URL"):
+        Client("127.0.0.1:8000")
+    monkeypatch.setenv("FEWSHOT_URL", "gpu-box:8000")
+    with pytest.raises(FewshotError, match="'gpu-box:8000'"):
+        Client()
+    assert Client("HTTPS://gpu-box").url == "HTTPS://gpu-box"
 
 
 def test_names_that_arent_utf8_are_sent():

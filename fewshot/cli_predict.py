@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import shutil
 import sys
 import time
@@ -42,6 +43,7 @@ from .cli_common import echo_json as _echo_json
 from .cli_common import error_text as _error_text
 from .cli_common import expand as _expand
 from .fetch import is_url
+from .folders import readable_name
 from .store import Workspace
 
 if TYPE_CHECKING:
@@ -72,7 +74,8 @@ def predict(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     as_jsonl: bool = typer.Option(False, "--jsonl", help="Print one JSON object per image as each batch finishes"),
     as_csv: bool = typer.Option(False, "--csv", help="Print CSV: one row per image"),
     top: int = typer.Option(3, min=1, help="Scores to show per image (and to include, with --json/--jsonl)"),
-    evidence: int = typer.Option(0, min=0, max=20, help="Also show this many of the most similar labelled examples"),
+    evidence: int = typer.Option(0, min=0, max=20, help="Also show this many of the most similar labelled examples "
+                                                        "(with --csv, in an evidence column: id:label:similarity;...)"),
     revision: int | None = typer.Option(None, help="Use this earlier version of the task (one kept for undo)"),
     root: Path | None = ROOT_OPT,
 ) -> None:
@@ -106,7 +109,7 @@ def predict(  # pylint: disable=too-many-arguments,too-many-positional-arguments
                 files += part
                 collected += preds
             else:
-                _output_predictions(part, preds, fmt, top, header=done == 0)
+                _output_predictions(part, preds, fmt, top, header=done == 0, evidence=evidence > 0)
             done += len(part)
             update(done, len(named) if from_file is None else None)
     if not done:
@@ -135,8 +138,8 @@ def _listed(from_file: Path, media: str = "image") -> Iterator[Source]:
 
 def _named_in(lines: Iterable[str], media: str = "image") -> Iterator[Source]:
     for raw in lines:
-        line = raw.strip()
-        if not line:
+        line = raw.rstrip("\r\n")  # only the line ending: a file name may start or end with spaces
+        if not line.strip():
             continue
         if is_url(line):
             yield line
@@ -146,21 +149,41 @@ def _named_in(lines: Iterable[str], media: str = "image") -> Iterator[Source]:
             yield Path(line)
 
 
-def _output_predictions(files: list[Source], preds: list[Prediction], fmt: str, top: int, header: bool = True) -> None:
-    """Print predictions as JSON, JSON lines, CSV (with a ``header`` row) or text."""
+def _output_predictions(files: list[Source], preds: list[Prediction], fmt: str, top: int,  # pylint: disable=too-many-arguments,too-many-positional-arguments
+                        header: bool = True, evidence: bool = False) -> None:
+    """Print predictions as JSON, JSON lines, CSV (with a ``header`` row, and with ``evidence``
+    an evidence column) or text."""
     if fmt == "json":
-        _echo_json([{"file": str(f), **p.to_dict()} for f, p in zip(files, preds, strict=True)])
+        _echo_json([{"file": _shown(f), **p.to_dict()} for f, p in zip(files, preds, strict=True)])
     elif fmt == "jsonl":
         for f, p in zip(files, preds, strict=True):
-            typer.echo(json.dumps({"file": str(f), **p.to_dict()}))
+            typer.echo(json.dumps({"file": _shown(f), **p.to_dict()}))
     elif fmt == "csv":
-        write_csv(["file", "label", "labels", "top_label", "confidence", "similarity", "rejected", "error", "scores"],
-                  [[str(f), p.label or "", ";".join(p.labels), p.top_label, f"{p.confidence:.4f}",
-                    f"{p.similarity:.4f}", p.rejected, p.error or "",
-                    ";".join(f"{c}={v:.4f}" for c, v in list(p.scores.items())[:top])]
-                   for f, p in zip(files, preds, strict=True)], header)
+        columns = ["file", "label", "labels", "top_label", "confidence", "similarity", "rejected", "error", "scores"]
+        write_csv(columns + ["evidence"] * evidence,
+                  [_csv_row(f, p, top, evidence) for f, p in zip(files, preds, strict=True)], header)
     else:
         _print_predictions(files, preds, top)
+
+
+def _csv_row(f: Source, p: Prediction, top: int, evidence: bool) -> list[object]:
+    """One CSV row. An unreadable image's top label, confidence and similarity are empty, as they
+    are null in JSON; the evidence column has ``id:label:similarity`` per example, ;-separated."""
+    unread = p.error is not None
+    row: list[object] = [_shown(f), p.label or "", ";".join(p.labels), "" if unread else p.top_label,
+                         "" if unread else f"{p.confidence:.4f}", "" if unread else f"{p.similarity:.4f}",
+                         p.rejected, p.error or "", ";".join(f"{c}={v:.4f}" for c, v in list(p.scores.items())[:top])]
+    if evidence:
+        row.append(";".join(f"{e['id']}:{e['label']}:{e['similarity']:.4f}" for e in p.evidence))
+    return row
+
+
+def _shown(f: Source) -> str:
+    """A file or URL as output names it, as valid Unicode: a file name that isn't UTF-8 is read
+    one path component at a time by ``folders.readable_name``, as the library reads a ``source``."""
+    if isinstance(f, str):
+        return readable_name(f)
+    return os.sep.join(readable_name(part) for part in str(f).split(os.sep))
 
 
 def _loaded(files: list[Source]) -> list[services.Blob]:
@@ -197,8 +220,9 @@ WATCH_MAX_BACKOFF = 300.0  # longest wait before trying again to move a file tha
 
     A file is handled once its size has stayed the same for one interval (so half-copied files
     wait); one that can't be read yet is retried until it is {WATCH_SETTLE:g} seconds old, then goes to
-    _error. The task is re-read every time, so labelling more examples improves the sorting as it
-    runs. Ctrl-C stops it.""", epilog=examples(
+    _error. The task is re-read for each batch of files, so labelling more examples improves the
+    sorting as it runs. With --once, exits 1 if any file went to _error or couldn't be moved.
+    Ctrl-C stops it.""", epilog=examples(
     "fewshot watch pets ./incoming --out ./sorted",
     "fewshot watch pets ./incoming --out ./sorted --copy --once --min-confidence 0.8"))
 def watch(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals  # one per CLI option
@@ -223,6 +247,7 @@ def watch(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
     last: dict[Path, int] = {}  # files seen in the last look, and their sizes
     done: set[Path] = set()  # with --copy, files already copied
     retry = Backoff(interval)
+    failed = 0  # with --once, files that went to _error or couldn't be moved
     try:
         while True:
             sizes = _sizes(folder, media)
@@ -231,8 +256,9 @@ def watch(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
             last, done = sizes, done & sizes.keys()  # forget files that went away
             retry.keep(sizes.keys())
             try:
-                done |= _sort_files(ws, pipe, name, ready, out, copy, min_confidence,
-                                    settle=0 if once else WATCH_SETTLE, retry=retry) if ready else set()
+                handled, failed = _sort_files(ws, pipe, name, ready, out, copy, min_confidence,
+                                              settle=0 if once else WATCH_SETTLE, retry=retry) if ready else (set(), 0)
+                done |= handled
             except NotReady as e:  # the task can't predict yet (no examples): wait for some
                 if once:
                     fail_on(e, name)
@@ -240,10 +266,13 @@ def watch(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
             except ValueError as e:  # can't ever predict as set up (a bad device, a model that won't load)
                 fail_on(e, name)
             if once:
-                return
+                break
             time.sleep(interval)
     except KeyboardInterrupt:
         say("Stopped")
+        return
+    if failed:  # --once: as predict does, a partial failure exits 1
+        fail(f"{failed} of {things(media, len(ready))} could not be read or moved")
 
 
 class Backoff:
@@ -287,18 +316,19 @@ def _sizes(folder: Path, media: str = "image") -> dict[Path, int]:
 
 
 def _sort_files(ws: Workspace, pipe: Pipeline, name: str, files: list[Path], out: Path,  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-                copy: bool, min_confidence: float | None, settle: float, retry: Backoff) -> set[Path]:
+                copy: bool, min_confidence: float | None, settle: float, retry: Backoff) -> tuple[set[Path], int]:
     """Classify ``files`` with the task's current version and move (or copy) each into its folder
     under ``out``, appending a JSON line per file to ``out/predictions.jsonl``. Returns the files
-    handled. An unreadable file changed less than ``settle`` seconds ago may still be arriving and
-    is left for next time; a file that can't be moved is noted in ``retry``, to wait before trying
-    again. Raises ``NotReady`` if the task can't predict yet (no examples), and ``ValueError``
-    if it can't predict as set up."""
+    handled, and how many went to _error or couldn't be moved. An unreadable file changed less
+    than ``settle`` seconds ago may still be arriving and is left for next time; a file that
+    can't be moved is noted in ``retry``, to wait before trying again. Raises ``NotReady`` if the
+    task can't predict yet (no examples), and ``ValueError`` if it can't predict as set up."""
     try:
         preds = pipe.predict(ws.get(name), files)
     except KeyError:
         fail(f"Task {name!r} is gone (renamed or deleted); stopping")
     handled = set()
+    failed = 0
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "predictions.jsonl", "a", encoding="utf-8") as log:
         for f, p in zip(files, preds, strict=True):
@@ -308,13 +338,15 @@ def _sort_files(ws: Workspace, pipe: Pipeline, name: str, files: list[Path], out
                 dest = _place(f, out / _folder_for(p, min_confidence), copy)
             except OSError as e:  # removed meanwhile, or the destination can't be written
                 typer.secho(f"{f.name}: {e}; trying again in {retry.failed(f):g} s", fg="yellow", err=True)
+                failed += 1
                 continue
+            failed += p.error is not None
             retry.succeeded(f)
             handled.add(f)
-            log.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "file": str(f), "to": str(dest),
+            log.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "file": _shown(f), "to": _shown(dest),
                                   "task": name, **p.to_dict()}) + "\n")
             typer.echo(f"{f.name} -> {dest.parent.name}")
-    return handled
+    return handled, failed
 
 
 WATCH_RESERVED = {"_unknown", "_error", "predictions.jsonl"}  # watch's own names in OUT

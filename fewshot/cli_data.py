@@ -169,7 +169,7 @@ def inbox_add(name: str = TASK_ARG, paths: list[str] = IMAGES_ARG, strict: bool 
     with progress("Adding to the inbox") as update:
         result = services.add_to_inbox(t, blobs(files, update))
     skipped, failed = report_failed(result)
-    new = sum(x.id not in waiting for x in result.added)
+    new = len({x.id for x in result.added} - waiting)  # an image given twice is added once
     o = Outcome(new, Counter(), len(skipped) + len(result.added) - new, len(failed))
     if new:
         there = f", skipped {o.skipped} labelled or waiting already" if o.skipped else ""

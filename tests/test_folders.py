@@ -66,3 +66,11 @@ def test_import_folder_reports_images_left_out_and_moved(ws, tmp_path):
     assert [(ex.label, was) for ex, was in r.moved] == [("blue", "red")]
     assert [f for f, _ in r.errors] == [str(tmp_path / "blue" / "bad.png")]
     assert t.config.revision == before + 1
+
+
+def test_a_folder_gone_while_walking_is_left_out(tmp_path, monkeypatch):
+    """A subfolder removed between being listed and being looked at is skipped, not an error."""
+    write_images(tmp_path / "a", RED, 1)
+    walked = [(str(tmp_path / "gone"), ["sub"], ["x.png"]), (str(tmp_path / "a"), [], ["0.png"])]
+    monkeypatch.setattr("fewshot.folders.os.walk", lambda folder, followlinks: iter(walked))
+    assert image_files(tmp_path, recursive=True) == [tmp_path / "a" / "0.png"]

@@ -51,6 +51,6 @@ for p in fs.predict("pets", ["new.jpg"], top_k=3):
 report = fs.evaluate("pets", timeout=600)   # starts a background job and waits for it
 ```
 
-The client splits large uploads to fit the server's limits, and adding the same images twice changes nothing. Methods return `TypedDict`s that mirror the API's schemas. `start_evaluate` and `start_compare` return a `Job` you can poll, wait on or cancel.
+The client splits large uploads and predictions to fit the server's limits, and adding the same images twice changes nothing. A prediction's `file` is the path you gave, or the file name of a file object or `(name, bytes)` pair. The address must start with `http://` or `https://`. Methods return `TypedDict`s that mirror the API's schemas. `start_evaluate` and `start_compare` return a `Job` you can poll, wait on or cancel.
 
 Errors raise subclasses of `fewshot.client.FewshotError`. Those from the server are `ApiError`s, with a subclass for most statuses, such as `NotFoundError` for 404, `ConflictError` for 409 and `ValidationError` for 422. Each has the server's stable `.code` from the [error codes](api.md#errors), its `.detail`, and the rest of the problem in `.fields`.

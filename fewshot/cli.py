@@ -123,18 +123,38 @@ def run_command(  # pylint: disable=too-many-arguments  # one per root option
 def main() -> None:
     """Entry point of the ``fewshot`` command: the CLI, with file system errors (an unreadable
     workspace, a full disk) reported as an error message rather than a traceback, and Ctrl-C as
-    "Interrupted" with status 130."""
+    "Interrupted" with status 130. Output that can't be written (``> /dev/full``) is such an
+    error too, and a reader that went away (``| head``) exits 1 quietly."""
     try:
-        app()
+        try:
+            app()
+        finally:
+            sys.stdout.flush()  # here, not at exit, where a failure is only "Exception ignored"
     except OSError as e:
         if FLAGS.debug:
             raise
+        if not _stdout_works():
+            if isinstance(e, BrokenPipeError):
+                sys.exit(FAILED)
+            e.filename = e.filename or "stdout"
         where = f"{e.filename}: " if e.filename else ""
         typer.secho(f"Error: {where}{e.strerror or e}", fg="red", err=True)
         sys.exit(FAILED)
     except KeyboardInterrupt:  # outside any command (each command reports its own)
         typer.echo("\nInterrupted", err=True)
         sys.exit(130)
+
+
+def _stdout_works() -> bool:
+    """Whether stdout can still be written (what is buffered is flushed). If not, it is pointed
+    at the null device, so the buffered output isn't tried again, and failing again, at exit."""
+    try:
+        sys.stdout.flush()
+        return True
+    except OSError:
+        with contextlib.suppress(OSError):  # not a file (as in tests): nothing is flushed at exit
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return False
 
 
 # ---- tasks ----------------------------------------------------------------------
@@ -412,8 +432,8 @@ def redo(name: str = TASK_ARG, root: Path | None = ROOT_OPT) -> None:
 @app.command(rich_help_panel="Tasks", epilog=examples("fewshot export pets pets.zip",
                                                       "fewshot export pets - | ssh server fewshot import-task -"))
 def export(name: str = TASK_ARG,
-           file: Path = typer.Argument(..., metavar="ZIP", help="The zip file to write; '-' for stdout",
-                                       show_default=False),
+           file_arg: str = typer.Argument(..., metavar="ZIP", help="The zip file to write; '-' for stdout",
+                                          show_default=False),
            root: Path | None = ROOT_OPT) -> None:
     """Save a task (settings, classes, labels, inbox and images) as a zip.
 
@@ -424,17 +444,18 @@ def export(name: str = TASK_ARG,
 
     ws = workspace(root)
     get_task(root, name)
-    if str(file) == "-":
+    file = Path(file_arg)
+    if file_arg == "-":
         if cli_common.stdout_is_terminal():
             fail("Refusing to write a zip to the terminal; redirect it, e.g. `fewshot export TASK - > task.zip`")
         sys.stdout.flush()
         n, skipped = export_task(ws, name, sys.stdout.buffer)
         sys.stdout.buffer.flush()
     else:
-        if file.is_dir() or not file.name:
+        if file.is_dir() or not file.name or file_arg.endswith(("/", os.sep)):  # Path drops a trailing /
             usage(f"{file} is a folder; give the zip file's name, e.g. {file / (name + '.zip')}")
         n, skipped = _export_to(ws, name, file, export_task)
-    say(f"Exported {name} ({n} examples) to {'stdout' if str(file) == '-' else file}")
+    say(f"Exported {name} ({n} examples) to {'stdout' if file_arg == '-' else file}")
     if skipped:
         fail(f"Left out {skipped} of {n + skipped} examples: their image files are missing")
 

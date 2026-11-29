@@ -967,13 +967,12 @@ def check_params(name: str, params: dict[str, Any]) -> None:
     """
     if name not in CLASSIFIERS:
         raise ValueError(f"Unknown classifier {name!r}; choose from {sorted(CLASSIFIERS)}")
-    defaults = {
-        p.name: p.default for p in inspect.signature(CLASSIFIERS[name].__init__).parameters.values()
-        if p.default is not inspect.Parameter.empty
-    }
+    defaults = {p.name: p.default for p in inspect.signature(CLASSIFIERS[name].__init__).parameters.values()
+                if p.default is not inspect.Parameter.empty}
     for key, value in params.items():
-        if key not in defaults:
-            raise ValueError(f"Unknown parameter {key!r} for {name}; choose from {sorted(defaults)}")
+        if key not in defaults:  # task settings (SETTING_MAX) are accepted, but have options of their own
+            raise ValueError(f"Unknown parameter {key!r} for {name}; "
+                             f"choose from {sorted(defaults.keys() - SETTING_MAX)}")
         what = f"task setting {key!r}" if key in SETTING_MAX else f"{name} parameter {key!r}"
         want_int = isinstance(defaults[key], int)
         kind = numbers.Integral if want_int else numbers.Real

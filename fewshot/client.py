@@ -310,7 +310,20 @@ def _size(img: Any) -> int:
     if _is_pil(img):
         w, h = img.size
         return int(w * h * 3)
-    return 0  # a file object: not known without reading it
+    return _left(img)
+
+
+def _left(f: Any) -> int:
+    """The bytes left to read in file object ``f`` if it can seek, else 0 (not known without reading it)."""
+    try:
+        if not f.seekable():
+            return 0
+        here = f.tell()
+        end = f.seek(0, os.SEEK_END)
+        f.seek(here)
+    except (AttributeError, OSError, ValueError):  # not a whole file object, or closed
+        return 0
+    return max(int(end) - int(here), 0)
 
 
 def _refusal(e: ApiError, part: Sequence[tuple[str, bytes]]) -> list[dict[str, Any]]:
@@ -371,6 +384,11 @@ def _read(batch: Sequence[Any], start: int = 0) -> tuple[list[tuple[str, bytes]]
             except OSError as e:
                 unread.append((i, name, e.strerror or str(e)))
     return loaded, unread
+
+
+def _given(img: Any, p: Prediction) -> Prediction:
+    """``p`` with ``file`` the path given, as valid Unicode, if ``img`` is a path."""
+    return cast(Prediction, {**p, "file": _text(str(img))}) if isinstance(img, str | Path) else p
 
 
 def _failed(file: str, error: str) -> Prediction:
@@ -464,6 +482,9 @@ class Client:  # pylint: disable=too-many-public-methods  # one method per commo
 
     def __init__(self, url: str | None = None, token: str | None = None, timeout: float = 300) -> None:
         self.url = (url or os.environ.get(URL_ENV) or DEFAULT_URL).rstrip("/")
+        if not self.url.lower().startswith(("http://", "https://")):
+            raise FewshotError(f"{self.url!r} isn't an http:// or https:// URL; give the server's address "
+                               f"in full, e.g. {DEFAULT_URL}")
         self.token = token if token is not None else os.environ.get(TOKEN_ENV) or None
         self.timeout = timeout
         self._batch_bytes: int | None = None  # half the server's request limit, once asked
@@ -598,7 +619,7 @@ class Client:  # pylint: disable=too-many-public-methods  # one method per commo
                 first = out["errors"][0]
                 refused = BadRequestError(400, f"No image could be read: {first['file']}: {first['error']}",
                                           "NO_IMAGES_ADDED")
-            raise refused or ValueError("No images given")
+            raise refused or BadRequestError(400, "No images given", "NO_IMAGES_ADDED")
         return out
 
     def examples(self, task: str, *, label: str | None = None, tag: str | None = None, offset: int = 0,
@@ -650,8 +671,11 @@ class Client:  # pylint: disable=too-many-public-methods  # one method per commo
     def predict(self, task: str, images: Iterable[Image], *, top_k: int | None = None, evidence: int = 0,
                 revision: int | None = None) -> list[Prediction]:
         """Classify images; each result has ``label``, ``confidence``, ``scores``, ``revision``, in
-        the order given. An image that can't be read (here or by the server) has ``error`` set,
-        ``label``, ``top_label``, ``confidence`` and ``similarity`` None and ``scores`` empty.
+        the order given; ``file`` is the path given (else a file object's or pair's name, or
+        ``image-<i>``). An image that can't be read (here or by the server), or is larger than the
+        server takes, has ``error`` set, ``label``, ``top_label``, ``confidence`` and
+        ``similarity`` None and ``scores`` empty. A batch of several images the server finds too
+        large (its limit lower than it said) is sent again in halves.
 
         ``revision`` predicts with an earlier version of the task that the server still keeps.
         """
@@ -661,10 +685,31 @@ class Client:  # pylint: disable=too-many-public-methods  # one method per commo
         for batch in _batches(images, self.batch_bytes()):
             loaded, unread = _read(batch, start)
             start += len(batch)
-            preds = iter(self.request("POST", f"/tasks/{_seg(task)}/predict", params=params, files=loaded)
-                         if loaded else [])
+            preds = iter(self._predicted(task, params, loaded))
             errors = {i: _failed(name, why) for i, name, why in unread}
-            out += [errors[i] if i in errors else next(preds) for i in range(len(batch))]
+            out += [_given(img, errors[i] if i in errors else next(preds)) for i, img in enumerate(batch)]
+        return out
+
+    def _predicted(self, task: str, params: dict[str, Any], loaded: list[tuple[str, bytes]]) -> list[Prediction]:
+        """The server's predictions for ``loaded``, in order. A part of several images it finds too
+        large is sent again in halves; an image too large on its own gets a failed prediction."""
+        out: list[Prediction] = []
+        parts = [loaded] if loaded else []
+        while parts:
+            part = parts.pop(0)
+            try:
+                got = self.request("POST", f"/tasks/{_seg(task)}/predict", params=params, files=part)
+            except ApiError as e:
+                if e.status != 413 or (len(part) > 1 and e.code != "PAYLOAD_TOO_LARGE"):
+                    raise
+                if len(part) > 1:
+                    parts[:0] = [part[:len(part) // 2], part[len(part) // 2:]]
+                    continue
+                got = [_failed(part[0][0], e.detail)]
+            if not isinstance(got, list) or len(got) != len(part):
+                raise FewshotError(f"The server answered {len(got) if isinstance(got, list) else 'no list of'} "
+                                   f"predictions for {len(part)} images")
+            out += got
         return out
 
     def job(self, job_id: str) -> Job[Any]:

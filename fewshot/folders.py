@@ -50,12 +50,29 @@ def image_files(folder: Path, recursive: bool = False, media: str = "image") -> 
     """Image files (or with ``media`` "audio", audio files) in ``folder`` (and with ``recursive``
     its subfolders), sorted; hidden and system entries, and anything that isn't a file with an
     extension of that kind, are left out."""
-    if not recursive:
-        found = list(folder.iterdir())
-    else:
-        found = [p for p in folder.rglob("*") if not any(skipped(Path(part)) for part in p.relative_to(folder).parts)]
+    found = list(folder.iterdir()) if not recursive else _walk(folder)
     exts = MEDIA_EXTS[media]
     return sorted(f for f in found if f.suffix.lower() in exts and not skipped(f) and f.is_file())
+
+
+def _walk(folder: Path) -> list[Path]:
+    """Every entry but folders under ``folder``, in its subfolders too, symlinked ones included
+    (as an import follows a symlinked class folder), but each folder once, so a link to a folder
+    above it doesn't loop; hidden and system folders are left out."""
+    found: list[Path] = []
+    seen: set[tuple[int, int]] = set()
+    for here, dirs, files in os.walk(folder, followlinks=True):
+        try:
+            st = os.stat(here)
+        except OSError:  # gone since it was listed
+            st = None
+        if st is None or (st.st_dev, st.st_ino) in seen:
+            dirs.clear()
+            continue
+        seen.add((st.st_dev, st.st_ino))
+        dirs[:] = [d for d in dirs if not skipped(Path(d))]
+        found += [Path(here, f) for f in files]
+    return found
 
 
 def class_folders(folder: Path, shots: int | None = None, media: str = "image") -> dict[str, list[Path]]:

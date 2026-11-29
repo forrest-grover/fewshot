@@ -11,6 +11,7 @@ command line stays quick to start.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -251,14 +252,23 @@ def import_folder(task: Task, folder: Path, shots: int | None = None,
     class; hidden and system folders and files are skipped, see ``folders``) as examples of their
     folder's class, all in one undo step, however many classes there are. Images that can't be
     added (unreadable, or in a folder whose name can't be a class name) are reported by path, not
-    raised. ``update(done, total)`` is called as images are read."""
+    raised. ``update(done, total)`` is called as images are read. An image that is in two class
+    folders (the same bytes) is added to the first one only, and the later copies are reported
+    as left out, naming the first: an image has one class, and which is meant can't be told."""
     files = [(f, label) for label, fs in class_folders(folder, shots, task.media).items() for f in fs]
+    first: dict[bytes, tuple[Path, str]] = {}  # digest of an image's bytes -> where it was first, and its class
 
     def blobs() -> Iterator[tuple[Blob, str | None]]:
         for i, (f, label) in enumerate(files):
             if update:
                 update(i, len(files))
-            yield Blob(str(f), f, source=readable_name(f.name)), label
+            data = read_or_empty(f)
+            seen = first.setdefault(hashlib.sha256(data).digest(), (f, label)) if data else (f, label)
+            if seen[1] != label:
+                yield Blob(str(f), None, f"the same image as {seen[0]}, imported into class {seen[1]}; "
+                                         "an image has one class, so this copy was left out"), label
+            else:
+                yield Blob(str(f), data, source=readable_name(f.name)), label
 
     return _add_labelled(task, blobs(), undo_group)
 

@@ -28,6 +28,10 @@ These flags go before or after the command name:
 
 A command exits 0 on success and 1 on failure, including failure on some of its inputs. A usage error exits with 2 and Ctrl-C with 130. Commands that take many files carry on past one they can't read and report it at the end.
 
+## Importing a folder
+
+`fewshot import TASK FOLDER` makes a class of each subfolder of FOLDER. An image can be an example of one class only, so a file whose content is also in an earlier class folder (in sorted order) is left out and named with the folder it was imported from, and the command exits 1. Images that are examples of their class already are skipped, so importing the same folder again adds only what is new.
+
 ## Class names that look like typos
 
 `add`, `import` and `inbox accept` refuse a new class whose name is close to an existing one: the same name in another case, or within two edits of it (one edit for names of four characters or fewer). `beagle/` next to an existing `Beagle` is refused this way. Pass `--new-class` to create it anyway.
@@ -40,7 +44,9 @@ A command exits 0 on success and 1 on failure, including failure on some of its 
 find photos -name '*.jpg' | fewshot predict pets --from-file - --jsonl
 ```
 
-A file that can't be read gets a row with `error` set, or a line on stderr in text output, and the command exits 1 at the end.
+A file that can't be read gets a row with `error` set, or a line on stderr in text output, and the command exits 1 at the end. Its `top_label`, `confidence` and `similarity` are null in JSON and empty in CSV.
+
+Folders are searched with their subfolders, symlinked ones included, each folder once. A `--from-file` list has one path or URL per line; only the line ending is removed, so a name may start or end with spaces, and blank lines are skipped. With `--csv --evidence N`, an `evidence` column lists the most similar examples as `id:label:similarity`, separated by `;`. In JSON and CSV, a file name that isn't UTF-8 is read as Windows-1252, as the stored `source` of an added file is, so the output is always valid UTF-8; text output prints the name's bytes as they are.
 
 ## Sorting files as they arrive
 
@@ -51,7 +57,7 @@ fewshot watch pets ./incoming --out ./sorted
 fewshot watch pets ./incoming --out ./sorted --copy --once --min-confidence 0.8
 ```
 
-Half-copied files wait: a file is handled once its size has stayed the same for one `--interval`. The task is re-read for every file, and examples you label while it runs change the sorting from the next file on. `--copy` leaves the originals in place and `--once` stops after the files already there.
+Half-copied files wait: a file is handled once its size has stayed the same for one `--interval`. The task is re-read for each batch of files ready at a look at the folder, and examples you label while it runs change the sorting from the next batch on. `--copy` leaves the originals in place and `--once` stops after the files already there, exiting 1 if any went to `OUT/_error/` or couldn't be moved.
 
 ## Comparing models
 

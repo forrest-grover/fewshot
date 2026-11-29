@@ -554,3 +554,4 @@ def write_csv(header: list[str], rows: list[list[Any]], with_header: bool = True
     for how cells are written."""
     for row in [header] * with_header + rows:
         sys.stdout.write(csv_line(row) + "\n")
+    sys.stdout.flush()  # rows printed a batch at a time reach a pipe as each batch finishes
