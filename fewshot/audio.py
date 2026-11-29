@@ -49,7 +49,8 @@ def decode_audio(source: bytes | Path, rate: int, max_seconds: float = MAX_SECON
         with av.open(io.BytesIO(source) if isinstance(source, bytes) else str(source)) as c:
             if not c.streams.audio:
                 raise ValueError("Not a readable audio file: it has no audio stream")
-            resampler, setup = None, None
+            resampler: Any = None
+            setup = None
             limit, parts, n = int(max_seconds * rate), [], 0
             for frame in c.decode(c.streams.audio[0]):
                 if (frame.format.name, frame.layout.name, frame.sample_rate) != setup:
@@ -128,7 +129,7 @@ class AudioEmbedder(Embedder):
     window_seconds: float = 10.0
 
     def _embed_image_batch(self, images: Sequence[Image.Image]) -> Vectors:
-        return _no_images(self.spec)
+        return _no_images(self._name)
 
     @abstractmethod
     def _embed_audio_batch(self, clips: list[Samples]) -> Vectors: ...
@@ -183,9 +184,9 @@ class ClapEmbedder(AudioEmbedder):
 
     def _embed_audio_batch(self, clips: list[Samples]) -> Vectors:
         inputs = self.processor(audio=clips, sampling_rate=self.sample_rate, return_tensors="pt")
-        if "is_longer" in inputs:  # fused models' extractor marks a random window as over 10 s when
-            # none is, so a clip's vector would depend on chance and its batch: no window ever is
-            inputs["is_longer"] = inputs["is_longer"].new_zeros(inputs["is_longer"].shape)
+        # A fused model's extractor marks a random window as over 10 s when none is, so a clip's
+        # vector would depend on chance and its batch. No window ever is (unfused models ignore it).
+        inputs["is_longer"] = inputs["is_longer"].new_zeros(inputs["is_longer"].shape)
         with _autocast(self.device):
             out = self.model.get_audio_features(**{k: v.to(self.device) for k, v in inputs.items()})
         return _l2(getattr(out, "pooler_output", out))

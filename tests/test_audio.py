@@ -260,7 +260,7 @@ class _FakeProcessor:
         # As transformers' CLAP extractor does with truncation="fusion": when no clip is over
         # 10 s, a random one is marked as over.
         longer = torch.zeros(len(clips), 1, dtype=torch.bool)
-        longer[np.random.randint(len(clips))] = True
+        longer[np.random.default_rng().integers(len(clips))] = True
         return {"input_features": feats, "is_longer": longer}
 
 
