@@ -147,6 +147,7 @@ Responses
 - **Fixed:** An audio task renamed or deleted while it was being evaluated failed the job as a bad request (400 INVALID_REQUEST), and a comparison ended "done" with a bogus "not a readable audio file" error that was kept. Now the job follows a rename made over the API, and otherwise fails with TASK_NOT_FOUND, as for images. A comparison that follows a rename re-runs only the models that failed.
 - **Fixed:** A task folder copied by hand, which keeps its original's uid, no longer gets the original's running evaluation or comparison when one is started for it: running jobs are shared by task name as well as uid.
 - **Fixed:** An evaluation whose task the server renamed under it is run again only if it failed the way a moved file makes it fail, and at most three times. Any other error, such as running out of memory, is reported as it is instead of running the whole evaluation again.
+- **Fixed:** One inbox image that can't be read no longer makes the inbox's `confident` and `novel` orders, `inbox ls --sort confident|novel` and accept-confident fail with an internal error: it is listed last and never accepted.
 
 ### Python client
 - `Client()` reads `FEWSHOT_URL` (default `http://127.0.0.1:8000`) and `FEWSHOT_TOKEN`.

@@ -99,6 +99,18 @@ def test_suggestions_and_their_order(ws):
     assert "prediction" not in pipe.inbox_suggestions(bare)[0]  # no classes yet
 
 
+def test_an_unreadable_inbox_image_goes_last_and_is_never_accepted(ws):
+    """An inbox image that can't be read has no confidence or similarity: the confident and novel
+    orders put it last, and accepting the confident ones leaves it alone."""
+    t = _task(ws)
+    t.add_to_inbox([(png(RED, noise=5), "red.png"), (png(BLUE, noise=5), "gone.png")])
+    (t.path / t.config.inbox[1].file).unlink()
+    pipe = Pipeline(ws)
+    for sort in ("confident", "novel"):
+        assert [i["source"] for i in pipe.inbox_suggestions(t, sort)] == ["red.png", "gone.png"]
+    assert list(fewshot.services.confident_suggestions(pipe, t, 0.0).values()) == ["red"]
+
+
 # ---- API ------------------------------------------------------------------
 @pytest.fixture(name="client")
 def client_fixture(tmp_path):

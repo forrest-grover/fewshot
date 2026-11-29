@@ -435,7 +435,8 @@ def confident_suggestions(pipe: Pipeline, task: Task, min_confidence: float,
     wanted = None if ids is None else set(ids)
     return {i["id"]: i["prediction"]["label"] for i in pipe.inbox_suggestions(task, "confident")
             if i.get("prediction") and (wanted is None or i["id"] in wanted)
-            and not i["prediction"]["rejected"] and i["prediction"]["confidence"] >= min_confidence}
+            and not i["prediction"]["rejected"] and i["prediction"]["confidence"] is not None
+            and i["prediction"]["confidence"] >= min_confidence}
 
 
 def accept_confident(pipe: Pipeline, task: Task, min_confidence: float, ids: Iterable[str] | None = None) -> int:

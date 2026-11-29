@@ -368,8 +368,11 @@ class Pipeline:
             top = list(p.scores.values())
             item["prediction"] = p.to_dict()
             item["margin"] = round(top[0] - (top[1] if len(top) > 1 else 0.0), 4) if top else 0.0
-        keys = {"uncertain": lambda i: (i["margin"],), "confident": lambda i: (-i["prediction"]["confidence"],),
-                "novel": lambda i: (i["prediction"]["similarity"],), "added": lambda i: ()}
+        # An image that couldn't be read has no confidence or similarity: it goes last in those orders.
+        keys = {"uncertain": lambda i: (i["margin"],),
+                "confident": lambda i: (i["prediction"]["confidence"] is None, -(i["prediction"]["confidence"] or 0)),
+                "novel": lambda i: (i["prediction"]["similarity"] is None, i["prediction"]["similarity"] or 0),
+                "added": lambda i: ()}
         return sorted(items, key=keys[sort])
 
     # ---- data checks -------------------------------------------------
