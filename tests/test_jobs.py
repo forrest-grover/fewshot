@@ -23,7 +23,8 @@ def test_evaluation_job(client):
     assert job["status"] == "done"
     assert (job["task"], job["kind"], job["stage"]) == (task, "evaluate", "evaluating")
     assert job["done"] == job["total"] == 6  # leave-one-out: one fold per example
-    assert job["result"] == client.post(f"/api/tasks/{task}/evaluate").json()
+    direct = client.post(f"/api/tasks/{task}/evaluate").json()
+    assert {**job["result"], "finished_at": None} == {**direct, "finished_at": None}  # a second may tick between
     assert client.get("/api/health").json()["jobs_running"] == 0
 
 
