@@ -13,6 +13,7 @@ import pytest
 import torch
 from PIL import Image
 
+from fewshot import audio as audio_module
 from fewshot import embedders
 from fewshot.audio import ClapEmbedder, WhisperEmbedder, audio_ext, decode_audio, probe_audio, windows
 from fewshot.embedders import register_embedder, spec_media, spec_supports_text, unregister_embedder
@@ -165,6 +166,46 @@ def test_joined_mp3s_and_a_damaged_packet_are_read_around():
         junk[i:i + 20] = bytes(range(20))
     with pytest.raises(ValueError, match=r"Not a readable audio file: Invalid data .* \(\d+ of \d+ packets\)"):
         decode_audio(bytes(junk), 8000)
+
+
+def test_a_file_of_tiny_invalid_frames_is_refused_without_reading_it_all():
+    """A few MB of minimum-size ADTS frames that all fail to decode is refused once
+    ``EARLY_REFUSAL`` of them have failed, not demuxed to its end with every error kept."""
+    header = bytes([0xFF, 0xF1, 0x50, 0x40, 0x01, 0x3F, 0xFC])  # AAC LC, 44.1 kHz, mono, 9 bytes
+    data = (header + b"\x00\x00") * (3_000_000 // 9)
+    with pytest.raises(ValueError, match=rf"\({audio_module.EARLY_REFUSAL} of {audio_module.EARLY_REFUSAL} packets\)"):
+        decode_audio(data, 8000)
+
+
+def test_a_stream_of_packets_without_sound_is_refused_early():
+    """Packets that decode to nothing are read only ``EARLY_REFUSAL`` deep."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    read = []
+
+    class Silent:  # pylint: disable=too-few-public-methods
+        """A packet that decodes to no frames."""
+
+        def decode(self):
+            """No frames, noting that it was read."""
+            read.append(self)
+            return []
+    with pytest.raises(ValueError, match=rf"no sound in its first {audio_module.EARLY_REFUSAL} packets"):
+        audio_module._decode(av, (Silent() for _ in range(10 * audio_module.EARLY_REFUSAL)), 8000, 8000)  # pylint: disable=protected-access
+    assert len(read) == audio_module.EARLY_REFUSAL
+
+
+def test_running_out_of_memory_is_not_an_unreadable_file(monkeypatch):
+    """Python's own ``MemoryError`` propagates rather than blaming the file."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    def exhausted(*_a, **_k):
+        raise MemoryError
+    monkeypatch.setattr(av, "open", exhausted)
+    with pytest.raises(MemoryError):
+        decode_audio(wav(LOW), 8000)
+    with pytest.raises(MemoryError):
+        audio_ext(wav(LOW))
 
 
 def test_decoding_stops_at_max_seconds_counting_flushed_samples(monkeypatch):

@@ -26,6 +26,10 @@ MAX_SECONDS = 300  # the most of a clip decoded and embedded: 30 windows of 10 s
 # The largest share of a file's packets that may fail to decode, skipped, before the file is refused.
 # Each lost packet is a gap of a few tens of ms; past a quarter, the clip is more gap than sound.
 MAX_BAD_SHARE = 0.25
+# Decoding stops early, refusing the file, once this many packets have failed and they are more
+# than ``MAX_BAD_SHARE`` of those read, or once this many have been read without a sample: a file
+# of tiny invalid frames would otherwise be demuxed to its end, as nothing counts toward its length.
+EARLY_REFUSAL = 1024
 # Mono samples at an embedder's ``sample_rate``: FFmpeg's downmix of a file's channels, which can
 # exceed [-1, 1] even where no channel does (stereo is mixed as (L + R) / sqrt(2), for one).
 Samples = npt.NDArray[np.float32]
@@ -50,43 +54,49 @@ def decode_audio(source: bytes | Path, rate: int, max_seconds: float = MAX_SECON
 
     A packet FFmpeg can't decode (a damaged frame, or the tag at the start of a second MP3 joined
     to the first) is skipped, as players do; the file is refused only if more than
-    ``MAX_BAD_SHARE`` of the packets read are (then it is mostly damage, or not this codec at all)."""
+    ``MAX_BAD_SHARE`` of the packets read are (then it is mostly damage, or not this codec at all),
+    which is checked as it goes once ``EARLY_REFUSAL`` packets have failed."""
     av = _av()
     try:
         with av.open(io.BytesIO(source) if isinstance(source, bytes) else str(source)) as c:
             if not c.streams.audio:
                 raise ValueError("Not a readable audio file: it has no audio stream")
             limit = int(max_seconds * rate)
-            parts, packets, bad = _decode(av, c.demux(c.streams.audio[0]), rate, limit)
+            parts = _decode(av, c.demux(c.streams.audio[0]), rate, limit)
+    except MemoryError:
+        raise
     except av.FFmpegError as e:  # pylint: disable=no-member  # a C extension; some are ValueErrors: caught first
         raise ValueError(f"Not a readable audio file: {e.strerror or type(e).__name__}") from e
     except Exception as e:  # pylint: disable=broad-exception-caught  # FFmpeg reports damage many ways
         if isinstance(e, ValueError) and str(e).startswith("Not a readable audio file"):
             raise
         raise ValueError(f"Not a readable audio file: {e or type(e).__name__}") from e
-    if bad and len(bad) > MAX_BAD_SHARE * packets:
-        raise ValueError(f"Not a readable audio file: {bad[0].strerror or type(bad[0]).__name__} "
-                         f"({len(bad)} of {packets} packets)")
     samples = np.concatenate(parts)[:limit].astype(np.float32) if parts else np.zeros(0, np.float32)
     if samples.size == 0:
         raise ValueError("Not a readable audio file: it holds no sound")
     return samples
 
 
-def _decode(av: Any, demuxed: Any, rate: int, limit: int) -> tuple[list[Samples], int, list[Any]]:
+def _decode(av: Any, demuxed: Any, rate: int, limit: int) -> list[Samples]:  # pylint: disable=too-many-locals
     """Decode the packets of one stream (``demuxed``) to mono at ``rate`` until at least ``limit``
-    samples: the sample arrays, the number of packets read and the errors of those that failed."""
+    samples, skipping those that fail; raises ``ValueError`` if too many fail (see
+    ``decode_audio``) or ``EARLY_REFUSAL`` are read without a sample."""
     resampler: Any = None
     setup = None
     parts: list[Samples] = []
-    n = packets = 0
-    bad = []
+    n = packets = bad = 0
+    why = ""  # the first failure's message: only it is kept, not every error (and its traceback)
     for packet in demuxed:
         packets += 1
+        if not n and packets > EARLY_REFUSAL:
+            raise ValueError(f"Not a readable audio file: no sound in its first {EARLY_REFUSAL} packets")
         try:
             frames = packet.decode()
         except av.FFmpegError as e:  # pylint: disable=no-member  # one damaged packet: skip it
-            bad.append(e)
+            bad += 1
+            why = why or e.strerror or type(e).__name__
+            if bad >= EARLY_REFUSAL:
+                _check_bad(bad, packets, why)
             continue
         for frame in frames:
             if (frame.format.name, frame.layout.name, frame.sample_rate) != setup:
@@ -101,8 +111,17 @@ def _decode(av: Any, demuxed: Any, rate: int, limit: int) -> tuple[list[Samples]
             parts += out
             n += sum(map(len, out))
             if n >= limit:
-                return parts, packets, bad
-    return parts + _flush(resampler), packets, bad
+                _check_bad(bad, packets, why)
+                return parts
+    _check_bad(bad, packets, why)
+    return parts + _flush(resampler)
+
+
+def _check_bad(bad: int, packets: int, why: str) -> None:
+    """Refuse (``ValueError``) a file whose ``bad`` failed packets, the first failing for ``why``,
+    are more than ``MAX_BAD_SHARE`` of the ``packets`` read."""
+    if bad > MAX_BAD_SHARE * packets:
+        raise ValueError(f"Not a readable audio file: {why} ({bad} of {packets} packets)")
 
 
 def _flush(resampler: Any) -> list[Samples]:
@@ -117,6 +136,8 @@ def audio_ext(data: bytes) -> str:
     try:
         with av.open(io.BytesIO(data)) as c:
             fmt, sound = c.format.name, bool(c.streams.audio)
+    except MemoryError:
+        raise
     except Exception as e:  # pylint: disable=broad-exception-caught  # not a container FFmpeg knows
         raise ValueError("Not a readable audio file: unrecognised file format") from e
     if fmt not in _EXTS:  # an image FFmpeg can read, say, or a format a browser can't play

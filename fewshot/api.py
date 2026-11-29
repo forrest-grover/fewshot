@@ -175,7 +175,7 @@ def create_app(settings: ServerSettings | None = None, workspace: Workspace | No
 def _declare_auth(app: FastAPI) -> None:
     """Declare in ``app``'s schema how requests sign in (see ``access.guard``): a Bearer token or
     the session cookie, on every route but the open ones, so /docs has an Authorize button and
-    generated clients a place for the token. A server started without a token needs neither."""
+    generated clients a place for the token. A server started without a token needs neither: ``{}``."""
     build = app.openapi
 
     def openapi() -> dict[str, Any]:
@@ -186,7 +186,7 @@ def _declare_auth(app: FastAPI) -> None:
                            "description": "The server's token (FEWSHOT_TOKEN), if it was started with one"},
                 "session": {"type": "apiKey", "in": "cookie", "name": SESSION_COOKIE,
                             "description": "The session cookie POST /api/login sets"}}
-            schema["security"] = [{"bearer": []}, {"session": []}]
+            schema["security"] = [{"bearer": []}, {"session": []}] + [{}] * (app.state.server.settings.token is None)
             for path in OPEN_PATHS:
                 for op in schema["paths"].get(path, {}).values():
                     op["security"] = []

@@ -509,16 +509,19 @@ def test_the_server_says_its_version(client):
     assert "cache-control" not in client.get("/openapi.json").headers  # not an /api answer
 
 
-def test_openapi_declares_how_to_sign_in(client):
+def test_openapi_declares_how_to_sign_in(client, tmp_path):
     """The schema declares the Bearer token and the session cookie for every route but the open
-    ones (an Authorize button in /docs, a token hook in generated clients); it covers sounds too."""
+    ones (an Authorize button in /docs, a token hook in generated clients), and that a server with
+    no token needs neither; it covers sounds too."""
     spec = client.get("/openapi.json").json()
     assert spec["components"]["securitySchemes"] == {
         "bearer": {"type": "http", "scheme": "bearer",
                    "description": "The server's token (FEWSHOT_TOKEN), if it was started with one"},
         "session": {"type": "apiKey", "in": "cookie", "name": "fewshot_session",
                     "description": "The session cookie POST /api/login sets"}}
-    assert spec["security"] == [{"bearer": []}, {"session": []}]
+    assert spec["security"] == [{"bearer": []}, {"session": []}, {}]
+    with_token = api_client(tmp_path / "t", token="secret-0123456789").get("/openapi.json").json()
+    assert with_token["security"] == [{"bearer": []}, {"session": []}]
     open_ops = {(path, method) for path, item in spec["paths"].items() for method, op in item.items()
                 if op.get("security") == []}
     assert open_ops == {("/api/health", "get"), ("/api/login", "post")}
