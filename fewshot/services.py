@@ -11,6 +11,7 @@ command line stays quick to start.
 from __future__ import annotations
 
 import contextlib
+import logging
 import threading
 import time
 import uuid
@@ -25,11 +26,14 @@ from .embedders import check_embedder
 from .exceptions import ClassNameNearMiss
 from .fetch import fetch_url
 from .folders import Duplicate, import_files, read_or_empty, readable_name
+from .fsutil import os_reason
 from .text import check_class_name, near_miss
 
 if TYPE_CHECKING:
     from .pipeline import Pipeline, Prediction
     from .store import Task, Workspace
+
+log = logging.getLogger(__name__)
 
 SpecCheck = Callable[[str], None]  # raises to refuse an embedder spec
 Progress = Callable[[str, int, int], None]  # (stage, done, total)
@@ -146,7 +150,9 @@ def fetch_urls(urls: Sequence[str], max_bytes: int, *, public_only: bool = False
     bound the whole batch's time and size: a URL left when either runs out isn't fetched (or, if
     it was being fetched then, isn't used), and says so. A URL that can't be fetched gets its error
     instead of data. With ``spool`` (a folder), each body is written to a file there and its blob
-    holds the file, so only the downloads in progress are held in memory."""
+    holds the file, so only the downloads in progress are held in memory; one that can't be
+    written there (a full or unwritable folder) is held in memory instead, which ``max_total``
+    still bounds."""
     deadline = None if seconds is None else time.monotonic() + seconds
     total = 0
     lock = threading.Lock()
@@ -170,7 +176,11 @@ def fetch_urls(urls: Sequence[str], max_bytes: int, *, public_only: bool = False
             return Blob(url, None, f"Not used: the images together exceed {limit}")
         if spool is None:
             return Blob(url, data)
-        (path := spool / f"{i}.download").write_bytes(data)
+        try:
+            (path := spool / f"{i}.download").write_bytes(data)
+        except OSError as e:  # a partial file goes with the folder
+            log.warning("A download is held in memory, as it couldn't be spooled: %s", os_reason(e))
+            return Blob(url, data)
         return Blob(url, path)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:

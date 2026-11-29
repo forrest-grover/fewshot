@@ -22,7 +22,7 @@ import os
 import tempfile
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -45,6 +45,7 @@ from .embedders import (
 )
 from .errors import ApiProblem, from_error, problem_body, refusals
 from .exceptions import TaskNotFound
+from .fsutil import os_reason
 from .guard import LimitBody, Stamp, body_limit
 from .images import thumbnail
 from .jobs import Job, TooManyJobs
@@ -508,14 +509,21 @@ def _downloads(srv: Server, urls: list[str]) -> Iterator[list[services.Blob]]:
     """Fetch image URLs for the server (public addresses only); 403 unless it allows URLs. A few
     at a time, with a budget for the whole request: at most the request size limit in all and
     ``URL_FETCH_SECONDS`` overall, so one request can't hold gigabytes or a thread for hours.
-    Each body is kept in a temporary file (removed on leaving), not in memory, as uploads are."""
+    Each body is kept in a temporary file (removed on leaving), not in memory, as uploads are;
+    where the temporary folder is full or can't be written to, in memory, up to that limit."""
     if not srv.settings.allow_urls:
         raise ApiProblem(403, errors.URL_FETCH_DISABLED, "This server doesn't fetch URLs; start it with "
                          "--allow-urls (FEWSHOT_ALLOW_URLS=1), or upload the images")
-    with tempfile.TemporaryDirectory(prefix="fewshot-urls-") as spool:
+    try:
+        folder: AbstractContextManager[str | None] = tempfile.TemporaryDirectory(
+            prefix="fewshot-urls-", ignore_cleanup_errors=True)
+    except OSError as e:
+        log.warning("Downloads are held in memory, as no temporary folder could be made: %s", os_reason(e))
+        folder = nullcontext()
+    with folder as spool:
         yield services.fetch_urls(urls, srv.settings.max_upload_bytes, public_only=True, seconds=URL_FETCH_SECONDS,
                                   max_total=srv.settings.max_request_bytes, workers=URL_FETCH_WORKERS,
-                                  spool=Path(spool))
+                                  spool=None if spool is None else Path(spool))
 
 
 UNDO_GROUP = Form(None, max_length=64, description=(

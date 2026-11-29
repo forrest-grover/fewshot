@@ -230,6 +230,29 @@ def test_urls(client, task, monkeypatch):
     assert client.post(f"/api/tasks/{task}/predict/urls", json={"urls": []}).status_code == 422
 
 
+@pytest.mark.parametrize("fault", ["full", "no folder"])
+def test_downloads_are_held_in_memory_without_room_to_spool(client, task, monkeypatch, caplog, fault):
+    """A temporary folder that is full (each download fails to be written) or can't be made at
+    all doesn't fail the request: the downloads are held in memory, bounded by the request limit."""
+    set_settings(monkeypatch, client, allow_urls=True)
+    monkeypatch.setattr(fewshot.services, "fetch_url", lambda url, *_a, **_kw: png(BLUE, noise=10, seed=len(url)))
+    if fault == "full":
+        def full(self, data):
+            raise OSError(28, "No space left on device", str(self))
+
+        monkeypatch.setattr(fewshot.services.Path, "write_bytes", full)
+    else:
+        def no_folder(*_args, **_kw):
+            raise PermissionError(13, "Permission denied", "/tmp/fewshot-urls-x")
+
+        monkeypatch.setattr(tempfile, "mkdtemp", no_folder)
+    r = client.post(f"/api/tasks/{task}/examples/urls", json={"label": "blue", "urls": ["http://h/a.png",
+                                                                                          "http://h/bb.png"]})
+    assert r.status_code == 201
+    assert [a["source"] for a in r.json()["added"]] == ["http://h/a.png", "http://h/bb.png"]
+    assert ("No space left on device" if fault == "full" else "no temporary folder could be made") in caplog.text
+
+
 def test_openapi_has_typed_responses(client):
     """The API schema names the response models."""
     spec = client.get("/openapi.json").json()
