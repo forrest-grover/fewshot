@@ -429,22 +429,28 @@ def evaluate_task(pipe: Pipeline, task: Task, folds: int | None = None, seed: in
 
 
 def compare_embedders(pipe: Pipeline, task: Task, embedders: Sequence[str], folds: int | None = None,  # pylint: disable=too-many-arguments,too-many-positional-arguments
-                      seed: int = 0, progress: EvalProgress | None = None) -> dict[str, Any]:
+                      seed: int = 0, progress: EvalProgress | None = None,
+                      again: dict[str, Any] | None = None) -> dict[str, Any]:
     """Cross-validate the task with each embedder in turn (its other settings unchanged, except the
     calibration temperature, which belongs to one model), to choose a model on the task's own labels.
 
     Each result has ``embedder``, ``accuracy``, ``macro_f1``, ``top_k_accuracy``, ``n_scored`` and
     ``seconds`` (embedding and evaluation; images already in the cache embed almost instantly), or
     ``error`` if that model couldn't be used. ``best`` is the most accurate. ``progress`` gets stages
-    like ``"2/3 embedding"`` and may raise to cancel.
+    like ``"2/3 embedding"`` and may raise to cancel. ``again``, an earlier report of this
+    comparison of the task as it is now, is run again: the embedders it has results for keep them.
     """
     specs = list(dict.fromkeys(embedders))
     if not specs:
         raise ValueError("Give at least one embedder to compare")
     base = task.config  # one snapshot for every run
     check_evaluable(base)
+    kept = {r["embedder"]: r for r in again["results"] if "error" not in r} if again else {}
     results = []
     for n, spec in enumerate(specs, 1):
+        if spec in kept:
+            results.append(kept[spec])
+            continue
         def step(stage: str, done: int, total: int, n: int = n) -> None:
             if progress:
                 progress(f"{n}/{len(specs)} {stage}", done, total)

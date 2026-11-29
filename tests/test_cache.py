@@ -288,8 +288,12 @@ def test_a_slow_change_holds_up_other_changes_only_briefly(ws, monkeypatch):
     monkeypatch.setattr(fsutil, "TURNSTILE_SECONDS", 0.2)
     order: list[str] = []
     waited: list[bool] = []
+
+    def prune():
+        order.append(f"pruned {prune_unused(ws, waiting=lambda: waited.append(True))}")
+
     with fsutil.workspace_lock(ws.root / "tasks", shared=True):  # a slow change in progress
-        pruning = threading.Thread(target=lambda: order.append(f"pruned {prune_unused(ws, waiting=lambda: waited.append(True))}"))
+        pruning = threading.Thread(target=prune)
         pruning.start()
         time.sleep(0.15)
         for i, name in enumerate("tut"):  # each gets through within the bound

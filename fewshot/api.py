@@ -827,7 +827,7 @@ async def duplicates(srv: Srv, name: str, threshold: float = Query(0.95, ge=0.5,
 def _evaluate(srv: Server, name: str, folds: int | None) -> dict[str, Any]:
     t = srv.task(name)
     with refusals():
-        return following(t, lambda: services.evaluate(srv.pipe, t, folds))
+        return following(t, lambda _: services.evaluate(srv.pipe, t, folds))
 
 
 @router.post("/api/tasks/{name}/evaluate", response_model=EvalReport, tags=["evaluate"],
@@ -887,7 +887,7 @@ def start_evaluation(srv: Srv, name: str, folds: int | None = FOLDS) -> Response
         check_evaluable(t.config)
     job = Job(task=name, kind="evaluate" if folds is None else f"evaluate:{folds}", revision=t.config.revision,
               uid=t.config.uid)
-    return _start(srv, job, lambda progress: following(t, lambda: services.evaluate(srv.pipe, t, folds, progress)))
+    return _start(srv, job, lambda progress: following(t, lambda _: services.evaluate(srv.pipe, t, folds, progress)))
 
 
 MAX_COMPARED = 8  # embedders per comparison
@@ -908,8 +908,8 @@ def start_comparison(srv: Srv, name: str, body: Compare) -> Response:
     job = Job(task=name, kind="compare", revision=t.config.revision, uid=t.config.uid,
               key=f"{body.folds}:" + "\n".join(specs))
     return _start(srv, job, lambda progress: _logged(following(
-        t, lambda: services.compare(srv.pipe, t, specs, body.folds, progress),
-        lambda report: any(r.get("error_detail") for r in report["results"]))))
+        t, lambda again: services.compare(srv.pipe, t, specs, body.folds, progress, again),
+        lambda report: any("error" in r for r in report["results"]))))
 
 
 def _logged(report: dict[str, Any]) -> dict[str, Any]:

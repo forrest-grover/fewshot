@@ -9,8 +9,9 @@ import pytest
 import fewshot.api
 import fewshot.evaluate
 from fewshot import Workspace
+from fewshot.embedders import register_embedder, unregister_embedder
 from fewshot.jobs import Job, Jobs, TooManyJobs
-from tests.conftest import api_task, wait_for_job
+from tests.conftest import HIGH, LOW, ColorEmbedder, api_task, set_settings, wait_for_job, wav
 
 
 # ---- over the API --------------------------------------------------------
@@ -286,20 +287,34 @@ def stall_embedding(client, monkeypatch):
     return started, release
 
 
-def start_job(client, task, kind):
-    """Start an evaluation or a comparison (of fake:color alone) of ``task``; its id."""
+def start_job(client, task, kind, media="image"):
+    """Start an evaluation or a comparison (of the task's embedder alone) of ``task``; its id."""
     if kind == "evaluate":
         return client.post(f"/api/tasks/{task}/evaluate/jobs").json()["id"]
-    return client.post(f"/api/tasks/{task}/compare/jobs", json={"embedders": ["fake:color"]}).json()["id"]
+    spec = "fake:color" if media == "image" else "fake:tone"
+    return client.post(f"/api/tasks/{task}/compare/jobs", json={"embedders": [spec]}).json()["id"]
 
 
+def media_task(client, media):
+    """``api_task``, or for ``media`` "audio" its like of low and high tones (embedded by fake:tone,
+    whose decoding tells a file gone missing as unreadable, a ValueError)."""
+    if media == "image":
+        return api_task(client, n=2)
+    assert client.post("/api/tasks", json={"name": "c", "embedder": "fake:tone"}).status_code == 201
+    for label, freq in (("low", LOW), ("high", HIGH)):
+        files = [("files", (f"{label}{i}.wav", wav(freq, seed=i), "audio/wav")) for i in range(2)]
+        assert client.post("/api/tasks/c/examples", data={"label": label}, files=files).status_code == 201
+    return "c"
+
+
+@pytest.mark.parametrize("media", ["image", "audio"])
 @pytest.mark.parametrize("kind", ["evaluate", "compare"])
-def test_a_job_follows_its_task_renamed_by_the_server(client, monkeypatch, kind):
+def test_a_job_follows_its_task_renamed_by_the_server(client, monkeypatch, kind, media):
     """A task renamed over the API while its evaluation reads it is evaluated at its new place,
     and the report is kept there."""
-    task = api_task(client, n=2)
+    task = media_task(client, media)
     started, release = stall_embedding(client, monkeypatch)
-    jid = start_job(client, task, kind)
+    jid = start_job(client, task, kind, media)
     assert started.wait(5)
     assert client.post(f"/api/tasks/{task}/rename", json={"name": "moved"}).status_code == 200
     release.set()
@@ -313,14 +328,15 @@ def test_a_job_follows_its_task_renamed_by_the_server(client, monkeypatch, kind)
         assert kept["comparison"] == job["result"]
 
 
+@pytest.mark.parametrize("media", ["image", "audio"])
 @pytest.mark.parametrize("change", ["delete", "rename elsewhere"])
 @pytest.mark.parametrize("kind", ["evaluate", "compare"])
-def test_a_job_whose_task_went_away_says_so(client, monkeypatch, kind, change):
+def test_a_job_whose_task_went_away_says_so(client, monkeypatch, kind, change, media):
     """A task deleted, or renamed by another process, while its evaluation reads it fails the job
-    with TASK_NOT_FOUND, not as an internal error."""
-    task = api_task(client, n=2)
+    with TASK_NOT_FOUND, not as an internal error or a refusal, nor (for a comparison) as done."""
+    task = media_task(client, media)
     started, release = stall_embedding(client, monkeypatch)
-    jid = start_job(client, task, kind)
+    jid = start_job(client, task, kind, media)
     assert started.wait(5)
     if change == "delete":
         assert client.delete(f"/api/tasks/{task}").status_code == 204
@@ -330,6 +346,46 @@ def test_a_job_whose_task_went_away_says_so(client, monkeypatch, kind, change):
     job = wait_for_job(client, jid)
     assert (job["status"], job["problem"]["code"], job["problem"]["status"]) == ("failed", "TASK_NOT_FOUND", 404)
     assert job["error"] == f"Task {task!r} was renamed or deleted while it was being evaluated"
+
+
+def test_a_comparison_after_a_rename_runs_again_only_what_failed(client, monkeypatch):
+    """A comparison that met errors while the server renamed its task runs again at the new place
+    only the embedders that failed, keeping the others' results."""
+    started, release = threading.Event(), threading.Event()
+
+    class Broken(ColorEmbedder):
+        spec = "fake:broken"
+
+        def _embed_image_batch(self, images):
+            started.set()
+            release.wait(5)
+            raise RuntimeError("model broke")
+
+    register_embedder("fake:broken", Broken())
+    set_settings(monkeypatch, client, allow_any_model=True)
+    runs: list[str] = []
+    real = fewshot.evaluate._evaluate_as  # pylint: disable=protected-access
+
+    def counted(*args):
+        runs.append(args[-1].embedder)
+        return real(*args)
+
+    monkeypatch.setattr(fewshot.evaluate, "_evaluate_as", counted)
+    task = api_task(client, n=2)
+    try:
+        r = client.post(f"/api/tasks/{task}/compare/jobs", json={"embedders": ["fake:color", "fake:broken"]})
+        jid = r.json()["id"]
+        assert started.wait(5)
+        assert client.post(f"/api/tasks/{task}/rename", json={"name": "moved"}).status_code == 200
+        release.set()
+        job = wait_for_job(client, jid)
+    finally:
+        unregister_embedder("fake:broken")
+    assert runs == ["fake:color", "fake:broken", "fake:broken"]
+    assert job["status"] == "done"
+    assert [r.get("error") for r in job["result"]["results"]] == [None, "RuntimeError (see the server log)"]
+    assert job["result"]["revision"] == client.get("/api/tasks/moved").json()["revision"]
+    assert client.get("/api/tasks/moved/evaluation").json()["comparison"] == job["result"]
 
 
 @pytest.mark.parametrize("kind", ["evaluate", "compare"])
