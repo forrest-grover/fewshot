@@ -22,7 +22,7 @@ import os
 import tempfile
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -31,9 +31,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
+from starlette.types import ASGIApp
 
 from . import __version__, errors, services
-from .access import SESSION_COOKIE, TOO_MANY_TOKENS, check_token, client_address, guard
+from .access import OPEN_PATHS, SESSION_COOKIE, TOO_MANY_TOKENS, check_token, client_address, guard
 from .archive import export_task as write_export
 from .archive import import_task as read_export
 from .auth import SESSION_DAYS
@@ -43,9 +44,8 @@ from .embedders import (
     loaded_embedders,
 )
 from .errors import ApiProblem, from_error, problem_body, refusals
-from .guard import LimitBody, body_limit
+from .guard import LimitBody, Stamp, body_limit
 from .images import thumbnail
-from .inbox import chunked
 from .jobs import Job, TooManyJobs
 from .models import check_evaluable
 from .responses import ERRORS, PRECONDITION, UI_HEADERS, UPLOAD, json_response
@@ -123,6 +123,14 @@ JOBS_RETRY_SECONDS = 5  # Retry-After when too many jobs are running
 
 
 # ---- the app -------------------------------------------------------------
+class _App(FastAPI):
+    """FastAPI, with ``Stamp`` around everything (Starlette's error handler included), so every
+    answer, even a 500, carries the version header."""
+
+    def build_middleware_stack(self) -> ASGIApp:
+        return Stamp(super().build_middleware_stack(), __version__)
+
+
 def create_app(settings: ServerSettings | None = None, workspace: Workspace | None = None,
                allow_no_token: bool | None = None) -> FastAPI:
     """The server for ``settings`` (default: from the environment), on ``workspace`` (default:
@@ -144,20 +152,46 @@ def create_app(settings: ServerSettings | None = None, workspace: Workspace | No
         server.stop_heavy()
 
     # Operation ids are the function names (predict, add_examples...), which make tidy generated clients.
-    app = FastAPI(title="fewshot", version=__version__, lifespan=lifespan, openapi_tags=TAGS,
-                  description="Few-shot image classification. Errors are application/problem+json with a stable "
-                              "`code`; docs/api.md in the repository lists the routes, the status policy "
-                              "and the codes.",
-                  generate_unique_id_function=lambda route: route.name)
+    app = _App(title="fewshot", version=__version__, lifespan=lifespan, openapi_tags=TAGS,
+               description="Few-shot classification of images and sounds. With a token (FEWSHOT_TOKEN), every "
+                           "route but /api/health and /api/login needs it as a Bearer header, or the session "
+                           "cookie /api/login sets. Errors are application/problem+json with a stable "
+                           "`code`; docs/api.md in the repository lists the routes, the status policy "
+                           "and the codes.",
+               generate_unique_id_function=lambda route: route.name)
     app.state.server = server
     app.include_router(router)
     app.middleware("http")(guard)
     errors.install(app)
     amend_openapi(app)
+    _declare_auth(app)
     # Added last, so it runs first.
     app.add_middleware(LimitBody, limit=functools.partial(body_limit, server.settings.max_request_bytes))
     mount_ui(app, ui_dir())
     return app
+
+
+def _declare_auth(app: FastAPI) -> None:
+    """Declare in ``app``'s schema how requests sign in (see ``access.guard``): a Bearer token or
+    the session cookie, on every route but the open ones, so /docs has an Authorize button and
+    generated clients a place for the token. A server started without a token needs neither."""
+    build = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        schema = build()  # made once, then kept
+        if "security" not in schema:
+            schema.setdefault("components", {})["securitySchemes"] = {
+                "bearer": {"type": "http", "scheme": "bearer",
+                           "description": "The server's token (FEWSHOT_TOKEN), if it was started with one"},
+                "session": {"type": "apiKey", "in": "cookie", "name": SESSION_COOKIE,
+                            "description": "The session cookie POST /api/login sets"}}
+            schema["security"] = [{"bearer": []}, {"session": []}]
+            for path in OPEN_PATHS:
+                for op in schema["paths"].get(path, {}).values():
+                    op["security"] = []
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
 
 
 @functools.cache
@@ -467,15 +501,19 @@ def list_examples(srv: Srv, name: str, offset: int = Query(0, ge=0), limit: int 
                                "examples": [e.model_dump() for e in found[offset : offset + limit]]})
 
 
-def _downloads(srv: Server, urls: list[str]) -> list[services.Blob]:
+@contextmanager
+def _downloads(srv: Server, urls: list[str]) -> Iterator[list[services.Blob]]:
     """Fetch image URLs for the server (public addresses only); 403 unless it allows URLs. A few
     at a time, with a budget for the whole request: at most the request size limit in all and
-    ``URL_FETCH_SECONDS`` overall, so one request can't hold gigabytes or a thread for hours."""
+    ``URL_FETCH_SECONDS`` overall, so one request can't hold gigabytes or a thread for hours.
+    Each body is kept in a temporary file (removed on leaving), not in memory, as uploads are."""
     if not srv.settings.allow_urls:
         raise ApiProblem(403, errors.URL_FETCH_DISABLED, "This server doesn't fetch URLs; start it with "
                          "--allow-urls (FEWSHOT_ALLOW_URLS=1), or upload the images")
-    return services.fetch_urls(urls, srv.settings.max_upload_bytes, public_only=True, seconds=URL_FETCH_SECONDS,
-                               max_total=srv.settings.max_request_bytes, workers=URL_FETCH_WORKERS)
+    with tempfile.TemporaryDirectory(prefix="fewshot-urls-") as spool:
+        yield services.fetch_urls(urls, srv.settings.max_upload_bytes, public_only=True, seconds=URL_FETCH_SECONDS,
+                                  max_total=srv.settings.max_request_bytes, workers=URL_FETCH_WORKERS,
+                                  spool=Path(spool))
 
 
 UNDO_GROUP = Form(None, max_length=64, description=(
@@ -514,7 +552,8 @@ async def add_examples(srv: Srv, name: str, label: str = Form(...), files: list[
 def _add_examples_by_url(srv: Server, name: str, body: LabelledUrls) -> Response:
     t = srv.task(name)
     check_label(t, body.label, body.new_class, "/label")  # before downloading anything
-    return _add_examples(srv, name, body.label, _downloads(srv, body.urls), new_class=body.new_class)
+    with _downloads(srv, body.urls) as blobs:
+        return _add_examples(srv, name, body.label, blobs, new_class=body.new_class)
 
 
 @router.post("/api/tasks/{name}/examples/urls", status_code=201, response_model=AddResult, tags=["examples"],
@@ -583,7 +622,7 @@ def delete_examples(srv: Srv, name: str, body: ExampleIds) -> Response:
 
 
 # Image ids are content hashes, so an image never changes; "private": kept by the browser only, not by
-# shared caches (it may need the token). Other /api responses get "no-store" (see access.guard).
+# shared caches (it may need the token). Other /api responses get "no-store" (see guard.Stamp).
 CACHE_FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}
 IMAGE_HEADERS = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"}
 
@@ -652,7 +691,8 @@ async def add_to_inbox(srv: Srv, name: str, files: list[UploadFile] = File(...),
 
 def _add_inbox_by_url(srv: Server, name: str, urls: list[str]) -> Response:
     srv.task(name)  # 404 before downloading anything
-    return _add_inbox(srv, name, _downloads(srv, urls))
+    with _downloads(srv, urls) as blobs:
+        return _add_inbox(srv, name, blobs)
 
 
 @router.post("/api/tasks/{name}/inbox/urls", status_code=201, response_model=InboxAdded, tags=["inbox"],
@@ -664,7 +704,7 @@ async def add_urls_to_inbox(srv: Srv, name: str, body: Urls) -> Response:
 
 def _inbox_page(srv: Server, name: str, sort: str, offset: int, limit: int) -> dict[str, Any]:
     with refusals():
-        items = srv.pipe.inbox_suggestions(srv.task(name), sort)
+        items = srv.inbox_suggestions(srv.task(name), sort)
     return {"total": len(items), "offset": offset, "items": items[offset : offset + limit]}
 
 
@@ -731,12 +771,13 @@ FOLDS = Query(None, ge=2, description="Cross-validation folds (default: leave-on
 
 def _predict(srv: Server, name: str, blobs: Iterator[services.Blob] | list[services.Blob],  # pylint: disable=too-many-arguments,too-many-positional-arguments
              top_k: int | None, evidence: int, revision: int | None) -> list[dict[str, Any]]:
-    """Classify ``blobs`` ``PREDICT_CHUNK`` at a time, all with the same version of the task."""
+    """Classify ``blobs`` ``PREDICT_CHUNK`` at a time (fewer if they add up to over
+    ``services.BATCH_BYTES``), all with the same version of the task."""
     t = srv.task(name)
     with refusals():
         cfg = t.config if revision is None else t.version(revision)
     out: list[dict[str, Any]] = []
-    for part in chunked(blobs, PREDICT_CHUNK):
+    for part in services.batches(blobs, PREDICT_CHUNK, services.blob_size):
         with refusals():
             preds = services.predict(srv.pipe, t, part, top_k=top_k, evidence=evidence, cfg=cfg)
         out += [{"file": b.name, **p.to_dict()} for b, p in zip(part, preds, strict=True)]
@@ -756,7 +797,8 @@ async def predict(srv: Srv, name: str, files: list[UploadFile] = File(...),  # p
 def _predict_urls(srv: Server, name: str, urls: list[str], top_k: int | None, evidence: int,  # pylint: disable=too-many-arguments,too-many-positional-arguments
                   revision: int | None) -> list[dict[str, Any]]:
     srv.task(name)  # 404 before downloading anything
-    return _predict(srv, name, _downloads(srv, urls), top_k, evidence, revision)
+    with _downloads(srv, urls) as blobs:
+        return _predict(srv, name, blobs, top_k, evidence, revision)
 
 
 @router.post("/api/tasks/{name}/predict/urls", response_model=list[PredictionOut], tags=["predict"],

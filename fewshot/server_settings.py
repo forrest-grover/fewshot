@@ -11,7 +11,8 @@ starts. An empty variable counts as unset.
     If set, every /api request except /api/login and /api/health needs this token, as a
     ``Bearer`` header or the session cookie /api/login sets. It must be one that can't be guessed
     online (see ``token_problem``): at least 16 characters, not just a few different ones
-    repeated. ``openssl rand -hex 16`` makes a good one.
+    repeated, and only printable ASCII ones, which a header can carry, with no space at either
+    end. ``openssl rand -hex 16`` makes a good one.
 ``FEWSHOT_ALLOW_NO_TOKEN=1``
     Serve other machines without a token. Without it, a server with no token answers only
     requests that reach it on a loopback address, and ``fewshot serve`` refuses to listen on
@@ -99,6 +100,18 @@ def token_problem(token: str) -> str | None:
     return None
 
 
+def check_token_setting(token: str, what: str) -> None:
+    """Refuse (``ValueError``, naming the setting as ``what``) a token that couldn't be sent as
+    ``Authorization: Bearer``, whose value is ASCII, without spaces at either end (HTTP drops
+    them), or one that is too weak (see ``token_problem``)."""
+    if token != token.strip() or not all(" " <= c <= "~" for c in token):
+        raise ValueError(f"{what} can't be sent in an Authorization header: use only printable ASCII "
+                         "characters (letters, digits, punctuation), with no space at either end, e.g. from "
+                         "`openssl rand -hex 16`")
+    if why := token_problem(token):
+        raise ValueError(f"{what} is too weak to be safe: {why}")
+
+
 def requested_processes(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     """How many processes the server was started with, as far as can be told: uvicorn's (or
     gunicorn's) ``--workers N`` / ``-w N`` in ``argv`` (default ``sys.argv``, which a worker
@@ -170,8 +183,8 @@ class ServerSettings:  # pylint: disable=too-many-instance-attributes  # one fie
             raise ValueError(f"workers must be between 1 and {MAX_WORKERS}, got {self.workers}")
         if self.token is not None and not self.token.strip():
             object.__setattr__(self, "token", None)
-        if self.token is not None and (why := token_problem(self.token)):
-            raise ValueError(f"The token is too weak to be safe: {why}")
+        if self.token is not None:
+            check_token_setting(self.token, "The token")
         object.__setattr__(self, "allowed_hosts", frozenset(host_name(h) for h in self.allowed_hosts if h.strip()))
 
     @property
@@ -219,8 +232,8 @@ class ServerSettings:  # pylint: disable=too-many-instance-attributes  # one fie
             return int(raw)
 
         token = env.get("FEWSHOT_TOKEN", "").strip() and env["FEWSHOT_TOKEN"]
-        if token and (why := token_problem(token)):
-            raise ValueError(f"FEWSHOT_TOKEN is too weak to be safe: {why}")
+        if token:
+            check_token_setting(token, "FEWSHOT_TOKEN")
         hosts = [h for h in env.get("FEWSHOT_ALLOWED_HOSTS", "").split(",") if h.strip()]
         home = env.get("FEWSHOT_HOME", "").strip()
         return cls(home=Path(home) if home else None, token=token or None,

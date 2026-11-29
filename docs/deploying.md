@@ -25,7 +25,7 @@ FEWSHOT_ALLOWED_HOSTS=fewshot.example.com FEWSHOT_ALLOW_URLS=1 docker compose up
 
 Outside Docker, `fewshot serve` listens on 127.0.0.1. It refuses any address other than loopback without a token, because anyone who can reach the port could read and change every task. `--no-token` or `FEWSHOT_ALLOW_NO_TOKEN=1` overrides that.
 
-A token must be at least 16 characters long and contain at least 5 different characters, and the server won't start with a weaker one. `openssl rand -hex 16` gives one that passes. Set it in `FEWSHOT_TOKEN` rather than with `--token`, which other users can see in the process list. The web UI asks for the token once and gets a session cookie that lasts 30 days.
+A token must be at least 16 characters long, contain at least 5 different characters and use only printable ASCII ones (which an `Authorization` header can carry), and the server won't start with a weaker one. `openssl rand -hex 16` gives one that passes. Set it in `FEWSHOT_TOKEN` rather than with `--token`, which other users can see in the process list. The web UI asks for the token once and gets a session cookie that lasts 30 days.
 
 After 10 wrong tokens in a minute from one address, the server answers further wrong ones with 429. The right token is always accepted.
 

@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Request
 from fastapi.responses import Response
 
-from . import __version__
 from .auth import LOGIN_WINDOW
 from .errors import (
     CROSS_SITE,
@@ -140,13 +139,6 @@ def _reached_from_elsewhere(request: Request) -> str | None:
 
 
 async def guard(request: Request, call_next: Any) -> Response:
-    """``checked``, with the server's version in X-Fewshot-Version on every answer."""
-    response = await checked(request, call_next)
-    response.headers["X-Fewshot-Version"] = __version__
-    return response
-
-
-async def checked(request: Request, call_next: Any) -> Response:
     """Refuse every request to a server without a token that arrived on an address other than
     loopback (unless allowed), requests for another host name (DNS rebinding) and writes from
     other sites (CSRF), then check the token or session."""
@@ -180,6 +172,4 @@ async def checked(request: Request, call_next: Any) -> Response:
             code, text = (WRONG_TOKEN, WRONG_BEARER) if bearer else (NOT_SIGNED_IN, NOT_SIGNED_IN_TEXT)
             return problem_response(401, code, text, request.url.path, {"WWW-Authenticate": "Bearer"})
     response: Response = await call_next(request)
-    if path.startswith("/api/"):  # answers for one user (with the token): no cache may keep them
-        response.headers.setdefault("Cache-Control", "no-store")
     return response

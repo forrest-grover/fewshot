@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -33,6 +34,9 @@ if TYPE_CHECKING:
 
 SpecCheck = Callable[[str], None]  # raises to refuse an embedder spec
 Progress = Callable[[str, int, int], None]  # (stage, done, total)
+
+BATCH_BYTES = 64 * 2**20  # image bytes read ahead of storing or classifying them, at most (plus one image)
+ADD_BATCH = 256  # images read ahead of storing them, at most
 
 
 class Blob(NamedTuple):
@@ -136,20 +140,26 @@ def check_new_class(task: Task, label: str, new_class: bool = False) -> bool:
 
 # ---- images in --------------------------------------------------------------
 def fetch_urls(urls: Sequence[str], max_bytes: int, *, public_only: bool = False,  # pylint: disable=too-many-arguments
-               seconds: float | None = None, max_total: int | None = None, workers: int = 4) -> list[Blob]:
+               seconds: float | None = None, max_total: int | None = None, workers: int = 4,
+               spool: Path | None = None) -> list[Blob]:
     """Download ``urls``, ``workers`` at a time; each is at most ``max_bytes``, and with
     ``public_only`` only from public addresses (as the server does). ``seconds`` and ``max_total``
-    bound the whole batch's time and size: a URL left when either runs out isn't used, and says so.
-    A URL that can't be fetched gets its error instead of data."""
+    bound the whole batch's time and size: a URL left when either runs out isn't fetched (or, if
+    it was being fetched then, isn't used), and says so. A URL that can't be fetched gets its error
+    instead of data. With ``spool`` (a folder), each body is written to a file there and its blob
+    holds the file, so only the downloads in progress are held in memory."""
     deadline = None if seconds is None else time.monotonic() + seconds
     total = 0
     lock = threading.Lock()
+    limit = f"the {(max_total or 0) / 2**20:.3g} MB request limit"
 
-    def one(url: str) -> Blob:
+    def one(i: int, url: str) -> Blob:
         nonlocal total
         left = 20.0 if deadline is None else min(20.0, deadline - time.monotonic())
         if left <= 0:
             return Blob(url, None, f"Not fetched: the request's {seconds:g} s budget for URLs ran out")
+        if max_total is not None and total >= max_total:
+            return Blob(url, None, f"Not fetched: the images before it already fill {limit}")
         try:
             data = fetch_url(url, max_bytes, timeout=left, public_only=public_only)
         except ValueError as e:
@@ -158,12 +168,39 @@ def fetch_urls(urls: Sequence[str], max_bytes: int, *, public_only: bool = False
             total += len(data)
             over = max_total is not None and total > max_total
         if over:
-            return Blob(url, None, f"Not used: the images together exceed the {(max_total or 0) / 2**20:.3g} MB "
-                                   "request limit")
-        return Blob(url, data)
+            return Blob(url, None, f"Not used: the images together exceed {limit}")
+        if spool is None:
+            return Blob(url, data)
+        (path := spool / f"{i}.download").write_bytes(data)
+        return Blob(url, path)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(one, urls))
+        return list(pool.map(one, range(len(urls)), urls))
+
+
+def blob_size(b: Blob) -> int:
+    """How many bytes reading ``b`` holds in memory (0 if it can't be read)."""
+    if isinstance(b.data, Path):
+        try:
+            return b.data.stat().st_size
+        except OSError:
+            return 0
+    return len(b.data or b"")
+
+
+def batches[T](items: Iterable[T], size: int, weight: Callable[[T], int]) -> Iterator[list[T]]:
+    """``items`` in lists of at most ``size``, each cut short once its items' ``weight`` (bytes)
+    reaches ``BATCH_BYTES``, so one list holds at most that plus one item; one list at a time."""
+    batch: list[T] = []
+    held = 0
+    for item in items:
+        batch.append(item)
+        held += weight(item)
+        if len(batch) >= size or held >= BATCH_BYTES:
+            yield batch
+            batch, held = [], 0
+    if batch:
+        yield batch
 
 
 @dataclass
@@ -181,27 +218,29 @@ class Added:
     created: list[str] = field(default_factory=list)  # classes created
 
 
-def _added(task_call: Callable[[Iterable[Any]], Sequence[Any]], blobs: Iterable[tuple[Blob, str | None]],
-           item: Callable[[Blob, str | None], Any]) -> Added:
-    """Run ``task_call`` on the readable ``blobs`` (each with its label, if any, as
-    ``item(blob, label)``), lazily, so only the batch being stored is held in memory; unreadable
-    blobs and refused images become ``errors``."""
+def _added(task_call: Callable[[list[Any], str], Sequence[Any]], blobs: Iterable[tuple[Blob, str | None]],
+           item: Callable[[Blob, str | None], Any], undo_group: str | None) -> Added:
+    """Run ``task_call(items, undo group)`` on the readable ``blobs`` (each with its label, if any,
+    as ``item(blob, label)``, whose first field is the image bytes), lazily and in batches (see
+    ``batches``), so only the batch being stored is held in memory; every batch is in
+    ``undo_group`` (a new one if None), one undo step. Unreadable blobs and refused images become
+    ``errors``."""
     out = Added()
-    names: list[str] = []
+    group = undo_group or f"call:{uuid.uuid4().hex}"
 
-    def readable() -> Iterator[Any]:
+    def readable() -> Iterator[tuple[str, Any]]:
         for b, label in blobs:
             if b.data is None:
                 out.errors.append((b.name, b.error or "unreadable"))
             else:
-                names.append(b.name)
-                yield item(b, label)
+                yield b.name, item(b, label)
 
-    for name, r in zip(names, task_call(readable()), strict=True):
-        if isinstance(r, ValueError):
-            out.errors.append((name, str(r)))
-        else:
-            out.added.append(r)
+    for batch in batches(readable(), ADD_BATCH, lambda x: len(x[1][0])):
+        for (name, _), r in zip(batch, task_call([x for _, x in batch], group), strict=True):
+            if isinstance(r, ValueError):
+                out.errors.append((name, str(r)))
+            else:
+                out.added.append(r)
     return out
 
 
@@ -217,8 +256,8 @@ def _add_labelled(task: Task, blobs: Iterable[tuple[Blob, str | None]], undo_gro
         task.refresh()
     was = {e.id: e.label for e in task.config.examples}
     classes = set(task.class_names())
-    out = _added(lambda items: task.add_examples(items, undo_group=undo_group), blobs,
-                 lambda b, label: (_bytes(b.data), label, b.source or b.name))
+    out = _added(lambda items, group: task.add_examples(items, undo_group=group), blobs,
+                 lambda b, label: (_bytes(b.data), label, b.source or b.name), undo_group)
     for ex in out.added:  # in order, so an image given twice under two labels counts as moved once
         before = was.get(ex.id)
         if before == ex.label:
@@ -280,8 +319,8 @@ def add_to_inbox(task: Task, blobs: Iterable[Blob], undo_group: str | None = Non
     with contextlib.suppress(FileNotFoundError):  # deleted: adding raises KeyError
         task.refresh()
     waiting = {x.id for x in task.config.inbox}
-    out = _added(lambda items: task.add_to_inbox(items, undo_group=undo_group), ((b, None) for b in blobs),
-                 lambda b, _: (_bytes(b.data), b.source or b.name))
+    out = _added(lambda items, group: task.add_to_inbox(items, undo_group=group), ((b, None) for b in blobs),
+                 lambda b, _: (_bytes(b.data), b.source or b.name), undo_group)
     for item in out.added:
         (out.unchanged if item.id in waiting else out.new).append(item)
         waiting.add(item.id)

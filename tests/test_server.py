@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import anyio.to_thread
 import pydantic
@@ -288,6 +289,38 @@ def test_url_fetches_have_a_budget(client, monkeypatch):
     assert "budget for URLs ran out" in preds[0]["error"]
 
 
+def test_url_bodies_wait_on_disk_and_stop_at_the_request_limit(client, monkeypatch):
+    """Fetched bodies are kept in temporary files, not memory, until the request is done, and
+    once the request limit is reached, the URLs left aren't fetched at all."""
+    task = api_task(client, n=1)
+    set_settings(monkeypatch, client, allow_urls=True, max_request_mb=(len(png(RED)) + 1) / 2**20)
+    monkeypatch.setattr(fewshot.api, "URL_FETCH_WORKERS", 1)  # in order
+    fetched = []
+
+    def fake_fetch(url, max_bytes, timeout=20.0, public_only=False):  # pylint: disable=unused-argument
+        fetched.append(url)
+        return png(RED)
+
+    monkeypatch.setattr(fewshot.services, "fetch_url", fake_fetch)
+    held: list[bytes | Path | None] = []
+    real = fewshot.services.predict
+
+    def spy(pipe, t, blobs, **kw):
+        held.extend(b.data for b in blobs)
+        return real(pipe, t, blobs, **kw)
+
+    monkeypatch.setattr(fewshot.services, "predict", spy)
+    urls = [f"http://h/{i}.png" for i in range(4)]
+    preds = client.post(f"/api/tasks/{task}/predict/urls", json={"urls": urls}).json()
+    assert fetched == urls[:2]  # the second passes the limit; the rest aren't fetched
+    assert [(p["error"] or "").split(":")[0] for p in preds] == ["", "Not used", "Not fetched", "Not fetched"]
+    assert "the images before it already fill the" in preds[2]["error"]
+    assert preds[0]["label"] == "red"
+    assert isinstance(held[0], Path)
+    assert not held[0].exists()
+    assert held[1:] == [None] * 3
+
+
 def test_export_headers_and_import_with_another_embedder(client):
     """The export says its size and how many examples were left out; import can switch embedder."""
     task = api_task(client, n=1)
@@ -344,6 +377,16 @@ def test_tokens_that_could_be_guessed_are_refused():
         assert ServerSettings(token=good).token == good
 
 
+def test_tokens_a_header_cant_carry_are_refused():
+    """A token works as a Bearer header as well as at /api/login, so it must be printable ASCII
+    (a header's value is read as Latin-1) without spaces at its ends (HTTP drops them)."""
+    for bad in ("pässwörd-0123456789ab", "0123456789abcdef\n", " 0123456789abcdef", "0123456789\tabcdef"):
+        with pytest.raises(ValueError, match="The token can't be sent in an Authorization header: use only printable"):
+            ServerSettings(token=bad)
+    with pytest.raises(ValueError, match="FEWSHOT_TOKEN can't be sent in an Authorization header"):
+        ServerSettings.from_env({"FEWSHOT_TOKEN": "0123456789abcdef\r"})
+
+
 def test_importing_the_api_reads_no_settings_and_makes_no_workspace(tmp_path, monkeypatch):
     """`import fewshot.api` has no side effects; `fewshot.api.app` is built from the environment
     on first use, and a bad setting stops it with a message instead of a traceback."""
@@ -366,11 +409,11 @@ def test_importing_the_api_reads_no_settings_and_makes_no_workspace(tmp_path, mo
 
 def test_uvicorn_app_string_loads(tmp_path):
     """`uvicorn fewshot.api:app` finds the app, as `fewshot serve` would build it."""
-    code = ("import uvicorn.importer as i; app = i.import_from_string('fewshot.api:app'); "
-            "print(type(app).__name__, app.state.server.settings.warm)")
+    code = ("import fastapi, uvicorn.importer as i; app = i.import_from_string('fewshot.api:app'); "
+            "print(isinstance(app, fastapi.FastAPI), app.state.server.settings.warm)")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120,
                          env={"PATH": "", "FEWSHOT_HOME": str(tmp_path / "ws"), "FEWSHOT_WARM": "0"})
-    assert out.stdout.split() == ["FastAPI", "False"]
+    assert out.stdout.split() == ["True", "False"]
 
 
 # ---- threads -------------------------------------------------------------
@@ -472,18 +515,82 @@ def test_uploads_are_read_and_classified_a_chunk_at_a_time(client, monkeypatch):
 
 
 @pytest.mark.usefixtures("task_t")
-def test_added_images_are_handed_over_lazily(client, monkeypatch):
-    """The store gets the uploads as a generator, so it holds one chunk of images at a time."""
-    kinds = []
+def test_predictions_are_also_cut_by_bytes(client, monkeypatch):
+    """However few files, the images classified at once add up to about BATCH_BYTES at most."""
+    seen = []
+    real = fewshot.services.predict
+
+    def spy(pipe, task, blobs, **kw):
+        seen.append(len(blobs))
+        return real(pipe, task, blobs, **kw)
+
+    monkeypatch.setattr(fewshot.services, "predict", spy)
+    files = query_files(5)
+    monkeypatch.setattr(fewshot.services, "BATCH_BYTES", len(files[0][1][1]) + 1)  # just over one image: cut at two
+    assert [p["label"] for p in client.post("/api/tasks/t/predict", files=files).json()] == ["red"] * 5
+    assert seen == [2, 2, 1]
+
+
+def test_blob_sizes_count_what_reading_them_holds(tmp_path):
+    """A file counts its size (nothing if it is gone), bytes their length, an unreadable blob nothing."""
+    (f := tmp_path / "a.png").write_bytes(b"12345")
+    sizes = [fewshot.services.blob_size(fewshot.services.Blob("x", data)) for data in
+             (f, tmp_path / "gone.png", b"123", None)]
+    assert sizes == [5, 0, 3, 0]
+
+
+def test_inbox_listings_are_kept_while_the_task_is_unchanged(client, monkeypatch):
+    """Paging through the inbox computes its suggestions once per version of the task and order;
+    any change to the task (a new revision) computes them again."""
+    task = api_task(client, n=1)
+    files = [("files", (f"b{i}.png", png(RED, noise=10, seed=90 + i), "image/png")) for i in range(3)]
+    assert client.post(f"/api/tasks/{task}/inbox", files=files).status_code == 201
+    calls = []
+    real = client.srv.pipe.inbox_suggestions
+
+    def spy(t, sort="uncertain"):
+        calls.append(sort)
+        return real(t, sort)
+
+    monkeypatch.setattr(client.srv.pipe, "inbox_suggestions", spy)
+    pages = [client.get(f"/api/tasks/{task}/inbox?limit=1&offset={i}").json() for i in range(3)]
+    assert calls == ["uncertain"]
+    assert len({p["items"][0]["id"] for p in pages}) == 3
+    assert {p["total"] for p in pages} == {3}
+    client.get(f"/api/tasks/{task}/inbox?sort=added")
+    assert calls == ["uncertain", "added"]
+    first = pages[0]["items"][0]["id"]
+    assert client.post(f"/api/tasks/{task}/inbox/dismiss", json={"ids": [first]}).status_code == 200
+    assert client.get(f"/api/tasks/{task}/inbox").json()["total"] == 2
+    assert calls == ["uncertain", "added", "uncertain"]
+    monkeypatch.setattr(fewshot.server, "INBOX_LISTINGS", 1)
+    for sort in ("added", "uncertain"):  # only the newest listing kept now
+        client.get(f"/api/tasks/{task}/inbox?sort={sort}")
+    assert calls[3:] == ["added", "uncertain"]  # "added" had been pushed out
+    assert client.get(f"/api/tasks/{task}/inbox?sort=uncertain").status_code == 200
+    assert len(calls) == 5  # kept
+
+
+@pytest.mark.usefixtures("task_t")
+def test_added_images_are_handed_over_a_batch_at_a_time(client, monkeypatch):
+    """The store gets the uploads in batches, cut at ADD_BATCH images or once they add up to
+    BATCH_BYTES, so only one batch of image bytes is held at a time; all of them one undo step."""
+    seen = []
     real = Task.add_examples
 
     def spy(self, items, chunk=256, **kw):
-        kinds.append(isinstance(items, list))
+        seen.append(len(items))
         return real(self, items, chunk, **kw)
 
     monkeypatch.setattr(Task, "add_examples", spy)
-    assert client.post("/api/tasks/t/examples", data={"label": "red"}, files=query_files(3)).status_code == 201
-    assert kinds == [False]
+    files = query_files(5)
+    monkeypatch.setattr(fewshot.services, "BATCH_BYTES", len(files[0][1][1]) + 1)  # just over one image: cut at two
+    before = client.get("/api/tasks/t").json()["examples"]
+    r = client.post("/api/tasks/t/examples", data={"label": "red"}, files=files)
+    assert r.status_code == 201
+    assert len(r.json()["added"]) == 5
+    assert seen == [2, 2, 1]
+    assert client.post("/api/tasks/t/undo").json()["examples"] == before  # all three batches undone at once
 
 
 @pytest.mark.usefixtures("task_t")

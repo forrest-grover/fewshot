@@ -1,4 +1,5 @@
-"""ASGI pieces of the server's protection: body size limits, Host and cross-site checks."""
+"""ASGI pieces of the server's protection: body size limits, Host and cross-site checks, and the
+headers every answer carries."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import re
 from collections.abc import Callable
 
 from starlette._utils import get_route_path  # what the router matches by
+from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -121,6 +123,33 @@ class LimitBody:  # pylint: disable=too-few-public-methods  # an ASGI middleware
         mb = limit / 1024 / 1024
         await problem_response(413, PAYLOAD_TOO_LARGE, f"Request is larger than the {mb:.3g} MB limit",
                                Request(scope).url.path, limit_bytes=limit)(scope, receive, send)
+
+
+class Stamp:  # pylint: disable=too-few-public-methods  # an ASGI middleware is just __call__
+    """Give every answer ``X-Fewshot-Version: version``, and each /api one that sets no
+    Cache-Control ``no-store``: it answers for one user (with the token), so no cache may keep it.
+    It wraps the whole app, outside even Starlette's handler of unexpected errors and ``LimitBody``,
+    so 500s and 413s carry them too."""
+
+    def __init__(self, inner: ASGIApp, version: str) -> None:
+        self.inner = inner
+        self.version = version
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+        api = route_path(scope).startswith("/api/")
+
+        async def stamped(msg: Message) -> None:
+            if msg["type"] == "http.response.start":
+                headers = MutableHeaders(scope=msg)
+                headers["X-Fewshot-Version"] = self.version
+                if api and "cache-control" not in headers:
+                    headers["Cache-Control"] = "no-store"
+            await send(msg)
+
+        await self.inner(scope, receive, stamped)
 
 
 # Routes whose bodies may be large: uploads (multipart only) and JSON lists of ids. The limit

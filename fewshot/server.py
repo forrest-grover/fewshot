@@ -9,7 +9,7 @@ import contextvars
 import functools
 import logging
 import threading
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, TypeVar
@@ -33,6 +33,8 @@ log = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
+INBOX_LISTINGS = 4  # inbox listings with suggestions kept, so paging through one computes it once
+
 
 class Server:  # pylint: disable=too-many-instance-attributes  # the server's parts, one each
     """Everything one app serves: its settings, workspace, pipeline, jobs and access control."""
@@ -50,6 +52,8 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
         self.warned_exposed = False  # see access.guard
         self._heavy: ThreadPoolExecutor | None = None  # made when first needed, after each shutdown too
         self._heavy_lock = threading.Lock()
+        self._inbox: OrderedDict[tuple[str, int, str, str], list[dict[str, Any]]] = OrderedDict()
+        self._inbox_lock = threading.Lock()
 
     @property
     def heavy(self) -> ThreadPoolExecutor:
@@ -87,6 +91,24 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
                              "(fewshot.client: create_task)", task=name, similar_to=near) from e
         except KeyError as e:
             raise from_error(e) from e
+
+    def inbox_suggestions(self, task: Task, sort: str) -> list[dict[str, Any]]:
+        """``Pipeline.inbox_suggestions``, kept for the last ``INBOX_LISTINGS`` versions of a task
+        and orders asked for, so the pages of one listing come from one computation. Any change to
+        the task is a new revision (a re-created task a new uid), so a kept listing is never stale
+        (one computed as the task changed may be of the newer version, which is no worse)."""
+        cfg = task.config
+        key = cfg.uid, cfg.revision, cfg.embedder, sort
+        with self._inbox_lock:
+            if (kept := self._inbox.get(key)) is not None:
+                self._inbox.move_to_end(key)
+                return kept
+        items = self.pipe.inbox_suggestions(task, sort)
+        with self._inbox_lock:
+            self._inbox[key] = items
+            while len(self._inbox) > INBOX_LISTINGS:
+                self._inbox.popitem(last=False)
+        return items
 
     def warm_models(self) -> list[str]:
         """Load the embedders the most tasks use (up to the loaded-model limit), or the default one

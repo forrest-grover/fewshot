@@ -75,7 +75,9 @@ def test_a_crash_is_a_problem_without_its_details(tmp_path, monkeypatch, caplog)
         raise RuntimeError("/secret/path exploded")
 
     monkeypatch.setattr(fewshot.api, "loaded_embedders", broken)
-    body = _problem(client.get("/api/health"), 500, "INTERNAL")
+    r = client.get("/api/health")
+    body = _problem(r, 500, "INTERNAL")
+    assert (r.headers["x-fewshot-version"], r.headers["cache-control"]) == (fewshot.__version__, "no-store")
     assert (body["type"], body["detail"]) == ("about:blank", "Internal error; see the server log")
     assert "secret" not in str(body)
     assert "Internal error answering GET /api/health: RuntimeError" in caplog.text
@@ -474,6 +476,27 @@ def test_the_server_says_its_version(client):
     assert r.headers["x-fewshot-version"] == fewshot.__version__
     assert client.get("/api/nope").headers["x-fewshot-version"] == fewshot.__version__
     assert client.get("/openapi.json").json()["info"]["version"] == fewshot.__version__
+    too_big = client.post("/api/tasks", content=b"x" * (2 * 2**20), headers={"content-type": "application/json"})
+    assert too_big.status_code == 413  # refused before the app, by LimitBody
+    assert (too_big.headers["x-fewshot-version"], too_big.headers["cache-control"]) == (fewshot.__version__,
+                                                                                        "no-store")
+    assert "cache-control" not in client.get("/openapi.json").headers  # not an /api answer
+
+
+def test_openapi_declares_how_to_sign_in(client):
+    """The schema declares the Bearer token and the session cookie for every route but the open
+    ones (an Authorize button in /docs, a token hook in generated clients); it covers sounds too."""
+    spec = client.get("/openapi.json").json()
+    assert spec["components"]["securitySchemes"] == {
+        "bearer": {"type": "http", "scheme": "bearer",
+                   "description": "The server's token (FEWSHOT_TOKEN), if it was started with one"},
+        "session": {"type": "apiKey", "in": "cookie", "name": "fewshot_session",
+                    "description": "The session cookie POST /api/login sets"}}
+    assert spec["security"] == [{"bearer": []}, {"session": []}]
+    open_ops = {(path, method) for path, item in spec["paths"].items() for method, op in item.items()
+                if op.get("security") == []}
+    assert open_ops == {("/api/health", "get"), ("/api/login", "post")}
+    assert spec["info"]["description"].startswith("Few-shot classification of images and sounds.")
 
 
 def test_openapi_fits_generated_clients(client):

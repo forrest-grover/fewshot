@@ -13,6 +13,7 @@ from PIL import Image
 import fewshot.api
 import fewshot.history
 import fewshot.routing
+import fewshot.services
 from fewshot import models
 from fewshot.images import image_id
 from fewshot.store import Task, Workspace
@@ -657,7 +658,7 @@ def test_an_upload_whose_files_are_closed_stops_cleanly(client, monkeypatch, cap
     files it was reading are closed: the upload stops with a 400 and a log line, the batch being
     read isn't stored, and batches stored before stay."""
     assert client.post("/api/tasks", json={"name": "t", "embedder": "fake:color"}).status_code == 201
-    monkeypatch.setattr(Task.add_examples, "__defaults__", (2, None))  # batches of 2 images
+    monkeypatch.setattr(fewshot.services, "ADD_BATCH", 2)  # batches of 2 images
     files = [UploadFile(io.BytesIO(png(RED, noise=10, seed=i)), filename=f"r{i}.png") for i in range(5)]
     files[3].file.close()
     with pytest.raises(HTTPException) as e:

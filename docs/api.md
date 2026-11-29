@@ -1,6 +1,6 @@
 # REST API
 
-`fewshot serve` serves the API under `/api`. The running server has interactive docs at `/docs` and the OpenAPI schema at `/openapi.json`. Each operation's id is its handler's name, such as `predict`, `add_examples` or `list_tasks`, and generated clients get those as method names. Send the token as `Authorization: Bearer $FEWSHOT_TOKEN` when the server has one.
+`fewshot serve` serves the API under `/api`. The running server has interactive docs at `/docs` and the OpenAPI schema at `/openapi.json`. Each operation's id is its handler's name, such as `predict`, `add_examples` or `list_tasks`, and generated clients get those as method names. Send the token as `Authorization: Bearer $FEWSHOT_TOKEN` when the server has one. The schema declares this as the `bearer` security scheme (the Authorize button in `/docs`), with the `fewshot_session` cookie that `POST /api/login` sets as the alternative; `/api/health` and `/api/login` need neither.
 
 ## Routes
 
@@ -57,7 +57,7 @@ A 422 lists every problem in the request at once under `errors`, each with a JSO
 
 | Status | Meaning | Codes |
 | --- | --- | --- |
-| 400 | well-formed, but it can't be done | `INVALID_REQUEST`, `INVALID_EMBEDDER`, `UNKNOWN_CLASSIFIER`, `NO_IMAGES_ADDED`, `NO_EXAMPLES`, `UPLOAD_INTERRUPTED`, `UNKNOWN_HOST` |
+| 400 | well-formed, but it can't be done | `INVALID_REQUEST`, `INVALID_EMBEDDER`, `NO_IMAGES_ADDED`, `NO_EXAMPLES`, `UPLOAD_INTERRUPTED`, `UNKNOWN_HOST` |
 | 401 | missing or wrong token | `NOT_SIGNED_IN`, `WRONG_TOKEN` |
 | 403 | refused by the server's settings | `EMBEDDER_NOT_ALLOWED`, `URL_FETCH_DISABLED`, `CROSS_SITE`, `NO_SERVER_TOKEN` |
 | 404 | no such task, class, example, revision, job or route | `TASK_NOT_FOUND`, `TASK_UNREADABLE`, `CLASS_NOT_FOUND`, `EXAMPLE_NOT_FOUND`, `REVISION_NOT_FOUND`, `JOB_NOT_FOUND`, `NOT_FOUND`, `ROUTE_NOT_FOUND` |
@@ -80,6 +80,6 @@ Revisions start again in a task deleted and re-created under the same name. Each
 
 ## Versions and compatibility
 
-`/api/health` reports the server's `version` and its `api_version`, which is `1`. Every response carries an `X-Fewshot-Version` header.
+`/api/health` reports the server's `version` and its `api_version`, which is `1`. Every response carries an `X-Fewshot-Version` header, errors such as 413 and 500 included.
 
 Within one `api_version`, responses only gain fields, and clients must ignore fields they don't know. `fewshot.client` keeps unknown fields. A field or parameter that is going away is first marked deprecated in the OpenAPI schema. Requests that use it get a `Deprecation: true` header, and it stays for at least one minor release. [CHANGELOG.md](../CHANGELOG.md) lists every change that can break a client.
