@@ -152,6 +152,16 @@ def _wheel_files(src, out):
     return names
 
 
+def test_the_dev_extra_declares_what_the_wheel_test_builds_with():
+    """The wheel test builds without isolation, with the installed setuptools, so the dev extra
+    declares it (torch happens to pull it in today, but needn't)."""
+    tomllib = pytest.importorskip("tomllib")
+    root = Path(__file__).resolve().parent.parent
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text())
+    assert pyproject["build-system"]["build-backend"].startswith("setuptools")
+    assert [d for d in pyproject["project"]["optional-dependencies"]["dev"] if d.startswith("setuptools")]
+
+
 def test_a_wheel_carries_the_built_ui_and_py_typed(tmp_path):
     """A wheel built after the UI carries web/dist as fewshot/web, so a non-editable install serves
     it; built without one (or again after it is gone), it has none. Either way it has py.typed,
