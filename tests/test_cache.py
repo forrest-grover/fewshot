@@ -329,7 +329,11 @@ def test_a_dry_run_prune_works_without_write_access(ws):
     two_each(ws)
     assert prune_unused(ws, dry_run=True) == (0, 0)
     assert not ws.cache_path.exists()  # a dry run doesn't make one
-    EmbeddingCache(ws.cache_path).put_many("x", {"gone": np.ones(1, np.float32)})
+    cache = EmbeddingCache(ws.cache_path)
+    cache.put_many("x", {"gone": np.ones(1, np.float32)})
+    # Closed before listing: closing removes SQLite's -wal and -shm files, which would vanish
+    # between the listing and their chmod if the garbage collector closed it then (seen on macOS).
+    cache._conn.close()  # pylint: disable=protected-access
     paths = [*sorted(ws.root.rglob("*"), reverse=True), ws.root]
     for p in paths:
         p.chmod(0o555 if p.is_dir() else 0o444)
