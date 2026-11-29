@@ -38,7 +38,7 @@ import re
 import shutil
 import threading
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -551,8 +551,8 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
             raise result
         return result
 
-    def add_examples(self, items: Iterable[tuple[bytes, str, str]],
-                     chunk: int = ADD_CHUNK, undo_group: str | None = None) -> list[Example | ValueError]:
+    def add_examples(self, items: Iterable[tuple[bytes, str, str]], chunk: int = ADD_CHUNK,
+                     undo_group: str | None = None, was: Mapping[str, str] | None = None) -> list[Example | ValueError]:
         """Store ``(image bytes, label, source)`` items, like ``add_example`` but with one save per
         ``chunk`` items instead of one per image, and one undo step for the whole call. Calls with
         the same ``undo_group`` (any string the caller chooses, e.g. for one upload sent in several
@@ -561,15 +561,18 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
         Returns one entry per item: its ``Example``, or the ``ValueError`` that kept it out (an
         unreadable image or a bad class name). Images are decoded to check them before the task is
         locked, so a long import doesn't block other writers for its whole length; ``items`` may be
-        a generator, and only one chunk of image bytes is held at a time.
+        a generator, and only one chunk of image bytes is held at a time. With ``was`` (each example's
+        class by id, as the caller read it to choose the labels), an example whose class isn't that
+        once the task is locked (another process moved or added it meanwhile) keeps its class.
         """
         group = ("examples", undo_group or f"call:{uuid.uuid4().hex}")
         results: list[Example | ValueError] = []
         for batch in chunked(items, chunk):
-            results += self._add_batch(batch, group)
+            results += self._add_batch(batch, group, was)
         return results
 
-    def _add_batch(self, batch: list[tuple[bytes, str, str]], group: tuple[str, str]) -> list[Example | ValueError]:
+    def _add_batch(self, batch: list[tuple[bytes, str, str]], group: tuple[str, str],
+                   was: Mapping[str, str] | None) -> list[Example | ValueError]:
         """Add one chunk (saving unless every item failed), in undo group ``group`` (see
         ``_save_in_group``), so one undo takes back the whole call or group."""
         checked = [_check_item(*item, self.media) for item in batch]  # decoding happens here, before locking
@@ -582,15 +585,16 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
             legacy = {e.id: i for i, e in enumerate(examples) if len(e.id) == 16}  # 16 chars: older tasks
             waiting = {x.id for x in self.config.inbox}
             for c in checked:
-                if isinstance(c, ValueError):
-                    out.append(c)
+                i = -1 if isinstance(c, ValueError) else at.get(c.id, legacy.get(c.id[:16], -1))  # -1: not stored
+                if isinstance(c, ValueError) or (i >= 0 and was is not None
+                                                 and was.get(examples[i].id) != examples[i].label):
+                    out.append(c if isinstance(c, ValueError) else examples[i])  # (changed since ``was``: left)
                     continue
                 self._ensure_class(c.label)
                 if c.id in waiting:  # labelled now: no longer waiting in the inbox
                     self.config.inbox = [x for x in self.config.inbox if x.id != c.id]
                     waiting.discard(c.id)
-                i = at.get(c.id, legacy.get(c.id[:16]))
-                if i is not None:  # already stored: just relabel (if it was in another class)
+                if i >= 0:  # already stored: just relabel (if it was in another class)
                     changed += [c.label] if examples[i].label != c.label else []
                     ex = examples[i] = examples[i].model_copy(update={"label": c.label})
                 else:

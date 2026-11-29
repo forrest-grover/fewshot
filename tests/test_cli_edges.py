@@ -153,7 +153,7 @@ def test_import_leaves_out_an_image_in_two_class_folders(run, task, root, tmp_pa
     again = run("import", task, folder)
     assert again.exit_code == 0, again.output
     assert ("Nothing new: all 2 images are already in t; left out 1 image as a copy of one in another class "
-            "folder (see above)") in again.stderr
+            "(see above)") in again.stderr
     assert f"left out {folder / 'zz' / '40.png'}" in again.stderr
     assert run("import", task, folder, "--strict").exit_code == 1  # --strict: nothing may be left out
 
@@ -168,7 +168,7 @@ def test_import_takes_the_next_file_for_a_copy_left_out(run, root, tmp_path):
     assert run("create", "t", "--embedder", "fake:color").exit_code == 0
     r = run("import", "t", folder, "--shots", "1", "--strict")
     assert r.exit_code == 1  # with --strict, a copy left out fails the import (after importing the rest)
-    assert "Error: Left out 1 image as a copy of one in another class folder (--strict)" in r.stderr
+    assert "Error: Left out 1 image as a copy of one in another class (--strict)" in r.stderr
     assert "t now has 2 examples in 2 classes" in r.stderr
     examples = Workspace(root).get("t").config.examples
     assert sorted((e.label, e.source) for e in examples) == [("a", "0.png"), ("b", "5.png")]
@@ -209,7 +209,7 @@ def test_import_leaves_an_example_where_it_is_if_two_other_folders_have_it(run, 
     assert (f"left out {folder / 'a' / '0.png'}: the same image as {folder / 'b' / '0.png'}; an image has one "
             "class, so this copy was left out of a, and the image is in z") in r.stderr
     assert f"left out {folder / 'b' / '0.png'}: the same image as {folder / 'a' / '0.png'}" in r.stderr
-    assert ("Nothing new: the image is already in t; left out 2 images as copies of ones in other class folders "
+    assert ("Nothing new: the image is already in t; left out 2 images as copies of ones in other classes "
             "(see above)") in r.stderr
     assert [e.label for e in Workspace(root).get("t").config.examples] == ["z"]
 
@@ -393,6 +393,16 @@ def test_json_too_long_to_buffer_that_cant_be_written_is_said_to_be_stdout(monke
         monkeypatch.setattr(typer, "echo", mock.Mock(side_effect=error))
         with pytest.raises(OSError, match=r"No space|Broken pipe") as e:
             cli_common.echo_json({"a": 1})
+        assert e.value.filename == filename
+
+
+def test_csv_too_long_to_buffer_that_cant_be_written_is_said_to_be_stdout(monkeypatch):
+    """CSV (`predict --csv`) that fails while it is written names stdout too, as JSON does."""
+    for error, filename in ((OSError(errno.ENOSPC, "No space left on device"), "stdout"),
+                            (BrokenPipeError(errno.EPIPE, "Broken pipe"), None)):
+        monkeypatch.setattr(sys, "stdout", mock.Mock(write=mock.Mock(side_effect=error)))
+        with pytest.raises(OSError, match=r"No space|Broken pipe") as e:
+            cli_common.write_csv(["a"], [[1]])
         assert e.value.filename == filename
 
 

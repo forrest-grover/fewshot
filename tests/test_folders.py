@@ -335,6 +335,74 @@ def test_an_import_reads_the_task_again_after_looking_for_copies(ws, tmp_path, m
     assert len(r.new) == 1
 
 
+def _move_x_on_first_read(ws, monkeypatch):
+    """While an import's files are read again to be added, another process moves x to zebra."""
+    real = folders.read_or_empty
+
+    def read(path):
+        if path.name == "x.png":
+            other = Workspace(ws.root).get("t")
+            other.relabel(next(e.id for e in other.config.examples if e.source == "x.png"), "zebra")
+        return real(path)
+
+    monkeypatch.setattr(folders, "read_or_empty", read)
+
+
+def test_an_import_leaves_an_example_moved_while_its_files_are_added(ws, run, tmp_path, monkeypatch):
+    """An example another process moves after the import chose its class (while the files are
+    read again and added) stays where it was moved, and is reported as left there, not moved
+    back nor counted as unchanged in silence; the CLI and the library warn of it."""
+    _files(tmp_path, {"apple": {"x.png": X, "y.png": Y}})
+    t = ws.create("t", embedder="fake:color")
+    services.import_folder(t, tmp_path)
+    _files(tmp_path, {"apple": {"z.png": Z}})
+    _move_x_on_first_read(ws, monkeypatch)
+    r = services.import_folder(t, tmp_path)
+    assert {e.source: e.label for e in Workspace(ws.root).get("t").config.examples} == \
+        {"x.png": "zebra", "y.png": "apple", "z.png": "apple"}
+    assert [(e.source, e.label, wanted) for e, wanted in r.left] == [("x.png", "zebra", "apple")]
+    assert (r.moved, sorted(e.source for e in r.unchanged), [e.source for e in r.new]) == ([], ["x.png", "y.png"],
+                                                                                          ["z.png"])
+    t.relabel(next(e.id for e in t.config.examples if e.source == "x.png"), "apple")
+    cli_run = run("import", "t", tmp_path)
+    assert cli_run.exit_code == 0, cli_run.output
+    assert "x.png: left in zebra, where another process put it while the folder was imported" in cli_run.stderr
+    t.relabel(next(e.id for e in t.config.examples if e.source == "x.png"), "apple")
+    with pytest.warns(UserWarning, match=r"x\.png: left in zebra.*would have put it in apple"):
+        assert t.add_examples_from_dir(tmp_path) == 0
+    assert {e.source: e.label for e in t.config.examples}["x.png"] == "zebra"
+
+
+def test_add_examples_keeps_an_example_changed_since_was(ws):
+    """Task.add_examples with ``was`` leaves an example whose class isn't what ``was`` says (moved
+    or added by another process) as it is, and adds the rest as ever."""
+    t = ws.create("t", embedder="fake:color")
+    old = t.add_example(X, "zebra", "x.png")
+    out = t.add_examples([(X, "apple", "x.png"), (Y, "apple", "y.png"), (Z, "apple", "z.png"), (b"", "apple", "e")],
+                         was={old.id: "apple"})
+    assert [r.label if not isinstance(r, ValueError) else "error" for r in out] == ["zebra", "apple", "apple", "error"]
+    assert t.add_examples([(Y, "berry", "y.png")], was={old.id: "zebra"})[0].label == "apple"  # y: apple, not None
+    assert t.add_examples([(X, "berry", "x.png")], was={old.id: "zebra"})[0].label == "berry"
+
+
+def test_an_import_plans_once_however_many_rounds_it_takes(ws, tmp_path, monkeypatch):
+    """With --shots, each round of reading more files only counts what each folder takes: the
+    plan (each file's place, the copies) is made once, at the end, so a chain of copies that
+    takes a round per folder doesn't cost a plan per round."""
+    images = [png(RED, noise=9, seed=i) for i in range(6)]
+    _files(tmp_path, {f"c{i}": {"0.png": images[max(i - 1, 0)], "1.png": images[i]} for i in range(5)})
+    plans, real = [], folders._ordered  # pylint: disable=protected-access
+
+    def ordered(*a):
+        plans.append(1)
+        return real(*a)
+
+    monkeypatch.setattr(folders, "_ordered", ordered)
+    t = ws.create("t", embedder="fake:color")
+    r = services.import_folder(t, tmp_path, shots=1)
+    assert (len(r.added), len(r.duplicates), len(plans)) == (5, 4, 1)
+
+
 def test_add_examples_from_dir_reads_the_task_again_first(ws, tmp_path):
     """Task.add_examples_from_dir sees examples another process added since the task was read:
     one of them in two other class folders stays in its class, as with `fewshot import`."""

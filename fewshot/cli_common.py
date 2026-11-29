@@ -26,7 +26,7 @@ from .classifiers import NotReady
 from .embedders import report_loading
 from .exceptions import ClassNameNearMiss
 from .fetch import fetch_url, is_url
-from .folders import image_files, readable_name
+from .folders import image_files, moved_meanwhile, readable_name
 from .inbox import ALREADY_LABELLED
 from .services import Added, Blob
 from .store import Task, Workspace
@@ -386,18 +386,21 @@ def source_name(src: Source) -> str:
 Update = Callable[..., None]  # update(done, total, stage=None)
 STAGES = {"embedding": "Embedding", "evaluating": "Cross-validating fold"}  # the library's stage names, shown
 PLAIN_AFTER = 3.0  # seconds after which a run without a terminal prints its progress every 10%
+PLAIN_EVERY = 10.0  # seconds after which it prints its progress again anyway, if it isn't 10% further on
 
 
 @contextlib.contextmanager
 def progress(what: str) -> Iterator[Update]:
     """Progress on stderr while the block runs: a bar on a terminal, else (for runs longer than a
-    few seconds) a line every 10%, unless --quiet. Yields ``update(done, total, stage=None)``,
-    where ``stage`` (``"embedding"``, ``"evaluating"`` or any text) replaces ``what``."""
+    few seconds) a line every 10%, and every ``PLAIN_EVERY`` seconds when it gets no further (its
+    total grew, say, as an import's first pass reads more files), unless --quiet. Yields
+    ``update(done, total, stage=None)``, where ``stage`` (``"embedding"``, ``"evaluating"`` or any
+    text) replaces ``what``."""
     from rich.console import Console  # pylint: disable=import-outside-toplevel  # keeps --help fast
     from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeRemainingColumn  # pylint: disable=import-outside-toplevel
 
     tty = sys.stderr is not None and sys.stderr.isatty()  # None: closed (`2>&-`), so nothing is shown
-    start, shown_pct = time.monotonic(), {"": -1}
+    start, shown_pct, last = time.monotonic(), {"": -1}, [0.0]  # last: when a line was printed
 
     with Progress(TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn(), TimeRemainingColumn(),
                   console=Console(stderr=True), transient=True, disable=not tty or FLAGS.quiet) as shown:
@@ -407,11 +410,12 @@ def progress(what: str) -> Iterator[Update]:
             model, _, step = (stage or "").rpartition(" ")  # compare's stages are like "2/3 embedding"
             label = STAGES.get(step, stage or what) + (f" (model {model})" if model and step in STAGES else "")
             shown.update(tid, completed=done, total=total, description=label)
-            if tty or FLAGS.quiet or not total or time.monotonic() - start < PLAIN_AFTER:
+            now = time.monotonic()
+            if tty or FLAGS.quiet or not total or now - start < PLAIN_AFTER:
                 return
             pct = 100 * done // total // 10 * 10
-            if pct > shown_pct.get(label, -1):
-                shown_pct[label] = pct
+            if pct > shown_pct.get(label, -1) or now - last[0] >= PLAIN_EVERY:
+                shown_pct[label], last[0] = max(pct, shown_pct.get(label, -1)), now
                 typer.echo(f"{label} {done}/{total} ({pct}%)", err=True)
 
         yield update
@@ -461,6 +465,8 @@ def outcome(result: Added) -> Outcome:
     skipped, failed = report_failed(result)
     for f, why in result.duplicates:
         typer.secho(f"left out {f}: {why}", fg="yellow", err=True)
+    for ex, wanted in result.left:
+        typer.secho(moved_meanwhile(ex.source or ex.id, ex.label, wanted), fg="yellow", err=True)
     unchanged = {id(e) for e in result.unchanged}
     return Outcome(sum(id(e) not in unchanged for e in result.added), Counter(was for _, was in result.moved),
                    len(skipped) + len(result.unchanged), len(failed), len(result.duplicates), result.copied)
@@ -484,11 +490,12 @@ def things(media: str, n: int | None = None) -> str:
 
 
 def as_copies(media: str, n: int) -> str:
-    """ "1 image as a copy of one in another class folder" or "3 images as copies of ones in other
-    class folders" (or audio files), for what an import left out."""
+    """ "1 image as a copy of one in another class" or "3 images as copies of ones in other
+    classes" (or audio files), for what an import left out: each is the same image as a file
+    imported into another class, or as an example of another class already."""
     if n == 1:
-        return f"{things(media, n)} as a copy of one in another class folder"
-    return f"{things(media, n)} as copies of ones in other class folders"
+        return f"{things(media, n)} as a copy of one in another class"
+    return f"{things(media, n)} as copies of ones in other classes"
 
 
 def every(media: str, n: int) -> str:
@@ -579,6 +586,11 @@ def write_csv(header: list[str], rows: list[list[Any]], with_header: bool = True
     for how cells are written. With stdout closed (``>&-``) they are dropped, as other output is."""
     if sys.stdout is None:
         return
-    for row in [header] * with_header + rows:
-        sys.stdout.write(csv_line(row) + "\n")
-    sys.stdout.flush()  # rows printed a batch at a time reach a pipe as each batch finishes
+    try:
+        for row in [header] * with_header + rows:
+            sys.stdout.write(csv_line(row) + "\n")
+        sys.stdout.flush()  # rows printed a batch at a time reach a pipe as each batch finishes
+    except OSError as e:  # as ``echo_json``: a write that fails is said to be of stdout
+        if not isinstance(e, BrokenPipeError):
+            e.filename = e.filename or "stdout"
+        raise

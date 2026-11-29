@@ -429,6 +429,23 @@ def test_progress_without_a_terminal_prints_lines(monkeypatch, capsys):
     assert len(err) == 13
 
 
+def test_progress_without_a_terminal_goes_on_when_its_total_grows(monkeypatch, capsys):
+    """A stage whose total grows (an import's first pass reading more files) prints no new 10%
+    for a while; a line every ``PLAIN_EVERY`` seconds still shows it going on."""
+    clock = [100.0]
+    monkeypatch.setattr(cli_common, "PLAIN_AFTER", 0.0)
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: False)
+    with cli_common.progress("Working") as update:
+        update(9, 10, "Looking for copies")
+        update(10, 20, "Looking for copies")  # 50%: no further on
+        clock[0] += cli_common.PLAIN_EVERY
+        update(11, 20, "Looking for copies")
+        update(12, 20, "Looking for copies")
+        update(19, 20, "Looking for copies")  # 90% again: not new
+    assert capsys.readouterr().err.splitlines() == ["Looking for copies 9/10 (90%)", "Looking for copies 11/20 (50%)"]
+
+
 # ---- errors name the fix ---------------------------------------------------------------
 def test_errors_say_what_to_do(run, task, root, tmp_path):
     """Errors that have a next step name it."""

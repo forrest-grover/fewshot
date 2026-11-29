@@ -31,6 +31,7 @@ from .fsutil import os_reason
 from .text import check_class_name, near_miss
 
 if TYPE_CHECKING:
+    from .models import Example
     from .pipeline import Pipeline, Prediction
     from .store import Task, Workspace
 
@@ -234,7 +235,9 @@ class Added:  # pylint: disable=too-many-instance-attributes  # one list per kin
     them, or of the same class (or waiting in the inbox already), so adding them changed nothing
     (``added`` includes both; ``new`` is the rest). ``created`` names the classes made for them,
     and ``duplicates`` the copies of an image an import left out (see ``import_folder``);
-    ``copied`` counts the images, examples already, of which an import had only such copies."""
+    ``copied`` counts the images, examples already, of which an import had only such copies, and
+    ``left`` the examples an import left where another process put them while it ran (see
+    ``import_folder``; they are ``unchanged`` too)."""
 
     added: list[Any] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)  # (name, reason)
@@ -244,6 +247,7 @@ class Added:  # pylint: disable=too-many-instance-attributes  # one list per kin
     created: list[str] = field(default_factory=list)  # classes created
     duplicates: list[tuple[str, str]] = field(default_factory=list)  # (name, why): copies of an image left out
     copied: int = 0  # images already in the task (none of them added again) whose copies were left out
+    left: list[tuple[Any, str]] = field(default_factory=list)  # (example, the class the import would have given it)
 
 
 def _added(task_call: Callable[[list[Any], str], Sequence[Any]], blobs: Iterable[tuple[Blob, str | None]],
@@ -300,14 +304,25 @@ def _before(task: Task, into: _Before | None = None) -> _Before:
 def _add_labelled(task: Task, blobs: Iterable[tuple[Blob, str | None]], undo_group: str | None,
                   prior: _Before | None = None) -> Added:
     """Add each readable blob as an example of its label, in one undo step, noting the examples
-    that were in another class before (re-adding an image moves it): as ``prior`` says, if given
-    (it may be filled in as ``blobs`` are read), else as the task is read now."""
+    that were in another class before (re-adding an image moves it): as the task is read now, or
+    with ``prior`` (filled in as ``blobs`` are read, as an import chooses the labels) as it says,
+    and an example whose class isn't what ``prior`` says once the task is locked to store it is
+    left there (see ``Task.add_examples``) and listed in ``left``."""
     was, classes = prior or _before(task)
-    out = _added(lambda items, group: task.add_examples(items, undo_group=group), blobs,
-                 lambda b, label: (_bytes(b.data), label, b.source or b.name), undo_group)
+    left: list[tuple[Example, str]] = []
+
+    def add(items: list[tuple[bytes, str, str]], group: str) -> Sequence[Example | ValueError]:
+        results = task.add_examples(items, undo_group=group, was=None if prior is None else prior.labels)
+        left.extend((r, label) for (_, label, _), r in zip(items, results, strict=True)
+                    if not isinstance(r, ValueError) and r.label != label)
+        return results
+
+    out = _added(add, blobs, lambda b, label: (_bytes(b.data), label, b.source or b.name), undo_group)
+    out.left, kept = left, {id(ex) for ex, _ in left}
+    was = dict(was)  # (``prior`` stays as the import read it: ``Task.add_examples`` compares with it)
     for ex in out.added:  # in order, so an image given twice under two labels counts as moved once
         before = was.get(ex.id)
-        if before == ex.label:
+        if before == ex.label or id(ex) in kept:
             out.unchanged.append(ex)
         elif before is not None:
             out.moved.append((ex, before))
@@ -344,7 +359,9 @@ def import_folder(task: Task, folder: Path, shots: int | None = None,
     ``duplicates``, not as errors; a file that changed while it was imported is an error. The
     task is read again once the folder's files have been read to find the copies, just before
     the images are given their classes, so a change made meanwhile in another process (an
-    example moved) is seen, and what ``moved`` reports is from that same read."""
+    example moved) is seen, and what ``moved`` reports is from that same read. An example that
+    another process moves (or adds) after that read, while the files are imported, is left where
+    it put it, and listed in ``left``: the import chose its class by what the task held before."""
     prior = _Before({}, set())
     duplicates: list[Duplicate] = []
     changed: list[Changed] = []

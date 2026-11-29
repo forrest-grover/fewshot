@@ -16,12 +16,12 @@ for p in Pipeline(ws).predict(task, ["new/cat1.jpg", "new/dog1.jpg"]):
 
 A `Prediction` has `label`, which is `None` when the image is rejected as unknown, along with `top_label`, `confidence`, `similarity` and `scores`, the probability of each class. `ws.create` takes the same settings as `fewshot create`, such as `embedder=` and `classifier=`.
 
-`add_examples_from_dir` treats an image in several class folders as `fewshot import` does ([cli.md](cli.md#importing-a-folder)), warning of each copy it leaves out with a `UserWarning`. It reads the task again once it has looked for copies, so it sees examples another process added or moved meanwhile, and raises `ValueError` for a file it couldn't read or that changed while it was imported, after adding the rest. It returns how many images it added or moved from another class; images that were examples of their class already aren't counted.
+`add_examples_from_dir` treats an image in several class folders as `fewshot import` does ([cli.md](cli.md#importing-a-folder)), warning of each copy it leaves out with a `UserWarning`. It reads the task again once it has looked for copies, so it sees examples another process added or moved meanwhile; one moved or added after that, while the files are added, is left where it was put, with a `UserWarning`. It raises `ValueError` for a file it couldn't read or that changed while it was imported, after adding the rest. It returns how many images it added or moved from another class; images that were examples of their class already aren't counted.
 
 A `Task` has these methods besides `add_examples_from_dir`:
 
 - `task.add_example(data, label)` adds one image from bytes and creates the class if needed.
-- `task.add_examples(items)` takes `(bytes, label, source)` tuples. It saves once per 256 images, and the whole call is one undo step.
+- `task.add_examples(items)` takes `(bytes, label, source)` tuples. It saves once per 256 images, and the whole call is one undo step. With `was=` (each example's class by id, as you read the task to choose the labels), an example whose class is something else by the time it is stored, because another process changed it, keeps that class.
 - `task.undo()`, `task.edit_examples(...)` and `task.edit_class(...)` do what the matching commands do.
 
 `ws.rename(old, new)` renames a task. The CLI, the server and your code can use the same workspace at the same time; [workspace.md](workspace.md) explains how changes are kept apart.
