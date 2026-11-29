@@ -336,7 +336,7 @@ def rename_task(srv: Srv, name: str, body: Rename) -> Response:
     """Rename a task: 400 if the new name is bad, 409 TASK_EXISTS if it is taken."""
     srv.task(name)
     with refusals():
-        return task_json(srv.ws.rename(name, body.name))
+        return task_json(srv.jobs.renamed(name, srv.ws.rename(name, body.name)))
 
 
 @router.post("/api/tasks/{name}/duplicate", status_code=201, response_model=TaskDetail, tags=["tasks"],

@@ -343,6 +343,21 @@ def test_a_job_follows_its_task_renamed_by_the_server(client, monkeypatch, kind,
         assert kept["comparison"] == job["result"]
 
 
+def test_a_job_is_listed_and_shared_under_its_tasks_new_name(client, monkeypatch):
+    """Once the server renames a task, its jobs carry the new name: the same evaluation asked for
+    under it is the job already running, not a second one."""
+    task = api_task(client, n=2)
+    started, release = stall_embedding(client, monkeypatch)
+    jid = start_job(client, task, "evaluate")
+    assert started.wait(5)
+    assert client.post(f"/api/tasks/{task}/rename", json={"name": task}).status_code == 200  # saves nothing
+    assert client.post(f"/api/tasks/{task}/rename", json={"name": "moved"}).status_code == 200
+    assert start_job(client, "moved", "evaluate") == jid
+    assert [(j["id"], j["task"]) for j in client.get("/api/tasks/moved/jobs").json()] == [(jid, "moved")]
+    release.set()
+    assert wait_for_job(client, jid)["status"] == "done"
+
+
 @pytest.mark.parametrize("media", ["image", "audio"])
 @pytest.mark.parametrize("change", ["delete", "rename elsewhere"])
 @pytest.mark.parametrize("kind", ["evaluate", "compare"])

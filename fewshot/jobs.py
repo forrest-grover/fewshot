@@ -8,9 +8,12 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .exceptions import error_code, http_status, message
+
+if TYPE_CHECKING:
+    from .store import Task
 
 log = logging.getLogger(__name__)
 
@@ -141,6 +144,20 @@ class Jobs:
         """The jobs of the task with ``uid`` (whatever it is called now), newest first."""
         with self._lock:
             return [j for j in reversed(self._jobs.values()) if j.uid == uid]
+
+    def renamed(self, old: str, task: Task) -> Task:
+        """``task`` was called ``old`` before the rename it just saved: so are its jobs now, and those
+        of the revision before, which differs only in its name, are of this one, so that the same
+        work asked for under its new name is the job already running (see ``start``). Returns ``task``
+        (renamed to the name it had, it saved nothing)."""
+        uid, revision = task.config.uid, task.config.revision
+        with self._lock:
+            for j in self._jobs.values():
+                if j.uid == uid and j.task == old != task.name:
+                    j.task = task.name
+                    if j.revision == revision - 1:
+                        j.revision = revision
+        return task
 
     def running(self) -> list[Job]:
         """Jobs running and not asked to stop."""
