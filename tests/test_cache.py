@@ -10,6 +10,7 @@ import time
 import numpy as np
 import pytest
 
+import fewshot.cache
 from fewshot import fsutil, store
 from fewshot.cache import EmbeddingCache, prune_unused
 from fewshot.store import Workspace
@@ -255,6 +256,14 @@ def test_prune_is_not_starved_by_a_stream_of_changes(ws, monkeypatch):
     monkeypatch.setattr(fsutil, "TURNSTILE_SECONDS", 30)
     order: list[str] = []
     waited = threading.Event()
+    hold = fewshot.cache._hold_every_task  # pylint: disable=protected-access
+
+    def holding(*args, **kw):  # noted while the prune holds the lock: once it lets go, x may come first
+        tasks = hold(*args, **kw)
+        order.append("holding")
+        return tasks
+
+    monkeypatch.setattr(fewshot.cache, "_hold_every_task", holding)
     with fsutil.workspace_lock(ws.root / "tasks", shared=True):  # a change in progress
         pruning = threading.Thread(target=lambda: order.append(f"pruned {prune_unused(ws, waiting=waited.set)}"))
         pruning.start()
@@ -274,7 +283,8 @@ def test_prune_is_not_starved_by_a_stream_of_changes(ws, monkeypatch):
         assert not nested.is_alive()
     pruning.join(5)
     later.join(5)
-    assert order == ["nested", "pruned (0, 0)", "x"]
+    order.remove("pruned (0, 0)")  # appended once the prune is done, maybe after x
+    assert order == ["nested", "holding", "x"]
 
 
 def test_a_slow_change_holds_up_other_changes_only_briefly(ws, monkeypatch):
