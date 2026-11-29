@@ -407,13 +407,20 @@ def os_reason(e: Exception) -> str:
 
 
 def name_taken(folder: Path) -> exc.TaskExists:
-    """Why a new task can't take the name of ``folder``, which exists: a task has it, or a folder
-    that isn't one (holding files but no task.json, see ``abandoned``) is in the way."""
+    """Why a new task can't take the name of ``folder``, which exists: a task has it, or something
+    that isn't one is in the way: a file, a folder holding files but no task.json (see
+    ``abandoned``), or an empty folder too new to be taken for a crash's leftover."""
     name = folder.name
-    if folder.is_dir() and not (folder / "task.json").exists() and holds_files(folder):
-        return exc.TaskExists(f"The folder tasks/{name} holds files but no task.json, so it isn't a task but takes "
-                              "its name (a partial restore or sync, say): put back its task.json (its history/ "
-                              "folder may keep earlier versions) or move the folder away", task=name)
+    if folder.exists() and not folder.is_dir():
+        return exc.TaskExists(f"tasks/{name} is a file, not a task, but takes its name: move it away", task=name)
+    if folder.is_dir() and not (folder / "task.json").exists():
+        if holds_files(folder):
+            return exc.TaskExists(f"The folder tasks/{name} holds files but no task.json, so it isn't a task but "
+                                  "takes its name (a partial restore or sync, say): put back its task.json (its "
+                                  "history/ folder may keep earlier versions) or move the folder away", task=name)
+        return exc.TaskExists(f"Task {name!r} is being made, or its empty folder tasks/{name} was left behind (a "
+                              "folder left alone for a while is taken back): try again later, or remove the folder",
+                              task=name)
     return exc.TaskExists(f"Task {name!r} already exists", task=name)
 
 

@@ -352,7 +352,8 @@ def test_task_config_defaults():
 
 
 def test_create_race_is_a_clean_error(ws, monkeypatch):
-    """If another create wins between the name check and mkdir, the loser gets ValueError."""
+    """If another create wins between the name check and mkdir, the loser gets ValueError saying
+    so (the rival's folder is still empty: its task is being made)."""
     real_mkdir = Path.mkdir
 
     def mkdir_after_rival(self, *args, **kwargs):
@@ -361,8 +362,18 @@ def test_create_race_is_a_clean_error(ws, monkeypatch):
         return real_mkdir(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "mkdir", mkdir_after_rival)
-    with pytest.raises(ValueError, match="Task 't' already exists"):
+    with pytest.raises(ValueError, match="^Task 't' is being made, or its empty folder tasks/t was left behind"):
         ws.create("t")
+
+
+def test_a_file_in_the_way_of_a_task_is_named(ws):
+    """A file where a task's folder would be is no task (not found), and a create says so."""
+    (ws.root / "tasks").mkdir(parents=True, exist_ok=True)
+    (ws.root / "tasks" / "f").write_text("")
+    with pytest.raises(KeyError, match="No task"):
+        ws.get("f")
+    with pytest.raises(ValueError, match="^tasks/f is a file, not a task, but takes its name: move it away$"):
+        ws.create("f")
 
 
 def test_a_folder_without_task_json_in_the_way_is_named(ws):
