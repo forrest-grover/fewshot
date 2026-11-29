@@ -428,7 +428,7 @@ def evaluate_task(pipe: Pipeline, task: Task, folds: int | None = None, seed: in
     }
 
 
-def compare_embedders(pipe: Pipeline, task: Task, embedders: Sequence[str], folds: int | None = None,  # pylint: disable=too-many-arguments,too-many-positional-arguments
+def compare_embedders(pipe: Pipeline, task: Task, embedders: Sequence[str], folds: int | None = None,  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
                       seed: int = 0, progress: EvalProgress | None = None,
                       again: dict[str, Any] | None = None) -> dict[str, Any]:
     """Cross-validate the task with each embedder in turn (its other settings unchanged, except the

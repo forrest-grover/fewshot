@@ -362,7 +362,7 @@ def test_create_race_is_a_clean_error(ws, monkeypatch):
         return real_mkdir(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "mkdir", mkdir_after_rival)
-    with pytest.raises(ValueError, match="^Task 't' is being made, or its empty folder tasks/t was left behind"):
+    with pytest.raises(ValueError, match=r"^Task 't' is being made, or its empty folder tasks/t was left behind"):
         ws.create("t")
 
 
@@ -372,7 +372,7 @@ def test_a_file_in_the_way_of_a_task_is_named(ws):
     (ws.root / "tasks" / "f").write_text("")
     with pytest.raises(KeyError, match="No task"):
         ws.get("f")
-    with pytest.raises(ValueError, match="^tasks/f is a file, not a task, but takes its name: move it away$"):
+    with pytest.raises(ValueError, match=r"^tasks/f is a file, not a task, but takes its name: move it away$"):
         ws.create("f")
 
 

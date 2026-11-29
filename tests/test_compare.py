@@ -183,7 +183,7 @@ def test_cli_compare(run, monkeypatch):
     assert "Give another --embedder" in run("compare", "t").output
     assert "Give another --embedder" in run("compare", "t", "-e", "fake:color").output
 
-    def fake(_pipe, _task, specs, _folds, progress):
+    def fake(_pipe, _task, specs, _folds, progress, again=None):  # pylint: disable=unused-argument
         progress("1/2 embedding", 1, 1)
         return {"revision": 1, "current": specs[0], "n_examples": 8, "best": specs[1],
                 "results": [{"embedder": specs[0], "accuracy": None}, {"embedder": specs[1], "accuracy": 1.0,

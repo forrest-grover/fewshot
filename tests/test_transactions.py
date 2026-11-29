@@ -211,7 +211,7 @@ def test_gc_spares_a_folder_still_being_built(ws, monkeypatch):
     p.mkdir()
     with fsutil.dir_lock(p):
         assert ws.gc()["folders"] == 0
-        with pytest.raises(ValueError, match="already exists"):
+        with pytest.raises(ValueError, match="is being made"):
             ws.create("building")
         assert p.exists()
     assert ws.gc()["folders"] == 1

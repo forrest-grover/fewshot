@@ -354,6 +354,8 @@ def test_a_comparison_after_a_rename_runs_again_only_what_failed(client, monkeyp
     started, release = threading.Event(), threading.Event()
 
     class Broken(ColorEmbedder):
+        """Waits for ``release``, then fails to embed."""
+
         spec = "fake:broken"
 
         def _embed_image_batch(self, images):

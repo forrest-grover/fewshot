@@ -71,14 +71,14 @@ def following[R](t: Task, work: Callable[[R | None], R], failed: Callable[[R], b
         if holds_task(path, uid):  # an error of its own (or a file missing from a task still there)
             raise
         error: Exception | None = e
-        result = None
+        done: R | None = None
     else:
         if not failed(result) or holds_task(path, uid):
             return result
-        error = None
+        error, done = None, result
     if t.path != path and holds_task(t.path, uid):
         renamed = t.config.model_copy(update={"name": before.name, "revision": before.revision}) == before
-        return following(t, work, failed, result if renamed else None)
+        return following(t, work, failed, done if renamed else None)
     raise exc.TaskNotFound(f"Task {name!r} was renamed or deleted while it was being evaluated",
                            task=name) from error
 

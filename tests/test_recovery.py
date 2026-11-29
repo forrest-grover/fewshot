@@ -35,7 +35,7 @@ def _age(path, seconds=3600):
 def test_leftover_folder_from_a_crash_frees_its_name(ws):
     """A task folder without task.json blocks its name only while it may still be being made."""
     (ws.root / "tasks" / "x").mkdir()
-    with pytest.raises(ValueError, match="already exists"):
+    with pytest.raises(ValueError, match="is being made"):
         ws.create("x")
     _age(ws.root / "tasks" / "x")
     assert ws.create("x").name == "x"
