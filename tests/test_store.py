@@ -295,7 +295,8 @@ def test_add_example_rejects_empty_label(ws):
 
 
 def test_add_examples_from_dir(ws, tmp_path):
-    """Only image files directly inside class folders are imported."""
+    """Only image files directly inside class folders are imported; the count returned is of the
+    images added (or moved), not those already examples of their class."""
     src = tmp_path / "src"
     (src / "red" / "nested").mkdir(parents=True)
     (src / "green").mkdir()
@@ -308,6 +309,9 @@ def test_add_examples_from_dir(ws, tmp_path):
     assert t.add_examples_from_dir(src) == 2
     assert t.class_names() == ["green", "red"]
     assert [(e.label, e.source) for e in t.config.examples] == [("green", "c.png"), ("red", "a.PNG")]
+    (src / "red" / "a.PNG").rename(src / "green" / "a.png")  # moves it to green
+    assert t.add_examples_from_dir(src) == 1
+    assert t.add_examples_from_dir(src) == 0
 
 
 def test_example_lookup_relabel_and_delete(ws, monkeypatch):

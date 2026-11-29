@@ -614,11 +614,15 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
     def add_examples_from_dir(self, folder: Path | str, shots: int | None = None) -> int:
         """Import ``folder/<class>/<image>`` as ``fewshot import`` does (at most ``shots`` per class, hidden
         entries skipped, each copy left out warned of: see ``folders.import_files``); returns how many were
-        added. Raises ``ValueError`` for the first image that can't be read, after adding the others."""
+        added or moved from another class, not counting those that were examples of their class already.
+        Raises ``ValueError`` for the first image that can't be read, after adding the others."""
+        return add_from_dir(self.add_examples, Path(folder), shots, self.media, self._labels)
+
+    def _labels(self) -> dict[str, str]:
+        """Each example's class, by id, as the task is now (read again, if it changed on disk)."""
         with contextlib.suppress(FileNotFoundError):  # deleted: adding raises KeyError
             self.refresh()
-        was = {e.id: e.label for e in self.config.examples}
-        return add_from_dir(self.add_examples, Path(folder), shots, self.media, was)
+        return {e.id: e.label for e in self.config.examples}
 
     def example(self, eid: str) -> Example:
         """Look up an example by id; raises ``KeyError`` if missing."""

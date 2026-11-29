@@ -32,12 +32,14 @@ A command exits 0 on success and 1 on failure, including failure on some of its 
 
 `fewshot import TASK FOLDER` makes a class of each subfolder of FOLDER. Images that are examples of their class already are skipped, so importing the same folder again adds only what is new.
 
-An image can be an example of one class only, so when the same file content is in several class folders, one copy at most is imported. `import` first reads every file to find which are copies, then gives each image one class:
+An image can be an example of one class only, so when the same file content is in several class folders, one copy at most is imported. `import` first reads the files of each class folder to find which are copies: all of them, or with `--shots N` the first N. It then gives each image it found one class:
 
-- an image that is already an example stays in its class if that class's folder has a copy; otherwise it moves to the one class folder that has it, or stays in its class if several do;
-- a new image goes to the first of its folders in sorted order.
+- a new image goes to the first of its folders in sorted order;
+- an image that is already an example stays in its class, unless its class's folder doesn't have it and just one other folder does. Then it moves to that folder, but only if every other folder was read in full, and with `--shots`, only if that folder has a shot left for it.
 
-Then each class folder gets (at most `--shots` of) the images given to it, in file name order. A copy in any other folder is left out with a warning that names it and another copy, once per folder (the same image twice in one folder is taken once, silently), and doesn't use up one of `--shots`: the folder's next image is taken instead (with `--shots`, the files after the last one a folder takes are not looked at). A new image whose file in its first folder is past `--shots` there isn't imported, and the warning says so. Copies left out don't make the command fail (only `--strict` does); when nothing new is left to import, `import` says what was already there and what was left out, and exits 0. The files taken are read again to be imported, and one that changed in between is reported and skipped (exit 1). `task.add_examples_from_dir` in Python follows the same rules.
+Each class folder then takes the images given to it, in file name order. A copy in any other folder is left out with a warning that names it and another copy, once per folder (the same image twice in one folder is taken once, silently). A copy doesn't use up one of `--shots`: a folder that takes fewer than N reads as many more of its files, and the images are given again, until every folder takes N or has been read in full. So with `--shots`, `import` reads about N files per folder, plus one for each copy, and never looks at the rest. An image whose file in an earlier folder wasn't read goes to the later folder that read it, where a full import would have put it in the earlier one (a full import afterwards leaves it where it is).
+
+Copies left out don't make the command fail (only `--strict` does). When nothing new is left to import, `import` says what was already there and what was left out, and exits 0. The task is read again after the files are looked at, so an example moved meanwhile (in the web UI, say) is seen and reported if the import moves it back. The files taken are read again to be imported, and one that changed in between is reported and skipped (exit 1); a copy of it left out says the image wasn't imported. A folder whose name can't be a class (one with a `\`, say) is reported and plays no part in finding copies. `task.add_examples_from_dir` in Python follows the same rules.
 
 ## Class names that look like typos
 

@@ -16,7 +16,7 @@ for p in Pipeline(ws).predict(task, ["new/cat1.jpg", "new/dog1.jpg"]):
 
 A `Prediction` has `label`, which is `None` when the image is rejected as unknown, along with `top_label`, `confidence`, `similarity` and `scores`, the probability of each class. `ws.create` takes the same settings as `fewshot create`, such as `embedder=` and `classifier=`.
 
-`add_examples_from_dir` treats an image in several class folders as `fewshot import` does ([cli.md](cli.md#importing-a-folder)), warning of each copy it leaves out with a `UserWarning`; it reads the task again first, so it sees examples added by another process, and raises `ValueError` for a file it couldn't read or that changed while it was imported, after adding the rest.
+`add_examples_from_dir` treats an image in several class folders as `fewshot import` does ([cli.md](cli.md#importing-a-folder)), warning of each copy it leaves out with a `UserWarning`. It reads the task again once it has looked for copies, so it sees examples another process added or moved meanwhile, and raises `ValueError` for a file it couldn't read or that changed while it was imported, after adding the rest. It returns how many images it added or moved from another class; images that were examples of their class already aren't counted.
 
 A `Task` has these methods besides `add_examples_from_dir`:
 

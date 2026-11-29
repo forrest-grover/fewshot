@@ -295,7 +295,7 @@ def test_names_that_arent_utf8(run, task, root, tmp_path):
     listed.write_bytes(os.fsencode(odd) + b"\n")
     r = run("predict", task, "--from-file", listed, "--csv")
     assert r.exit_code == 0, r.output
-    assert Workspace(root).get(task).add_examples_from_dir(str(folder)) == 2  # a str folder too
+    assert Workspace(root).get(task).add_examples_from_dir(str(folder)) == 0  # a str folder too; imported already
     assert readable_name("\ud800") == "?"  # a lone surrogate not from a file name's bytes
     assert readable_name(os.fsdecode(b"a\x81\x80")) == "a\x81€"  # undefined in Windows-1252: Latin-1
 

@@ -396,7 +396,7 @@ def progress(what: str) -> Iterator[Update]:
     from rich.console import Console  # pylint: disable=import-outside-toplevel  # keeps --help fast
     from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeRemainingColumn  # pylint: disable=import-outside-toplevel
 
-    tty = sys.stderr.isatty()
+    tty = sys.stderr is not None and sys.stderr.isatty()  # None: closed (`2>&-`), so nothing is shown
     start, shown_pct = time.monotonic(), {"": -1}
 
     with Progress(TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn(), TimeRemainingColumn(),
@@ -434,13 +434,15 @@ class Outcome:
     """What adding images did, counted: ``added`` (new and moved), how many were ``moved`` from which
     classes, ``skipped`` (there already: an example of the same class, or for the inbox already
     labelled or waiting), ``failed`` (unreadable) and, for an import, the ``duplicates`` left out
-    (copies of an image in another class folder)."""
+    (copies of an image in another class folder) and how many images were already examples but
+    only ``copied`` (each copy left out, none of them added again)."""
 
     added: int
     moved: Counter[str]
     skipped: int
     failed: int
     duplicates: int = 0
+    copied: int = 0
 
 
 def report_failed(result: Added) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
@@ -461,7 +463,7 @@ def outcome(result: Added) -> Outcome:
         typer.secho(f"left out {f}: {why}", fg="yellow", err=True)
     unchanged = {id(e) for e in result.unchanged}
     return Outcome(sum(id(e) not in unchanged for e in result.added), Counter(was for _, was in result.moved),
-                   len(skipped) + len(result.unchanged), len(failed), len(result.duplicates))
+                   len(skipped) + len(result.unchanged), len(failed), len(result.duplicates), result.copied)
 
 
 def moved_text(moved: Counter[str]) -> str:
@@ -481,6 +483,14 @@ def things(media: str, n: int | None = None) -> str:
     return f"{one}s" if n is None else f"{n} {one}{'' if n == 1 else 's'}"
 
 
+def as_copies(media: str, n: int) -> str:
+    """ "1 image as a copy of one in another class folder" or "3 images as copies of ones in other
+    class folders" (or audio files), for what an import left out."""
+    if n == 1:
+        return f"{things(media, n)} as a copy of one in another class folder"
+    return f"{things(media, n)} as copies of ones in other class folders"
+
+
 def every(media: str, n: int) -> str:
     """ "the image is" or "all 3 images are" (or audio files), for "Nothing new" messages."""
     return f"the {things(media)[:-1]} is" if n == 1 else f"all {things(media, n)} are"
@@ -496,9 +506,9 @@ def finish_adding(o: Outcome, strict: bool, nothing: str, verb: str = "added", m
         fail(f"No {things(media)} were {verb}" if o.added == 0 else f"Not {verb}: {o.failed} of "
              f"{things(media, o.added + o.skipped + o.failed)} (see above)")
     if strict and o.skipped:
-        fail(f"Skipped {things(media, o.skipped)} that were there already (--strict)")
+        fail(f"Skipped {things(media, o.skipped)} that {'was' if o.skipped == 1 else 'were'} there already (--strict)")
     if strict and o.duplicates:
-        fail(f"Left out {things(media, o.duplicates)} as copies of one in another class folder (--strict)")
+        fail(f"Left out {as_copies(media, o.duplicates)} (--strict)")
 
 
 def add_files(task: Task, label: str, files: Sequence[Source]) -> Outcome:
@@ -513,8 +523,14 @@ def add_files(task: Task, label: str, files: Sequence[Source]) -> Outcome:
 
 # ---- output -----------------------------------------------------------------------
 def echo_json(obj: Any) -> None:
-    """Print ``obj`` as indented JSON."""
-    typer.echo(json.dumps(obj, indent=2))
+    """Print ``obj`` as indented JSON. A write that fails (``> /dev/full``) is said to be of stdout:
+    output this long fails while it is written, not when it is flushed at the end."""
+    try:
+        typer.echo(json.dumps(obj, indent=2))
+    except OSError as e:
+        if not isinstance(e, BrokenPipeError):  # a reader gone (`| head`) is quiet, as ever
+            e.filename = e.filename or "stdout"
+        raise
 
 
 def one_format(**flags: bool) -> str:

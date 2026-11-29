@@ -19,6 +19,7 @@ from .cli_common import (
     TASK_ARG,
     App,
     Outcome,
+    as_copies,
     check_class,
     check_new_class,
     command_group,
@@ -108,10 +109,11 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
     said so), but if a folder's name is close to an existing class's, nothing is imported: it is
     taken for a typo unless --new-class is given. The whole import is one undo step. Images that
     are examples of their class already are skipped, so importing the same folder again adds only
-    what is new. An image in several class folders (the same file content) has one class: an
-    example already stays in its class if that class's folder has a copy, else it moves to the one
-    folder that has it (and stays put if several do); a new image goes to the first folder in
-    sorted order. Each other copy is reported as left out and doesn't count toward --shots.
+    what is new. An image in several class folders (the same file content) has one class: a new
+    image goes to the first folder in sorted order; an example already stays in its class, unless
+    its class's folder doesn't have it and one other folder does, when it moves there. Each other
+    copy is reported as left out and doesn't count toward --shots; with --shots, only the files
+    needed are read, so a copy past a folder's shots isn't seen (see docs/cli.md).
     Nothing new to import is no error. Exits 1 if any image couldn't be read or imported, or with
     --strict if any was skipped or left out.
     """
@@ -136,21 +138,29 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
         say(f"Created {len(created)} {'class' if len(created) == 1 else 'classes'} in {name}: {shown}")
     if o.added:
         skipped = f", skipped {o.skipped} already in the task" if o.skipped else ""
-        skipped += f", left out {o.duplicates} as copies (see above)" if o.duplicates else ""
+        skipped += f", left out {o.duplicates} as {'a copy' if o.duplicates == 1 else 'copies'} (see above)" \
+            if o.duplicates else ""
         say(f"Imported {things(t.media, o.added)} into {name}{moved_text(o.moved)}{skipped}; {name} now has "
-            f"{len(t.config.examples)} examples in {len(t.config.classes)} classes")
+            f"{_count(len(t.config.examples), 'example')} in {_count(len(t.config.classes), 'class')}")
         if before == 0:
             say(f"Next: `fewshot eval {name}` to measure accuracy, or `fewshot predict {name} FILE...`")
     finish_adding(o, strict, _nothing_new(o, name, t.media), "imported", t.media)
 
 
+def _count(n: int, one: str) -> str:
+    """ "1 example", "2 examples", "1 class", "3 classes"."""
+    return f"{n} {one}" if n == 1 else f"{n} {one}{'es' if one.endswith('s') else 's'}"
+
+
 def _nothing_new(o: Outcome, name: str, media: str) -> str:
-    """What an import that added nothing (and had no failures) says: what is already in the task,
-    and how many copies were left out."""
-    copies = f"left out {things(media, o.duplicates)} as copies of one in another class folder (see above)"
-    if not o.skipped:
+    """What an import that added nothing (and had no failures) says: what is already in the task
+    (the images taken that were there, and those of which only copies were found), and how many
+    copies were left out."""
+    copies = f"left out {as_copies(media, o.duplicates)} (see above)"
+    if not o.skipped + o.copied:
         return f"Nothing imported: {copies}"
-    return f"Nothing new: {every(media, o.skipped)} already in {name}" + (f"; {copies}" if o.duplicates else "")
+    return f"Nothing new: {every(media, o.skipped + o.copied)} already in {name}" + \
+        (f"; {copies}" if o.duplicates else "")
 
 
 def _check_folder_names(t: Task, folder: Path, shots: int | None) -> None:

@@ -26,7 +26,7 @@ from .classifiers import SETTING_MAX
 from .embedders import check_embedder
 from .exceptions import ClassNameNearMiss
 from .fetch import fetch_url
-from .folders import Changed, Duplicate, import_files, read_or_empty, readable_name
+from .folders import Changed, Duplicate, Update, import_files, read_or_empty, readable_name, with_failed
 from .fsutil import os_reason
 from .text import check_class_name, near_miss
 
@@ -228,12 +228,13 @@ def batches[T](items: Iterable[T], size: int, weight: Callable[[T], int]) -> Ite
 
 
 @dataclass
-class Added:
+class Added:  # pylint: disable=too-many-instance-attributes  # one list per kind of outcome
     """What adding images did: the examples (or inbox images) stored, each image left out, and
     which of the stored examples were already examples of another class, so adding them moved
     them, or of the same class (or waiting in the inbox already), so adding them changed nothing
     (``added`` includes both; ``new`` is the rest). ``created`` names the classes made for them,
-    and ``duplicates`` the copies of an image an import left out (see ``import_folder``)."""
+    and ``duplicates`` the copies of an image an import left out (see ``import_folder``);
+    ``copied`` counts the images, examples already, of which an import had only such copies."""
 
     added: list[Any] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)  # (name, reason)
@@ -242,6 +243,7 @@ class Added:
     new: list[Any] = field(default_factory=list)  # the items stored that weren't there before, in any class
     created: list[str] = field(default_factory=list)  # classes created
     duplicates: list[tuple[str, str]] = field(default_factory=list)  # (name, why): copies of an image left out
+    copied: int = 0  # images already in the task (none of them added again) whose copies were left out
 
 
 def _added(task_call: Callable[[list[Any], str], Sequence[Any]], blobs: Iterable[tuple[Blob, str | None]],
@@ -275,13 +277,32 @@ def _bytes(data: bytes | Path | None) -> bytes:
     return read_or_empty(data) if isinstance(data, Path) else data or b""
 
 
-def _add_labelled(task: Task, blobs: Iterable[tuple[Blob, str | None]], undo_group: str | None) -> Added:
-    """Add each readable blob as an example of its label, in one undo step, noting the examples
-    that were in another class before (re-adding an image moves it)."""
+class _Before(NamedTuple):
+    """What a task held before images were added to it: each example's class, by id, and the classes."""
+
+    labels: dict[str, str]
+    classes: set[str]
+
+
+def _before(task: Task, into: _Before | None = None) -> _Before:
+    """Read ``task`` again (it may have changed in another process) and note what it holds (in
+    ``into``, if given, replacing what it held)."""
     with contextlib.suppress(FileNotFoundError):  # deleted: adding raises KeyError
         task.refresh()
-    was = {e.id: e.label for e in task.config.examples}
-    classes = set(task.class_names())
+    out = into or _Before({}, set())
+    out.labels.clear()
+    out.labels.update((e.id, e.label) for e in task.config.examples)
+    out.classes.clear()
+    out.classes.update(task.class_names())
+    return out
+
+
+def _add_labelled(task: Task, blobs: Iterable[tuple[Blob, str | None]], undo_group: str | None,
+                  prior: _Before | None = None) -> Added:
+    """Add each readable blob as an example of its label, in one undo step, noting the examples
+    that were in another class before (re-adding an image moves it): as ``prior`` says, if given
+    (it may be filled in as ``blobs`` are read), else as the task is read now."""
+    was, classes = prior or _before(task)
     out = _added(lambda items, group: task.add_examples(items, undo_group=group), blobs,
                  lambda b, label: (_bytes(b.data), label, b.source or b.name), undo_group)
     for ex in out.added:  # in order, so an image given twice under two labels counts as moved once
@@ -312,23 +333,24 @@ def add_examples(task: Task, label: str, blobs: Iterable[Blob], undo_group: str 
 
 
 def import_folder(task: Task, folder: Path, shots: int | None = None,
-                  update: Callable[[int, int], None] | None = None, undo_group: str | None = None) -> Added:
+                  update: Update | None = None, undo_group: str | None = None) -> Added:
     """Add the images of a folder laid out as ``folder/<class>/<image>`` (at most ``shots`` per
     class; hidden and system folders and files are skipped, see ``folders``) as examples of their
     folder's class, all in one undo step, however many classes there are. Images that can't be
     added (unreadable, or in a folder whose name can't be a class name) are reported by path, not
-    raised. ``update(done, total)`` is called as images are read. An image in several class
-    folders (the same bytes) is added to one class only, as ``folders.import_files`` says, and
-    the other copies are listed in ``duplicates``, not as errors; a file that changed while it
-    was imported is an error."""
-    with contextlib.suppress(FileNotFoundError):  # deleted: adding raises KeyError
-        task.refresh()
-    was = {e.id: e.label for e in task.config.examples}
+    raised. ``update(done, total, stage)`` is called as images are read (see
+    ``folders.import_files``). An image in several class folders (the same bytes) is added to one
+    class only, as ``folders.import_files`` says, and the other copies are listed in
+    ``duplicates``, not as errors; a file that changed while it was imported is an error. The
+    task is read again once the folder's files have been read to find the copies, just before
+    the images are given their classes, so a change made meanwhile in another process (an
+    example moved) is seen, and what ``moved`` reports is from that same read."""
+    prior = _Before({}, set())
     duplicates: list[Duplicate] = []
     changed: list[Changed] = []
 
     def blobs() -> Iterator[tuple[Blob, str | None]]:
-        for x in import_files(folder, shots, task.media, was, update):
+        for x in import_files(folder, shots, task.media, lambda: _before(task, prior).labels, update):
             if isinstance(x, Duplicate):
                 duplicates.append(x)
             elif isinstance(x, Changed):
@@ -337,9 +359,12 @@ def import_folder(task: Task, folder: Path, shots: int | None = None,
                 f, data, label = x
                 yield Blob(str(f), data, source=readable_name(f.name)), label
 
-    out = _add_labelled(task, blobs(), undo_group)
-    out.duplicates = [(str(d.path), d.reason) for d in duplicates]
+    out = _add_labelled(task, blobs(), undo_group, prior)
+    failed = {name for name, _ in out.errors} | {str(c.path) for c in changed}
+    out.duplicates = [(str(d.path), d.reason) for d in with_failed(duplicates, failed)]
     out.errors += [(str(c.path), c.reason) for c in changed]
+    ids = {e.id for e in out.added}
+    out.copied = len({d.image for d in duplicates if not d.new and d.image not in ids and d.image[:16] not in ids})
     return out
 
 

@@ -2,6 +2,7 @@
 that aren't UTF-8, paths with spaces or symlinks, images given twice, runs that are skipped."""
 
 import csv
+import errno
 import io
 import json
 import os
@@ -145,13 +146,13 @@ def test_import_leaves_out_an_image_in_two_class_folders(run, task, root, tmp_pa
     assert r.exit_code == 0, r.output
     assert (f"left out {folder / 'zz' / '40.png'}: the same image as {folder / 'red' / '40.png'}; an image has "
             "one class, so this copy was left out of zz, and the image is in red") in r.stderr
-    assert "Imported 2 images into t, left out 1 as copies (see above); " in r.stderr
+    assert "Imported 2 images into t, left out 1 as a copy (see above); t now has 8 examples in 3 classes" in r.stderr
     assert "moved" not in r.stderr
     examples = Workspace(root).get("t").config.examples
     assert [e.label for e in examples if e.source == "40.png"] == ["red"]
     again = run("import", task, folder)
     assert again.exit_code == 0, again.output
-    assert ("Nothing new: all 2 images are already in t; left out 1 image as copies of one in another class "
+    assert ("Nothing new: all 2 images are already in t; left out 1 image as a copy of one in another class "
             "folder (see above)") in again.stderr
     assert f"left out {folder / 'zz' / '40.png'}" in again.stderr
     assert run("import", task, folder, "--strict").exit_code == 1  # --strict: nothing may be left out
@@ -167,7 +168,8 @@ def test_import_takes_the_next_file_for_a_copy_left_out(run, root, tmp_path):
     assert run("create", "t", "--embedder", "fake:color").exit_code == 0
     r = run("import", "t", folder, "--shots", "1", "--strict")
     assert r.exit_code == 1  # with --strict, a copy left out fails the import (after importing the rest)
-    assert "Error: Left out 1 image as copies of one in another class folder (--strict)" in r.stderr
+    assert "Error: Left out 1 image as a copy of one in another class folder (--strict)" in r.stderr
+    assert "t now has 2 examples in 2 classes" in r.stderr
     examples = Workspace(root).get("t").config.examples
     assert sorted((e.label, e.source) for e in examples) == [("a", "0.png"), ("b", "5.png")]
 
@@ -195,7 +197,8 @@ def test_import_keeps_an_example_in_its_class(run, root, tmp_path):
 
 def test_import_leaves_an_example_where_it_is_if_two_other_folders_have_it(run, root, tmp_path):
     """An example in neither of the class folders that have it stays in its own class, and both
-    copies are named; with nothing else to import, that is said, and isn't an error."""
+    copies are named; with nothing else to import, that is said (the image is in the task), and
+    isn't an error."""
     folder = tmp_path / "d"
     write_images(folder / "a", RED, 1)
     write_images(folder / "b", RED, 1)
@@ -206,8 +209,8 @@ def test_import_leaves_an_example_where_it_is_if_two_other_folders_have_it(run, 
     assert (f"left out {folder / 'a' / '0.png'}: the same image as {folder / 'b' / '0.png'}; an image has one "
             "class, so this copy was left out of a, and the image is in z") in r.stderr
     assert f"left out {folder / 'b' / '0.png'}: the same image as {folder / 'a' / '0.png'}" in r.stderr
-    assert "Nothing imported: left out 2 images as copies of one in another class folder (see above)" in r.stderr
-    assert "already in" not in r.stderr
+    assert ("Nothing new: the image is already in t; left out 2 images as copies of ones in other class folders "
+            "(see above)") in r.stderr
     assert [e.label for e in Workspace(root).get("t").config.examples] == ["z"]
 
 
@@ -380,6 +383,39 @@ def test_writing_to_a_full_device_exits_1_without_noise(tmp_path):
         p = subprocess.run([sys.executable, "-m", "fewshot", "--root", str(tmp_path), "models"], stdout=full,
                            stderr=subprocess.PIPE, text=True, check=False, timeout=120)
     assert (p.returncode, p.stderr.strip()) == (1, "Error: stdout: No space left on device")
+
+
+def test_json_too_long_to_buffer_that_cant_be_written_is_said_to_be_stdout(monkeypatch):
+    """JSON longer than stdout's buffer (`eval --json`) fails while it is written, not when it is
+    flushed at the end; the error still names stdout. A reader gone (`| head`) stays quiet."""
+    for error, filename in ((OSError(errno.ENOSPC, "No space left on device"), "stdout"),
+                            (BrokenPipeError(errno.EPIPE, "Broken pipe"), None)):
+        monkeypatch.setattr(typer, "echo", mock.Mock(side_effect=error))
+        with pytest.raises(OSError, match=r"No space|Broken pipe") as e:
+            cli_common.echo_json({"a": 1})
+        assert e.value.filename == filename
+
+
+def test_progress_and_messages_with_stderr_closed(monkeypatch, capsys):
+    """With stderr closed (`2>&-`, so ``sys.stderr`` is None), progress, messages and warnings
+    show nothing instead of failing, so a command still runs and writes its results."""
+    monkeypatch.setattr(sys, "stderr", None)
+    with cli_common.progress("Importing") as update:
+        update(1, 2, "Looking for copies")
+    cli_common.say("said")
+    cli_common.note("noted")
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.usefixtures("task")
+def test_import_counts_examples_and_classes_in_words(run, tmp_path):
+    """What an import says the task now has is "1 example in 1 class", not "1 examples in 1 classes"."""
+    write_images(tmp_path / "one" / "solo", RED, 1, start=70)
+    r = run("import", "t", tmp_path / "one", "--new-class")
+    assert "t now has 7 examples in 3 classes" in r.stderr
+    assert run("create", "u", "--embedder", "fake:color").exit_code == 0
+    r = run("import", "u", tmp_path / "one")
+    assert "u now has 1 example in 1 class" in r.stderr
 
 
 # ---- other messages ----------------------------------------------------------------------

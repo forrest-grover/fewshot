@@ -7,14 +7,16 @@ so they never become classes or images.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from .images import image_id
 from .media import MEDIA_EXTS
+from .text import check_class_name
 
 # Folders made by operating systems, NAS boxes and archivers, never by a person sorting images.
 SYSTEM_NAMES = {"__MACOSX", "@eaDir", "$RECYCLE.BIN", "System Volume Information", "lost+found", "Thumbs.db",
@@ -95,44 +97,61 @@ def class_folders(folder: Path, shots: int | None = None, media: str = "image") 
     files, at most ``shots`` of them; classes without images are left out. A folder name that
     isn't UTF-8 is read as by ``readable_name``; if two folders then have the same name (one in a
     Windows code page, one in UTF-8), ``ValueError`` names both, rather than one being dropped."""
-    out: dict[str, list[Path]] = {}
+    return {name: files[:shots] for name, files in _class_dirs(folder, media)}
+
+
+def _class_dirs(folder: Path, media: str) -> Iterator[tuple[str, list[Path]]]:
+    """``class_folders`` (without ``shots``), one class folder at a time."""
     seen: dict[str, Path] = {}
     for d in sorted(p for p in folder.iterdir() if p.is_dir() and not skipped(p)):
-        files = image_files(d, media=media)[:shots]
+        files = image_files(d, media=media)
         if not files:
             continue
         name = readable_name(d.name)
         if name in seen:
             raise ValueError(f"Folders {os.fsencode(seen[name].name)!r} and {os.fsencode(d.name)!r} both read as "
                              f"class {name!r} (one of the names isn't UTF-8): rename one of them")
-        seen[name], out[name] = d, files
-    return out
+        seen[name] = d
+        yield name, files
 
 
 class Duplicate(NamedTuple):
     """A copy of an image an import leaves out: ``path``, in the class folder of ``label``, is the
-    same image (the same bytes) as ``other``, in another class folder, and the image is (or stays)
-    an example of class ``kept``; or with ``cut``, it would be a new example of ``kept``, but its
-    file there (``other``) is past ``--shots``, so it isn't imported. ``media`` is the task's."""
+    same image (the same bytes, of id ``image``) as ``other``, in another class folder (None if
+    no other file of it was looked at: it is an example of ``kept`` already), and the image is (or
+    stays) an example of class ``kept``. With ``new``, it isn't in the task yet, so it is in
+    ``kept`` only once ``other`` is added; ``lost`` says that adding ``other`` failed, so the image
+    went nowhere (see ``with_failed``). ``media`` is the task's."""
 
     path: Path
     label: str
-    other: Path
+    other: Path | None
     kept: str
+    image: str
     media: str = "image"
-    cut: bool = False
+    new: bool = False
+    lost: bool = False
 
     @property
     def reason(self) -> str:
         """Why this copy was left out, naming the other."""
         one = "image" if self.media == "image" else "audio file"
-        where = (f"it goes to {self.kept}, where its file is past --shots, so it wasn't imported" if self.cut
-                 else f"the {one} is in {self.kept}")
+        if self.other is None:
+            return f"an {one} has one class, and this one is an example of {self.kept} already, so this copy was " \
+                   f"left out of {self.label}"
+        where = f"{self.other} couldn't be imported (see its error), so the {one} wasn't either" if self.lost \
+            else f"the {one} is in {self.kept}"
         return f"the same {one} as {self.other}; an {one} has one class, so this copy was left out of {self.label}, " \
                f"and {where}"
 
     def __str__(self) -> str:
         return f"{self.path}: {self.reason}"
+
+
+def with_failed(copies: Iterable[Duplicate], failed: Collection[str]) -> list[Duplicate]:
+    """``copies``, each of a new image whose file taken (``other``) is one of ``failed`` (by path)
+    marked ``lost``: that file wasn't added, so the image wasn't imported anywhere."""
+    return [d._replace(lost=True) if d.new and str(d.other) in failed else d for d in copies]
 
 
 class Changed(NamedTuple):
@@ -153,125 +172,207 @@ class Changed(NamedTuple):
         return f"{self.path}: {self.reason}"
 
 
-def import_files(folder: Path, shots: int | None, media: str, labels: Mapping[str, str],
-                 update: Callable[[int, int], None] | None = None,
-                 ) -> Iterator[tuple[Path, bytes, str] | Duplicate | Changed]:
+class _Folder(NamedTuple):
+    """A class folder being imported: where it is, its image files' names (sorted), and the ids of
+    the images in the first of them, as far as they have been read (None for a file that can't be
+    read)."""
+
+    path: Path
+    names: list[str]
+    ids: list[str | None]
+
+
+Update = Callable[[int, int, str | None], None]  # update(done, total, stage)
+LOOKING = "Looking for copies"  # the stage of an import's first pass, as progress shows it
+
+
+def import_files(folder: Path, shots: int | None, media: str, labels: Callable[[], Mapping[str, str]],
+                 update: Update | None = None) -> Iterator[tuple[Path, bytes, str] | Duplicate | Changed]:
     """What importing ``folder`` (``<folder>/<class>/<image>``, see ``class_folders``) adds: each
     image file to add, with its bytes and class, read one at a time, each copy of an image left
     out as a ``Duplicate``, and each file that changed while it was imported as a ``Changed``.
-    ``labels`` maps the id of each example the task has already to its class. ``update(done,
-    total)`` is called as files are read.
+    ``labels()`` maps the id of each example the task has to its class; it is called (so the task
+    can be read again) each time the images found are given their classes, after the files are
+    read. ``update(done, total, stage)`` is called as files are read: with ``stage`` ``LOOKING``
+    while they are read to find their images, then with None while those taken are read again.
 
-    Every file of every class folder is read first, keeping only its id. An image has one class,
-    so each image (each id) is then given one: an example already stays in its class if that
-    class's folder has a copy, else it is moved to the class folder that has it if there is just
-    one, else it stays in its class; a new image goes to the first class folder (in sorted order)
-    that has it. Each class folder is then given at most ``shots`` of the images given to it, in
-    sorted order of their files; a copy left out of a folder (one ``Duplicate`` for each folder
-    that has the image but doesn't get it) doesn't use up one of its shots, and the same image
-    twice in one folder is taken once. Last, those files are read again and given, checking that
-    each is still the image it was (if not, it is a ``Changed``); an unreadable file is given with
-    empty bytes, so adding it reports it."""
-    found = _ids(class_folders(folder, media=media), update)
-    done = sum(len(fs) for fs in found.values())
-    plan = _plan(found, shots, media, lambda i: labels.get(i, labels.get(i[:16])))  # 16: the id in an older task
-    total = done + sum(not isinstance(x, Duplicate) for x in plan)
+    First each class folder's files are read, keeping only the id of each: all of them, or with
+    ``shots`` the first ``shots``. An image has one class, so each image (each id) found is then
+    given one: an example already stays in its class, unless its class's folder doesn't have it,
+    just one other folder does, and every folder but that one was read in full (and with
+    ``shots``, that folder takes fewer than ``shots`` without it), in which case it moves there; a
+    new image goes to the first class folder (in sorted order) it was found in. Each class folder
+    then takes the images given to it, in sorted order of their files; a copy left out of a folder
+    (one ``Duplicate`` for each folder that has the image but doesn't get it) doesn't use up one
+    of its shots, and the same image twice in one folder is taken once. With ``shots``, a folder
+    that takes fewer than ``shots`` has that many more of its files read, and the images are given
+    again, until every folder takes ``shots`` or was read in full: only about ``shots`` files per
+    folder (and its copies) are read, and the files after them are never looked at. Last, the
+    files taken are read again and given, checking that each is still the image it was (if not,
+    it is a ``Changed``); an unreadable file is given with empty bytes, so adding it reports it.
+    The files of a folder whose name can't be a class (at most ``shots`` of them) are given first,
+    with empty bytes and unread, so adding them reports the name."""
+    listing = _listing(folder, media)
+    bad = [label for label in listing if not _class_name_ok(label)]
+    for label in bad:
+        f = listing.pop(label)
+        yield from ((f.path / name, b"", label) for name in f.names[:shots])
+    plan = _windows(listing, shots, media, labels, update)
+    total, done = sum(not isinstance(x, Duplicate) for x in plan), 0
     for x in plan:
         if isinstance(x, Duplicate):
             yield x
             continue
         if update:
-            update(done, total)
+            update(done, total, None)
         done += 1
         data = read_or_empty(x[0])
         yield Changed(x[0], media) if data and (x[1] is None or image_id(data) != x[1]) else (x[0], data, x[2])
 
 
-def _ids(classes: dict[str, list[Path]], update: Callable[[int, int], None] | None,
-         ) -> dict[str, list[tuple[Path, str | None]]]:
-    """Each class folder's files (``classes``) with the id of the image in each (None for one
-    that can't be read), each file read once; ``update(done, total)`` counts them, as half of
-    the files an import reads until it is known how many it takes."""
-    total, done = 2 * sum(len(fs) for fs in classes.values()), 0
-    found: dict[str, list[tuple[Path, str | None]]] = {}
-    for label, files in classes.items():
-        found[label] = []
-        for f in files:
-            if update:
-                update(done, total)
-            done += 1
-            data = read_or_empty(f)
-            found[label].append((f, image_id(data) if data else None))
-    return found
+def _listing(folder: Path, media: str) -> dict[str, _Folder]:
+    """``class_folders``, with each folder's file names rather than their paths (fewer bytes)."""
+    return {label: _Folder(files[0].parent, [f.name for f in files], []) for label, files in _class_dirs(folder, media)}
 
 
-def _plan(found: dict[str, list[tuple[Path, str | None]]], shots: int | None, media: str,
-          label_of: Callable[[str], str | None]) -> list[tuple[Path, str | None, str] | Duplicate]:
-    """``import_files``'s choice, from each class folder's files with their ids (None for one
-    that can't be read): the ``(file, id, class)`` to add and the copies to leave out, in order."""
-    where: dict[str, dict[str, Path]] = {}  # id -> each class folder that has it -> its first file there
-    for label, files in found.items():
-        for f, iid in files:
+def _class_name_ok(label: str) -> bool:
+    """Whether a class folder's name can be a class name (see ``text.check_class_name``)."""
+    try:
+        check_class_name(label)
+    except ValueError:
+        return False
+    return True
+
+
+def _windows(found: dict[str, _Folder], shots: int | None, media: str, labels: Callable[[], Mapping[str, str]],
+             update: Update | None) -> list[tuple[Path, str | None, str] | Duplicate]:
+    """``import_files``'s plan: read the first files of each folder of ``found`` (all of them
+    without ``shots``), give the images found their classes, and read more of each folder that
+    takes fewer than ``shots``, until none can; returns the ``(file, id, class)`` to add and the
+    copies to leave out, in order."""
+    want = {label: len(f.names) if shots is None else min(shots, len(f.names)) for label, f in found.items()}
+    done = 0
+    while True:
+        total = done + sum(want[label] - len(f.ids) for label, f in found.items())
+        for label, f in found.items():
+            for name in f.names[len(f.ids):want[label]]:
+                if update:
+                    update(done, total, LOOKING)
+                done += 1
+                f.ids.append(file_id(f.path / name))
+        plan, taken = _plan(found, shots, media, labels)
+        more = {label: min(len(f.names), want[label] + shots - taken[label]) for label, f in found.items()
+                if shots is not None and taken[label] < shots}
+        if all(want[label] == n for label, n in more.items()):
+            return plan
+        want.update(more)
+
+
+def _plan(found: dict[str, _Folder], shots: int | None, media: str, labels: Callable[[], Mapping[str, str]],
+          ) -> tuple[list[tuple[Path, str | None, str] | Duplicate], dict[str, int]]:
+    """``import_files``'s choice, from the ids read of each class folder's files and the task's
+    examples as ``labels()`` gives them now: the ``(file, id, class)`` to add and the copies to
+    leave out, in order, and how many files each folder takes."""
+    now = labels()
+
+    def label_of(iid: str) -> str | None:
+        return now.get(iid, now.get(iid[:16]))  # 16: the id in an older task
+
+    where: dict[str, dict[str, str]] = {}  # id -> each class folder that has it -> its first file name there
+    for label, f in found.items():
+        for name, iid in zip(f.names, f.ids, strict=False):
             if iid is not None:
-                where.setdefault(iid, {}).setdefault(label, f)
+                where.setdefault(iid, {}).setdefault(label, name)
+    kept, moves = _given(where, label_of, {label for label, f in found.items() if len(f.ids) < len(f.names)})
+    taken = {label: sum(iid is None or (kept[iid] == label and where[iid][label] == name)
+                        for name, iid in zip(f.names, f.ids, strict=False)) for label, f in found.items()}
+    for iid, label in moves:
+        if shots is None or taken[label] < shots:
+            kept[iid] = label
+            taken[label] += 1
+    return _ordered(found, where, kept, lambda iid: Duplicate(Path(), "", None, kept[iid], iid, media,
+                                                              label_of(iid) is None)), taken
+
+
+def _given(where: dict[str, dict[str, str]], label_of: Callable[[str], str | None], unread: set[str],
+           ) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """Each image's class (by id) but for the moves of examples, and those moves that may be
+    made: ``(id, the one folder that has the example)``, in sorted order of folders. An example
+    moves only if its class's folder doesn't have it, just one other folder does, and every
+    other folder was read in full (none is in ``unread``)."""
     kept: dict[str, str] = {}
+    moves: list[tuple[str, str]] = []
     for iid, at in where.items():
         current = label_of(iid)
-        kept[iid] = current if current is not None and (current in at or len(at) > 1) else next(iter(at))
-    plan = _per_folder(found, shots, where, kept)
-    taken = {f for f, _, _, copy in plan if not copy}
-
-    def left_out(f: Path, iid: str | None, label: str) -> Duplicate:
-        assert iid is not None  # a file that can't be read is no copy
-        other = where[iid].get(kept[iid]) or next(p for c, p in where[iid].items() if c != label)
-        return Duplicate(f, label, other, kept[iid], media, label_of(iid) is None and other not in taken)
-
-    return [left_out(f, iid, label) if copy else (f, iid, label) for f, iid, label, copy in plan]
+        kept[iid] = next(iter(at)) if current is None else current
+        if current is not None and current not in at and len(at) == 1 and unread <= set(at):
+            moves.append((iid, next(iter(at))))
+    return kept, moves
 
 
-def _per_folder(found: dict[str, list[tuple[Path, str | None]]], shots: int | None, where: dict[str, dict[str, Path]],
-                kept: dict[str, str]) -> list[tuple[Path, str | None, str, bool]]:
-    """Each class folder's files to take (at most ``shots``) and copies to leave out, as ``(file,
-    id, class folder, whether it is a copy left out)``, given each image's class (``kept``) and
-    first file in each folder that has it (``where``)."""
-    plan: list[tuple[Path, str | None, str, bool]] = []
-    for label, files in found.items():
-        n = 0
-        for f, iid in files:
-            if shots is not None and n >= shots:
-                break
-            if iid is None or where[iid][label] == f:  # (a repeat in one folder is left out silently)
-                copy = iid is not None and kept[iid] != label
-                plan.append((f, iid, label, copy))
-                n += not copy
+def _ordered(found: dict[str, _Folder], where: dict[str, dict[str, str]], kept: dict[str, str],
+             copy: Callable[[str], Duplicate]) -> list[tuple[Path, str | None, str] | Duplicate]:
+    """The files of ``found`` to add, as ``(file, id, class)``, and the copies to leave out (made
+    from ``copy(id)``), in order, given each image's class (``kept``) and first file in each folder
+    that has it (``where``)."""
+    plan: list[tuple[Path, str | None, str] | Duplicate] = []
+    for label, f in found.items():
+        for name, iid in zip(f.names, f.ids, strict=False):
+            if iid is None or (kept[iid] == label and where[iid][label] == name):
+                plan.append((f.path / name, iid, label))
+            elif where[iid][label] == name:  # (a repeat in one folder is left out silently)
+                at = kept[iid] if kept[iid] in where[iid] else next((c for c in where[iid] if c != label), None)
+                other = None if at is None else found[at].path / where[iid][at]
+                plan.append(copy(iid)._replace(path=f.path / name, label=label, other=other))
     return plan
 
 
 def add_from_dir(add: Callable[[Iterable[tuple[bytes, str, str]]], Sequence[Any]], folder: Path,
-                 shots: int | None, media: str, labels: Mapping[str, str]) -> int:
+                 shots: int | None, media: str, labels: Callable[[], Mapping[str, str]]) -> int:
     """``Task.add_examples_from_dir``: import ``folder`` (see ``import_files``) by ``add`` (the
-    task's ``add_examples``), warning of each copy left out; returns how many were added. Raises
+    task's ``add_examples``), warning of each copy left out; returns how many images were added or
+    moved from another class (not those that were examples of their class already). Raises
     ``ValueError`` for the first file that couldn't be read (or changed while it was imported),
     after adding the others."""
     files: list[Path] = []
-    left: list[Duplicate | Changed] = []
+    left: list[Duplicate] = []
+    changed: list[Changed] = []
+    was: dict[str, str] = {}
+
+    def read() -> Mapping[str, str]:
+        was.clear()
+        was.update(labels())
+        return was
 
     def items() -> Iterator[tuple[bytes, str, str]]:
-        for x in import_files(folder, shots, media, labels):
-            if isinstance(x, (Duplicate, Changed)):
+        for x in import_files(folder, shots, media, read):
+            if isinstance(x, Duplicate):
                 left.append(x)
+            elif isinstance(x, Changed):
+                changed.append(x)
             else:
                 files.append(x[0])
                 yield x[1], x[2], readable_name(x[0].name)
 
     results = add(items())
-    for d in left:
-        if isinstance(d, Duplicate):
-            warnings.warn(str(d), stacklevel=3)
-    bad = [f"{f}: {r}" for f, r in zip(files, results, strict=True) if isinstance(r, ValueError)]
-    if bad := bad + [str(c) for c in left if isinstance(c, Changed)]:
-        raise ValueError(bad[0])
-    return len(results)
+    bad = [(str(f), r) for f, r in zip(files, results, strict=True) if isinstance(r, ValueError)]
+    for d in with_failed(left, {f for f, _ in bad} | {str(c.path) for c in changed}):
+        warnings.warn(str(d), stacklevel=3)
+    if errors := [f"{f}: {r}" for f, r in bad] + [str(c) for c in changed]:
+        raise ValueError(errors[0])
+    return sum(not isinstance(r, ValueError) and was.get(r.id) != r.label for r in results)
+
+
+def file_id(path: Path) -> str | None:
+    """The id of the image in ``path`` (``images.image_id`` of its bytes), read in chunks rather
+    than whole; None if it can't be read or is empty."""
+    try:
+        with path.open("rb") as f:
+            if os.fstat(f.fileno()).st_size == 0:
+                return None
+            return hashlib.file_digest(f, "sha256").hexdigest()[:32]
+    except OSError:
+        return None
 
 
 def read_or_empty(path: Path) -> bytes:
