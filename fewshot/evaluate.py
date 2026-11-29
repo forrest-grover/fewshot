@@ -580,6 +580,8 @@ def benchmark(  # pylint: disable=too-many-arguments,too-many-positional-argumen
         raise ValueError(f"way must be at least 2, or 0 for every class; got {way}")
     if shot == 0 and not text_template:  # checked before embedding the whole dataset
         raise ValueError("shot=0 (zero-shot) needs a text_template such as 'a photo of a {}'")
+    if flip and spec_media(embedder) == "audio":  # as a task refuses it
+        raise ValueError("flip (averaging each image with its mirror image) is for images, not audio")
     found = load_folder_dataset(folder, spec_media(embedder))
     ds = {c: fs for c, fs in found.items() if len(fs) > shot}  # at least one image to classify
     way = way or len(ds)  # 0: every class with enough images

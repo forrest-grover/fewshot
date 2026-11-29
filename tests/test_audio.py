@@ -572,6 +572,8 @@ def test_bench_reads_audio_folders(ws, tmp_path):
             (tmp_path / "ds" / label / f"{i}.wav").write_bytes(wav(f, seed=i))
     r = benchmark(Pipeline(ws), tmp_path / "ds", "fake:tone", way=0, shot=2, query=2, episodes=2)
     assert r["accuracy"] == 1.0
+    with pytest.raises(ValueError, match="flip .* is for images, not audio"):  # as a task refuses it
+        benchmark(Pipeline(ws), tmp_path / "ds", "fake:tone", way=0, shot=2, query=2, episodes=2, flip=True)
 
 
 def test_decoding_audio_uses_the_embedders_rate(ws, monkeypatch):
