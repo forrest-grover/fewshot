@@ -108,24 +108,27 @@ def import_task(ws: Workspace, src: IO[bytes] | Path, name: str | None = None,  
             cfg, images = _read_export(z, embedder)
             (embedder_ok or check_embedder)(cfg.embedder)
             cfg = cfg.model_copy(update={"name": name or cfg.name, "uid": uuid.uuid4().hex, "revision": 0})
-            with _staging(ws.root / "tasks") as stage:
+            with _staging(ws.root / "tasks", ws.blobs) as stage:
                 return ws.build_task(cfg, _stage_images(ws, z, cfg, images, stage))
     except zipfile.BadZipFile as e:
         raise ValueError(f"Not a task export: {e}") from None
 
 
 @contextlib.contextmanager
-def _staging(tasks: Path) -> Iterator[Path]:
+def _staging(tasks: Path, blobs: Path | None) -> Iterator[Path]:
     """A hidden folder in ``tasks`` to unpack an import into, locked (``dir_lock``) so ``gc``
     doesn't take it for a crash's leftover however long it takes, and removed afterwards (by
-    ``gc``, after a crash)."""
+    ``gc``, after a crash), with the copies in the image store ``blobs`` that no task took."""
     stage = tasks / f".tmp-{uuid.uuid4().hex}"
     stage.mkdir()
     try:
         with dir_lock(stage):
             yield stage
     finally:
+        staged = [f.name for f in (stage / "images").glob("*")] if (stage / "images").is_dir() else []
         shutil.rmtree(stage, ignore_errors=True)
+        for name in staged:  # an import refused (its name taken, say) leaves no images behind
+            _blobs.release(_blobs.blob_path(blobs, f"images/{name}"))
 
 
 def _stage_images(ws: Workspace, z: zipfile.ZipFile, cfg: TaskConfig, images: dict[str, zipfile.ZipInfo],

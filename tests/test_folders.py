@@ -361,6 +361,7 @@ def test_an_import_leaves_an_example_moved_while_its_files_are_added(ws, run, tm
     assert {e.source: e.label for e in Workspace(ws.root).get("t").config.examples} == \
         {"x.png": "zebra", "y.png": "apple", "z.png": "apple"}
     assert [(e.source, e.label, wanted) for e, wanted in r.left] == [("x.png", "zebra", "apple")]
+    assert not r.created  # zebra was made by the other process, not the import
     assert (r.moved, sorted(e.source for e in r.unchanged), [e.source for e in r.new]) == ([], ["x.png", "y.png"],
                                                                                           ["z.png"])
     t.relabel(next(e.id for e in t.config.examples if e.source == "x.png"), "apple")

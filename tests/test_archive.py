@@ -360,6 +360,19 @@ def test_import_cleans_up_on_failure(ws, monkeypatch, where):
     assert [p.name for p in (ws.root / "tasks").iterdir()] == ["t"]
 
 
+def test_a_refused_import_leaves_no_images_in_the_store(ws, tmp_path):
+    """An import refused after its images were unpacked (its name is taken) takes back the copies
+    it put in the shared image store, which no task links to."""
+    red_green_task(ws)
+    buf, _ = _export(ws)
+    other = Workspace(tmp_path / "other")
+    other.create("t", embedder="fake:color")
+    with pytest.raises(ValueError, match="already exists"):
+        import_task(other, buf)
+    assert not [p for p in other.blobs.rglob("*") if p.is_file()]
+    assert [p.name for p in (other.root / "tasks").iterdir()] == ["t"]
+
+
 def test_import_reads_its_images_before_taking_the_workspace_lock(ws, monkeypatch):
     """The images are read, checked and stored before the task is built, so the build, which holds
     the workspace lock (keeping a waiting prune, and every change behind it, waiting), only links

@@ -156,7 +156,8 @@ def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None
     beside ``tasks/``), so two prunes don't both hold the turnstile, each taking the other's gap.
     Without ``create`` (a dry run, which writes nothing) that file is used only if it is there
     already; as where it can't be made (a workspace this user can't write to), the turn is
-    otherwise skipped, which only makes the waits at the turnstile shorter.
+    otherwise skipped, so two prunes may then both hold the turnstile and changes wait up to twice as
+    long.
     ``waiting`` is called once if the exclusive lock isn't had within ``WAIT_NOTICE_SECONDS``.
 
     No-op without ``fcntl`` (Windows, whose locks are only exclusive: there a prune doesn't hold

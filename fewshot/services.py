@@ -329,7 +329,7 @@ def _add_labelled(task: Task, blobs: Iterable[tuple[Blob, str | None]], undo_gro
         else:
             out.new.append(ex)
         was[ex.id] = ex.label
-        if ex.label not in classes:
+        if ex.label not in classes and id(ex) not in kept:  # one left was given its class elsewhere
             classes.add(ex.label)
             out.created.append(ex.label)
     return out

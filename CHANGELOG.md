@@ -89,6 +89,7 @@ Behaviour
 - **Fixed:** Progress without a terminal prints a line at least every 10 s, so an import's search for copies doesn't go quiet while it reads more files.
 - **Fixed:** The summary of copies left out no longer says the other copy is in a class folder when the image was an example already.
 - **Fixed:** CSV output that can't be written (`> /dev/full`) says `Error: stdout: No space left on device`, as JSON output does.
+- **Fixed:** An import no longer says it created a class that another process made while it ran.
 
 ### Library
 - `evaluate.benchmark` also returns `seed` and `std`, and `Workspace.gc` takes `dry_run`.
@@ -111,6 +112,7 @@ Behaviour
 - **Fixed:** Reading a task while another process is midway through renaming it no longer logs a warning that its task.json names another task; that is now logged at debug level.
 - **Fixed:** Creating, renaming or duplicating onto a name held by a symlink to nothing, or by a folder whose `task.json` is a symlink to nothing, now says so. It used to say "Task already exists" or "holds files but no task.json".
 - **Fixed:** a large `import-task` no longer holds up a waiting `fewshot cache prune`, and every change behind it, for as long as the import takes: it unpacks and checks its images first, and only links them into the new task while it holds the workspace lock.
+- **Fixed:** An `import-task` refused after its images were unpacked (its name taken, say) takes back the images it put in the shared image store instead of leaving them for `fewshot gc`.
 
 ### API and web UI
 - **Changed:** the evaluation report's `calibration` has a new field, `temperature_helps`. The Evaluate tab offers a temperature only when it is true, as the CLI does.
