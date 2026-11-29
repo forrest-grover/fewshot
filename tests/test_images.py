@@ -65,6 +65,36 @@ def test_transparent_pixels_become_white():
     assert pipeline._to_pil(Image.open(io.BytesIO(buf.getvalue()))).size == (8, 4)  # pylint: disable=protected-access
 
 
+def test_transparency_is_composited_a_strip_at_a_time(monkeypatch):
+    """A large transparent image is composited on white a few rows at a time, so it never needs
+    several full-size copies at once; the result is the same as compositing it whole."""
+    a = np.random.default_rng(0).integers(0, 256, (37, 10, 4), dtype=np.uint8)
+    rgba = Image.fromarray(a, "RGBA")
+    whole = Image.alpha_composite(Image.new("RGBA", rgba.size, (255,) * 4), rgba).convert("RGB")
+    sizes = []
+    composite = Image.alpha_composite
+
+    def spy(under, over):
+        sizes.append(over.size)
+        return composite(under, over)
+    monkeypatch.setattr(Image, "alpha_composite", spy)
+    monkeypatch.setattr(images, "ALPHA_CHUNK", 40)
+    assert np.array_equal(np.asarray(to_rgb(rgba)), np.asarray(whole))
+    assert np.array_equal(np.asarray(to_rgb(rgba.convert("LA"))),
+                          np.asarray(to_rgb(rgba.convert("LA").convert("RGBA"))))
+    assert set(sizes) == {(10, 4), (10, 1)}  # 4 rows at a time, then the one left
+
+
+def test_lab_images_have_no_alpha():
+    """A CIE L*a*b* image's "A" band is a*, not alpha: it converts as colour (Pillow's neutral is
+    a = b = 128) and keeps the plain cache key."""
+    buf = io.BytesIO()
+    Image.new("LAB", (2, 2), (128, 128, 128)).save(buf, "TIFF")
+    assert images.conversion_key(buf.getvalue()) == ""
+    assert load_image(buf.getvalue()).getpixel((0, 0)) == (119, 119, 119)
+    assert to_rgb(Image.new("LAB", (1, 1), (128, 0, 0))).getpixel((0, 0)) == (0, 165, 255)
+
+
 def _saved(a, fmt, **kw):
     buf = io.BytesIO()
     Image.fromarray(a).save(buf, fmt, **kw)

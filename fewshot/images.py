@@ -23,7 +23,7 @@ def image_id(data: bytes) -> str:
 
 
 VERIFY_SIDE = 2048  # JPEGs are checked decoded at about this size, so huge photos pass
-MAX_PIXELS = 50_000_000  # largest image decoded (after any JPEG draft scaling): about 150 MB as RGB
+MAX_PIXELS = 50_000_000  # largest image decoded (after any JPEG draft scaling): 150 MB as RGB, 200 MB as RGBA
 
 
 def load_image(data: bytes, draft: int | None = None, max_side: int | None = None) -> Image.Image:
@@ -43,6 +43,7 @@ def load_image(data: bytes, draft: int | None = None, max_side: int | None = Non
                              f"{MAX_PIXELS / 1e6:g} megapixel limit")
         im.load()
         out = to_rgb(ImageOps.exif_transpose(im), white_level(im, data))
+        im.close()  # frees the decoded pixels before any shrinking (``out`` is always a copy)
     except ValueError:
         raise
     except UnidentifiedImageError as e:
@@ -62,14 +63,28 @@ def to_rgb(im: Image.Image, white: float | None = None) -> Image.Image:
     a palette's transparent entries and a single transparent colour (PNG's tRNS chunk on
     grayscale or RGB). Grayscale with more than 8 bits per pixel is rescaled first: ``white`` is
     the pixel value shown as white, if known (see ``white_level``), else see ``_to_8bit``."""
-    if "A" in im.getbands() or "a" in im.getbands() or (im.mode == "P" and "transparency" in im.info):
-        rgba = im.convert("RGBA")
-        return Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba).convert("RGB")
+    if _has_alpha(im):  # a strip at a time: whole, a 50 MP image would take a few copies of 200 MB
+        out = Image.new("RGB", im.size)
+        rows = max(1, ALPHA_CHUNK // max(1, im.width))
+        for top in range(0, im.height, rows):
+            strip = im.crop((0, top, im.width, min(top + rows, im.height))).convert("RGBA")
+            canvas = Image.new("RGBA", strip.size, (255, 255, 255, 255))
+            out.paste(Image.alpha_composite(canvas, strip).convert("RGB"), (0, top))
+        return out
     clear = _keyed_out(im)
     out = (_to_8bit(im, white) if im.mode in HIGH_DEPTH_MODES else im).convert("RGB")
     if clear is not None:
         out.paste((255, 255, 255), mask=Image.fromarray(clear))
     return out
+
+
+ALPHA_MODES = {"RGBA", "RGBa", "LA", "La", "PA"}  # modes with an alpha band ("LAB" has none: its A is a*)
+ALPHA_CHUNK = 1 << 20  # pixels composited on white at once by ``to_rgb``
+
+
+def _has_alpha(im: Image.Image) -> bool:
+    """Whether ``im`` has an alpha band or a palette with transparent entries."""
+    return im.mode in ALPHA_MODES or (im.mode == "P" and "transparency" in im.info)
 
 
 def _keyed_out(im: Image.Image) -> np.ndarray | None:
@@ -203,8 +218,7 @@ def conversion_key(source: bytes | str | Path | Image.Image) -> str:
 
 def _changed(im: Image.Image) -> str:
     """``conversion_key`` of the opened image ``im``."""
-    alpha = "A" in im.getbands() or "a" in im.getbands()
-    if alpha or (im.mode == "P" and "transparency" in im.info):
+    if _has_alpha(im):
         return ALPHA_KEY
     return CONVERSION_KEY if im.mode in HIGH_DEPTH_MODES or "transparency" in im.info else ""
 
