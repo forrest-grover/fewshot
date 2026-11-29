@@ -146,7 +146,7 @@ class FewshotError(Exception):
 
 class ApiError(FewshotError):
     """An error response from the server: its ``status`` (also ``status_code``), stable ``code``
-    (see the README's code table), one-line ``detail``, the whole problem ``body``, and its other
+    (see docs/api.md#errors), one-line ``detail``, the whole problem ``body``, and its other
     members as ``fields`` (``task``, ``label``, ``similar_to``...). ``str()`` is ``code: detail``."""
 
     def __init__(self, status: int, detail: str, code: str | None = None, body: Any = None) -> None:

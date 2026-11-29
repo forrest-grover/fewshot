@@ -27,7 +27,7 @@ from .exceptions import ClassNameNearMiss, RevisionChanged, error_code, http_sta
 log = logging.getLogger(__name__)
 
 PROBLEM_JSON = "application/problem+json"
-PROBLEM_TYPES = "urn:fewshot:problem:"  # names, not links: the README lists the codes
+PROBLEM_TYPES = "urn:fewshot:problem:"  # names, not links: docs/api.md lists the codes
 
 # ---- the codes ------------------------------------------------------------------
 TASK_NOT_FOUND = "TASK_NOT_FOUND"
@@ -65,7 +65,7 @@ METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
 PRECONDITION_FAILED = "PRECONDITION_FAILED"
 INTERNAL = "INTERNAL"
 
-# code -> (status, title): the table the README lists.
+# code -> (status, title): the table docs/api.md lists.
 CODES: dict[str, tuple[int, str]] = {
     INVALID_REQUEST: (400, "The request can't be done as asked"),
     INVALID_EMBEDDER: (400, "The embedder can't be used"),

@@ -47,7 +47,7 @@ class EmbedderInfo:
 
 
 # Presets shown in the UI/CLI. Any valid spec string also works. Accuracy notes come from the
-# all-classes benchmark over six datasets in the README (GDA classifier, 3 seeds).
+# all-classes benchmark over six datasets of docs/models.md (GDA classifier, 3 seeds).
 PRESETS: list[EmbedderInfo] = [
     EmbedderInfo(
         "openclip:PE-Core-B-16@meta",

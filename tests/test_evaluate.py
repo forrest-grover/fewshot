@@ -258,7 +258,7 @@ def test_benchmark_rejects_meaningless_arguments(ws, tmp_path, arg, value):
 
 def test_benchmark_every_class(ws, tmp_path):
     """way=0 uses every class with more images than shot, each with up to query test images (the
-    README's protocol); classes with too few are left out and named."""
+    protocol of docs/models.md); classes with too few are left out and named."""
     folder = make_folder(tmp_path / "data", per_class=4, classes=("red", "green", "blue"))
     for f in sorted((folder / "blue").iterdir())[1:]:
         f.unlink()  # blue: 1 image, too few for 1 shot

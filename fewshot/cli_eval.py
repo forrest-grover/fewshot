@@ -283,7 +283,7 @@ def bench(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
     labelled and up to --query test images each, and reports the mean accuracy with its 95%
     confidence interval (1.96 standard errors over episodes). A class needs more images than
     --shots; those with fewer are left out, and named. `--way 0 --query 50 --episodes 3` is the
-    protocol of the README's accuracy tables (with --names for its names-as-text numbers).
+    project's benchmark protocol (docs/models.md#how-accuracy-is-measured).
     Results are reproducible for a given --seed.
     Embeddings go into the workspace's cache, so a second run is fast; `fewshot cache prune`
     removes them once no task uses them.

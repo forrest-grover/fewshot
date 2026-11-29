@@ -47,7 +47,7 @@ from .cli_label import cls_app
 from .cli_serve import serve
 from .embedders import PRESETS
 
-README = "https://github.com/forrest-grover/fewshot#cli"
+DOCS = "https://github.com/forrest-grover/fewshot/blob/main/docs/cli.md"
 ROOT_EPILOG = f"""\b
 Environment:
   FEWSHOT_HOME        the workspace, as --root [default: ./fewshot_data]
@@ -62,7 +62,7 @@ Exit status: 0 done; 1 failed, or failed for some inputs (each is reported);
 2 called wrongly (a usage error); 130 interrupted (Ctrl-C).
 
 -q, --debug, --device and --root go before or after the command's name;
-every command takes -h. More: {README}"""
+every command takes -h. More: {DOCS}"""
 
 app = command_group("Few-shot image classification from a handful of labelled examples per class.\n\n"
                     "A workspace holds tasks; a task holds classes, labelled example images, an inbox of "

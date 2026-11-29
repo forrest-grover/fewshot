@@ -117,7 +117,7 @@ URL_FETCH_SECONDS = 120.0  # time budget for all of one request's URLs
 URL_FETCH_WORKERS = 4  # URLs fetched at once
 MAX_JOBS = 4  # background jobs running at once
 PREDICT_CHUNK = 64  # uploaded images read and classified at a time
-API_VERSION = "1"  # within one, responses only gain fields (see the README's compatibility policy)
+API_VERSION = "1"  # within one, responses only gain fields (see docs/api.md#versions-and-compatibility)
 POLL_SECONDS = 1  # Retry-After of a running job
 JOBS_RETRY_SECONDS = 5  # Retry-After when too many jobs are running
 
@@ -146,7 +146,8 @@ def create_app(settings: ServerSettings | None = None, workspace: Workspace | No
     # Operation ids are the function names (predict, add_examples...), which make tidy generated clients.
     app = FastAPI(title="fewshot", version=__version__, lifespan=lifespan, openapi_tags=TAGS,
                   description="Few-shot image classification. Errors are application/problem+json with a stable "
-                              "`code`; see the README for the routes, the status policy and the codes.",
+                              "`code`; docs/api.md in the repository lists the routes, the status policy "
+                              "and the codes.",
                   generate_unique_id_function=lambda route: route.name)
     app.state.server = server
     app.include_router(router)

@@ -60,7 +60,7 @@ def main() -> None:
         for req in requirements(dist, extras):
             if not CUDA_ONLY.fullmatch(canonicalize_name(req.name)):
                 todo.append((req.name, tuple(sorted(req.extras))))
-    print("# Exact versions the checks pass with; see \"Dependencies\" in README.md. Regenerate with")
+    print("# Exact versions the checks pass with; see docs/development.md#dependencies. Regenerate with")
     print("#   python scripts/freeze_constraints.py > constraints.txt")
     for key in sorted(pins):
         print(f"{key}=={pins[key]}")

@@ -1,4 +1,4 @@
-# Exact versions the checks pass with; see "Dependencies" in README.md. Regenerate with
+# Exact versions the checks pass with; see docs/development.md#dependencies. Regenerate with
 #   python scripts/freeze_constraints.py > constraints.txt
 annotated-doc==0.0.7
 annotated-types==0.8.0

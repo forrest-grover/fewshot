@@ -19,7 +19,7 @@ class Health(BaseModel):
 
     status: str
     version: str  # of fewshot
-    api_version: str  # within one, responses only gain fields (see the README's compatibility policy)
+    api_version: str  # within one, responses only gain fields (see docs/api.md#versions-and-compatibility)
     auth_required: bool
     models_loaded: list[str]
     jobs_running: int

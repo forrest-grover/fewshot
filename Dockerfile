@@ -1,6 +1,6 @@
 # fewshot server: REST API + web UI. CPU by default; for an NVIDIA GPU build with
 #   docker build --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu128 -t fewshot:gpu .
-# and run with --gpus all. See "Deploying" in README.md.
+# and run with --gpus all. See docs/deploying.md.
 
 FROM node:22-bookworm-slim AS web
 WORKDIR /src/web

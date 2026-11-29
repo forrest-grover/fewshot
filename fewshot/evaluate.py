@@ -565,7 +565,7 @@ def benchmark(  # pylint: disable=too-many-arguments,too-many-positional-argumen
     draws ``way`` classes (0: every class), ``shot`` examples of each and up to ``query`` of its
     other images to classify. A class needs ``shot + 1`` images; those with fewer are left out,
     and ``progress`` names them. With ``way=0``, ``query=50`` and a few episodes this is the
-    protocol of the README's accuracy tables.
+    benchmark protocol of docs/models.md.
 
     ``shot=0`` with a ``text_template`` such as ``"a photo of a {}"`` measures
     CLIP zero-shot accuracy. ``flip`` averages each image with its mirror image. ``names``

@@ -48,7 +48,7 @@ export type Job<T> = Omit<S["JobOut"], "status" | "result"> & { status: JobStatu
 /** Fired on window when a request is refused for want of the server's token. */
 export const AUTH_EVENT = "fewshot:auth-required";
 
-/** An error the server answers (application/problem+json; see the README's error codes). */
+/** An error the server answers (application/problem+json; see docs/api.md#errors). */
 export type Problem = S["Problem"];
 
 /** A failed request: its status, the problem's ``detail`` as the message and its ``code`` (such as

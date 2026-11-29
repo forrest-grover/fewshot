@@ -1,0 +1,38 @@
+# Labelling and the web UI
+
+Run `fewshot serve` and open http://127.0.0.1:8000, or start the Docker container. Without the web UI build, that address answers 404 and the API docs are at `/docs`.
+
+The home page lists every task with its size, its inbox, the accuracy of its last evaluation, and warnings such as classes with too few examples. A task has five tabs:
+
+- Examples: drop or paste images onto a class, drag thumbnails between classes, tag, search and filter.
+- Inbox: label unlabelled images from the model's suggestions.
+- Predict: drop or paste images, or link them when the server runs with `--allow-urls`, and see the most similar examples behind each answer.
+- Evaluate: accuracy, a confusion matrix, suggested thresholds, near-duplicate examples, and "Compare models".
+- Settings: model, classifier, thresholds, rename, duplicate and export.
+
+Press `?` for the keyboard shortcuts. Number keys 1 to 9 move the selected examples to that class, Ctrl+Z undoes and Ctrl+Shift+Z redoes. Large drops upload in batches with a progress bar and a Cancel button.
+
+## The inbox
+
+Each task has an inbox for files you haven't labelled yet. The model suggests a class for each one, and you choose the order:
+
+- `uncertain`, the default, puts first the files the model is least sure about.
+- `confident` puts the surest suggestions first, to accept many at once.
+- `novel` puts first the files least like any example, which shows what the task doesn't cover yet.
+- `added` keeps the order they came in.
+
+On the Inbox tab, Enter accepts the highlighted suggestion, 1 to 9 label it as that class, and Delete dismisses it. "Accept N suggestions" labels everything above a confidence you set. From the command line:
+
+```bash
+fewshot inbox add pets ./unlabelled/
+fewshot inbox ls pets --sort uncertain        # each item's id and suggestion
+fewshot inbox accept pets 3f2a9c01 7be41d22 --label Beagle
+fewshot inbox accept pets --min-confidence 0.9
+fewshot inbox dismiss pets 5c0e11aa
+```
+
+Ids can be shortened to any unique prefix of four or more characters. An accepted file becomes an example straight away, and the suggestions for the rest are recomputed with it.
+
+## Undo
+
+Every change to a task can be undone, from the UI with Ctrl+Z, with `fewshot undo`, or with `POST /api/tasks/{name}/undo`.

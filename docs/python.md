@@ -1,0 +1,56 @@
+# Python library and client
+
+The library runs the models in your own process. The client calls a running server instead and needs nothing but the standard library.
+
+## The library
+
+```python
+from fewshot import Workspace, Pipeline
+
+ws = Workspace("./fewshot_data")
+task = ws.create("pets")                                  # PE Core B/16, gda
+task.add_examples_from_dir("./photos", shots=5)           # ./photos/<class>/<image>
+for p in Pipeline(ws).predict(task, ["new/cat1.jpg", "new/dog1.jpg"]):
+    print(p.label, round(p.confidence, 2))                # Persian 1.0 / Beagle 1.0
+```
+
+A `Prediction` has `label`, which is `None` when the image is rejected as unknown, along with `top_label`, `confidence`, `similarity` and `scores`, the probability of each class. `ws.create` takes the same settings as `fewshot create`, such as `embedder=` and `classifier=`.
+
+A `Task` has these methods besides `add_examples_from_dir`:
+
+- `task.add_example(data, label)` adds one image from bytes and creates the class if needed.
+- `task.add_examples(items)` takes `(bytes, label, source)` tuples. It saves once per 256 images, and the whole call is one undo step.
+- `task.undo()`, `task.edit_examples(...)` and `task.edit_class(...)` do what the matching commands do.
+
+`ws.rename(old, new)` renames a task. The CLI, the server and your code can use the same workspace at the same time; [workspace.md](workspace.md) explains how changes are kept apart.
+
+## Your own model
+
+Subclass `fewshot.embedders.Embedder`, implement `dim` and `_embed_image_batch`, which returns L2-normalised float32 rows, and register an instance under a spec string:
+
+```python
+from fewshot import register_embedder, unregister_embedder
+
+register_embedder("mine:v1", MyEmbedder())
+task = ws.create("parts", embedder="mine:v1")
+unregister_embedder("mine:v1")        # when it is no longer needed
+```
+
+## The client
+
+`fewshot.client.Client` reads the server's address from `FEWSHOT_URL`, which defaults to `http://127.0.0.1:8000`, and the token from `FEWSHOT_TOKEN`:
+
+```python
+from fewshot.client import Client
+
+fs = Client()                         # or Client("http://gpu-box:8000", token="...")
+fs.create_task("pets")
+fs.add_examples("pets", "Beagle", ["a.jpg", "b.jpg"])
+for p in fs.predict("pets", ["new.jpg"], top_k=3):
+    print(p["file"], p["label"], p["confidence"])
+report = fs.evaluate("pets", timeout=600)   # starts a background job and waits for it
+```
+
+The client splits large uploads to fit the server's limits, and adding the same images twice changes nothing. Methods return `TypedDict`s that mirror the API's schemas. `start_evaluate` and `start_compare` return a `Job` you can poll, wait on or cancel.
+
+Errors raise subclasses of `fewshot.client.FewshotError`. Those from the server are `ApiError`s, with a subclass for most statuses, such as `NotFoundError` for 404, `ConflictError` for 409 and `ValidationError` for 422. Each has the server's stable `.code` from the [error codes](api.md#errors), its `.detail`, and the rest of the problem in `.fields`.

@@ -122,7 +122,7 @@ def test_package_exports_are_lazy():
     assert set(fewshot.__all__) >= {"Pipeline", "Workspace", "register_embedder", "unregister_embedder"}
     assert set(fewshot.__all__) == set(fewshot._EXPORTS)  # pylint: disable=protected-access
     assert set(dir(fewshot)) >= set(fewshot.__all__)  # lazy names too, for completion
-    from fewshot import unregister_embedder  # pylint: disable=import-outside-toplevel  # as the README shows
+    from fewshot import unregister_embedder  # pylint: disable=import-outside-toplevel  # as docs/python.md shows
     assert unregister_embedder is embedders.unregister_embedder
     with pytest.raises(AttributeError, match="has no attribute 'nope'"):
         _ = fewshot.nope

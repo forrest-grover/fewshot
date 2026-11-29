@@ -24,7 +24,7 @@ _EXPECTED: ContextVar[dict[str, str] | None] = ContextVar("fewshot_if_match", de
 def tags(if_match: str) -> list[str]:
     """The revisions an If-Match header names, ``*`` for any. A weak tag counts as its strong one,
     against RFC 9110's strong comparison, on purpose: compressing proxies weaken the ETags they pass
-    on, and the revision names the task's content whatever the encoding (see the README)."""
+    on, and the revision names the task's content whatever the encoding (see docs/api.md#concurrent-edits)."""
     return [g.strip().removeprefix("W/").strip('"') for g in if_match.split(",")]
 
 

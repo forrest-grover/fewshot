@@ -105,7 +105,7 @@ def _problem(description: str) -> dict[str, Any]:
 
 
 # What every route may answer: the access checks and body limits (``access``, ``guard``) and the
-# errors of the routes themselves (see the README's status policy).
+# errors of the routes themselves (see docs/api.md#errors).
 ERRORS: dict[int | str, dict[str, Any]] = {
     400: _problem("Well-formed, but can't be done as asked (an unreadable image, a bad name)"),
     401: _problem("Not signed in, or a wrong token (a server with a token)"),

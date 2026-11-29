@@ -1,0 +1,73 @@
+# CLI
+
+`fewshot -h` lists the commands by topic, and every command takes `-h` with examples.
+
+## Common commands
+
+```bash
+fewshot create pets-l --embedder openclip:PE-Core-L-14-336@meta   # default: PE Core B/16
+fewshot import pets ./photos --shots 5        # ./photos/<class>/<image>, up to 5 per class
+fewshot add pets Beagle a.jpg b.jpg           # files, folders and http(s) URLs
+fewshot class describe pets "a photo of a {}, a type of pet"
+fewshot eval pets --apply-class-thresholds    # cross-validate, then set per-class thresholds
+fewshot predict pets new/ --jsonl             # also --json, --csv, --top, --evidence
+fewshot config pets --classifier knn --param k=3 --reject-below 0.7
+fewshot undo pets                             # and fewshot redo pets
+```
+
+## Output and exit status
+
+Results go to stdout and everything else to stderr. `fewshot dupes pets | wc -l` counts duplicate pairs, for example. Most commands that list things take `--json`.
+
+These flags go before or after the command name:
+
+- `-q` hides everything but results and errors.
+- `--debug` shows tracebacks.
+- `--device cpu` or `--device cuda:1` picks the device.
+- `--root` picks the workspace.
+
+A command exits 0 on success and 1 on failure, including failure on some of its inputs. A usage error exits with 2 and Ctrl-C with 130. Commands that take many files carry on past one they can't read and report it at the end.
+
+## Class names that look like typos
+
+`add`, `import` and `inbox accept` refuse a new class whose name is close to an existing one: the same name in another case, or within two edits of it (one edit for names of four characters or fewer). `beagle/` next to an existing `Beagle` is refused this way. Pass `--new-class` to create it anyway.
+
+## Predicting many files
+
+`fewshot predict` classifies 256 files at a time and prints each batch as it finishes. `--from-file -` reads paths from stdin as they arrive, which lets a long list stream through:
+
+```bash
+find photos -name '*.jpg' | fewshot predict pets --from-file - --jsonl
+```
+
+A file that can't be read gets a row with `error` set, or a line on stderr in text output, and the command exits 1 at the end.
+
+## Sorting files as they arrive
+
+`fewshot watch TASK FOLDER --out OUT` classifies each file that lands in FOLDER and moves it to `OUT/<class>/`. Files the task rejects, or that fall below `--min-confidence`, go to `OUT/_unknown/`, and files it can't read go to `OUT/_error/`. Each file also gets a JSON line in `OUT/predictions.jsonl`.
+
+```bash
+fewshot watch pets ./incoming --out ./sorted
+fewshot watch pets ./incoming --out ./sorted --copy --once --min-confidence 0.8
+```
+
+Half-copied files wait: a file is handled once its size has stayed the same for one `--interval`. The task is re-read for every file, and examples you label while it runs change the sorting from the next file on. `--copy` leaves the originals in place and `--once` stops after the files already there.
+
+## Comparing models
+
+```bash
+fewshot compare pets --presets                # every preset for the task's kind of file
+fewshot compare pets -e timm:vit_small_patch14_dinov2.lvd142m
+```
+
+Each embedder is cross-validated on the task's examples with its other settings. Nothing changes until you run `fewshot config pets --embedder ...`.
+
+## Moving a task
+
+`fewshot export` writes a task's settings, classes, labels, inbox and images to a zip, and `fewshot import-task` creates a task from one:
+
+```bash
+fewshot export pets pets.zip && fewshot import-task pets.zip --name pets-copy
+```
+
+The inbox commands are in [labelling.md](labelling.md), and `fewshot cache` and `fewshot gc` in [workspace.md](workspace.md).
