@@ -600,6 +600,15 @@ def test_bench_default_embedder_and_errors(run, bench_data, monkeypatch):
     assert "Not a directory" in r.output
 
 
+def test_bench_refuses_flip_for_audio_before_any_run(run, bench_data):
+    """--flip with an audio embedder among image ones is refused before the image runs, whose
+    results would otherwise be lost when the audio run's turn came."""
+    r = run("bench", bench_data, "--embedder", "fake:color", "--embedder", "fake:tone", "--flip", *BENCH)
+    assert r.exit_code == 1
+    assert "--flip (averaging each image with its mirror image) is for images, not audio: fake:tone" in r.output
+    assert "Embedding" not in r.output
+
+
 def test_serve(monkeypatch, tmp_path):
     """`serve` starts uvicorn with an app for its settings, on the given host/port and --root."""
     _, srv, kw = served(monkeypatch, "--port", "9001")

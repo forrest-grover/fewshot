@@ -34,7 +34,7 @@ from .cli_common import (
     write_csv,
 )
 from .cli_common import FLAGS as _FLAGS
-from .embedders import DEFAULT_SPEC, PRESETS, spec_supports_text
+from .embedders import DEFAULT_SPEC, PRESETS, spec_media, spec_supports_text
 
 if TYPE_CHECKING:
     from .pipeline import Pipeline
@@ -309,6 +309,8 @@ def bench(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
     opts = {"way": way, "query": query, "episodes": episodes, "flip": flip, "seed": seed, "names": names}
     template = "\n".join(text_template) if text_template else None
     specs, shot_list = embedder or [DEFAULT_SPEC], [*(shots or []), *(shot or [])] or [1, 5]
+    if flip and (audio := [s for s in specs if spec_media(s) == "audio"]):  # before any run, not at its turn
+        fail(f"--flip (averaging each image with its mirror image) is for images, not audio: {', '.join(audio)}")
     _bench_skips(specs, shot_list, template, names)
     results = []
     for n, run in enumerate(_bench_runs(specs, classifier, shot_list, template)):
