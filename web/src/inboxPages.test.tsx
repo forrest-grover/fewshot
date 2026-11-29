@@ -142,6 +142,26 @@ describe("Inbox reloads", () => {
     expect(inbox).toHaveBeenCalledTimes(1); // once all eight were answered
   });
 
+  it("don't wait forever for a change whose request hangs", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const inbox = vi.spyOn(api, "inbox").mockResolvedValue({ items: [suggest(0), suggest(1)], total: 2, offset: 0 });
+      vi.spyOn(api, "acceptInbox").mockReturnValue(new Promise(() => { /* never answered */ }));
+      const props = { setTask: vi.fn(), run: <T,>(p: Promise<T>) => p, uploads: idleUploads() };
+      const { rerender } = render(<Inbox task={taskDetail({ inbox_count: 2, classes })} {...props} />);
+      await screen.findByAltText("0.jpg");
+      fireEvent.keyDown(document.body, { key: "Enter" });
+      rerender(<Inbox task={taskDetail({ inbox_count: 3, classes, revision: 4 })} {...props} />); // changed elsewhere
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(inbox).toHaveBeenCalledTimes(1); // still waiting for the label to be saved
+      await act(() => vi.advanceTimersByTimeAsync(6000));
+      expect(inbox).toHaveBeenCalledTimes(2);
+      expect(screen.queryByAltText("0.jpg")).toBeNull(); // still hidden: its label may yet be saved
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("abort a fetch that a newer revision makes stale", async () => {
     const signals: (AbortSignal | undefined)[] = [];
     vi.spyOn(api, "inbox").mockImplementation((_n, _s, _o, _l, signal) => {

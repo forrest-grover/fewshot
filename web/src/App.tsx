@@ -67,8 +67,8 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false); // the task list, on narrow screens
   const [help, setHelp] = useState(false); // the keyboard shortcuts
   const currentTask = useRef(route.task); // read by responses that arrive after the user moved on
-  // Prediction results live here so they survive switching tabs (they reset per task).
-  const predictState = usePredictResults(route.task);
+  // Prediction results live here so they survive switching tabs (they reset per task, by name and uid).
+  const predictState = usePredictResults(route.task, task?.name === route.task ? task.uid : undefined);
   // Each task's last evaluation and comparison, and their running jobs, which are polled here
   // until they end, whatever is open, so a run can still be followed or cancelled after leaving it.
   const evals = useByTask<EvalRun>();
@@ -102,6 +102,14 @@ export default function App() {
       // cancelled request was meant to stop, and one refused for want of a session opens the
       // sign-in dialog instead.
       if (currentTask.current !== from || isAbort(e) || (e instanceof HttpError && e.status === 401)) return undefined;
+      // Labelled as a class that is gone (deleted elsewhere) whose name is close to one left: the
+      // server takes it for a typo, but here it was picked from the classes shown. (Add class,
+      // where the name is typed, asks about it before this.)
+      if (e instanceof HttpError && e.code === "CLASS_NAME_NEAR_MISS") {
+        reloadTask();
+        setError(`There is no class “${e.label ?? ""}” any more: the task changed elsewhere and has been reloaded.`);
+        return undefined;
+      }
       setError(e instanceof Error ? e.message : String(e));
       // Refused (say, an example or class that is gone): the task may have changed elsewhere.
       if (e instanceof HttpError && [400, 404, 409, 412].includes(e.status)) {
@@ -197,8 +205,21 @@ export default function App() {
   /** A background job of task ``name`` failed: say so if that task is open. */
   const jobFailed = (name: string, message: string) => { if (currentTask.current === name) setError(message); };
 
-  /** Show a task returned by a mutation, unless it is for another task or older than what is shown. */
-  const updateTask = (t: TaskDetail) => {
+  const shownTask = useRef(task); // as last rendered, for ``updateTask``
+  shownTask.current = task;
+  /** Show a task returned by a mutation, unless it is for another task or older than what is shown.
+   * ``created`` names the classes the change created (its ``created_classes``): one that was shown
+   * had been deleted elsewhere, and labelling as it made it again, which is said (offering Undo)
+   * rather than done silently. */
+  const updateTask = (t: TaskDetail, created: readonly string[] = (t as { created_classes?: string[] }).created_classes ?? []) => {
+    const shown = shownTask.current;
+    const back = shown && t.name === currentTask.current && sameTask(shown, t)
+      ? created.filter((c) => shown.classes.some((s) => s.name === c)) : [];
+    if (back.length) {
+      const one = back.length === 1;
+      setToast({ text: `${one ? "Class" : "Classes"} ${back.map((c) => `“${c}”`).join(", ")} had been deleted elsewhere: this made ${one ? "it" : "them"} again`,
+        then: t.can_undo ? "undo" : null, task: t.name, uid: t.uid, rev: t.revision, key: Date.now() });
+    }
     if (t.name === currentTask.current) {
       setTask((cur) => (cur && sameTask(cur, t) && cur.revision > t.revision ? cur : t));
     }
@@ -388,7 +409,7 @@ export default function App() {
               {route.tab === "examples" && <Examples task={task} setTask={updateTask} run={run} uploads={exampleUploads} />}
               {route.tab === "inbox" && <Inbox task={task} setTask={updateTask} run={run} uploads={inboxUploads} />}
               {route.tab === "predict" && <Predict task={task} setTask={updateTask} run={run} state={predictState} urlFetch={urlFetch} limits={limits} />}
-              {route.tab === "evaluate" && <Evaluate key={task.name} task={task} setTask={updateTask} run={run}
+              {route.tab === "evaluate" && <Evaluate key={`${task.name}\u0000${task.uid}`} task={task} setTask={updateTask} run={run}
                 state={evals.map[task.name] ?? null} setState={evals.setFor(task.name)}
                 models={models} compare={compares.map[task.name] ?? null} setCompare={compares.setFor(task.name)} />}
               {route.tab === "settings" && (

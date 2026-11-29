@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, HttpError, type Example, type TaskDetail } from "./api";
+import { skipLine } from "./files";
 import { isAbort } from "./upload";
 import Examples from "./Examples";
 import { idleUploads, taskDetail } from "./test-data";
@@ -69,9 +70,37 @@ describe("Examples new classes", () => {
     addCot();
     await waitFor(() => { expect(setTask).toHaveBeenCalledWith(pets(2)); });
     expect(ask).toHaveBeenCalledWith("Did you mean “cat”? Create “cot” anyway?");
-    expect(add.mock.calls).toEqual([["pets", "cot"], ["pets", "cot", "", true]]);
+    expect(add.mock.calls).toEqual([["pets", "cot"], ["pets", "cot", undefined, true]]);
     expect(errors).toEqual([]);
     expect(screen.getByPlaceholderText<HTMLInputElement>("New class name").value).toBe("");
+  });
+
+  it("says a class is already there rather than send it (which could change it) and clear the name", async () => {
+    const add = vi.spyOn(api, "addClass");
+    const errors: unknown[] = [];
+    const run = <T,>(p: Promise<T>) => p.catch((e: unknown) => { errors.push(e); return undefined; });
+    render(<Examples task={pets(1)} setTask={vi.fn()} run={run} uploads={idleUploads()} />);
+    fireEvent.change(screen.getByPlaceholderText("New class name"), { target: { value: " cat " } });
+    fireEvent.click(screen.getByRole("button", { name: "Add class" }));
+    await waitFor(() => { expect(errors).toHaveLength(1); });
+    expect((errors[0] as Error).message).toBe("Class “cat” already exists.");
+    expect(add).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText<HTMLInputElement>("New class name").value).toBe(" cat ");
+  });
+
+  it("asks once about a near miss submitted twice before the answer", async () => {
+    let refuse: (e: unknown) => void = () => { /* set below */ };
+    const add = vi.spyOn(api, "addClass").mockImplementationOnce(() => new Promise((_res, rej) => { refuse = rej; }))
+      .mockResolvedValueOnce(pets(2));
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const setTask = vi.fn();
+    render(<Examples task={pets(1)} setTask={setTask} run={(p) => p} uploads={idleUploads()} />);
+    addCot();
+    fireEvent.click(screen.getByRole("button", { name: "Add class" })); // Enter again, before the answer
+    await act(async () => { refuse(nearMiss()); await Promise.resolve(); });
+    await waitFor(() => { expect(setTask).toHaveBeenCalledWith(pets(2)); });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(add).toHaveBeenCalledTimes(2); // the first, and its override
   });
 
   it("keeps the name typed, to correct, if the user meant the existing class", async () => {
@@ -105,6 +134,16 @@ describe("Examples drops", () => {
     await waitFor(() => { expect(start).toHaveBeenCalledTimes(1); });
     const [slot, files, , unreadable] = start.mock.calls[0];
     expect([slot, files.map((f) => f.name), unreadable]).toEqual(["cat", ["a.png"], [{ file: "pics/b.png", error: "Couldn't read it: Not found" }]]);
+  });
+
+  it("list at most 20 of a big drop's skipped files, and count the rest", () => {
+    const skipped = Array.from({ length: 25 }, (_, i) => ({ file: `${String(i)}.png`, error: "unreadable" }));
+    render(<Examples task={pets(1)} setTask={vi.fn()} run={(p) => p} uploads={idleUploads({ cat: { skipped } })} />);
+    const items = screen.getByText(/Skipped 25 files/).querySelectorAll("li");
+    expect(items).toHaveLength(21);
+    expect(items[20].textContent).toBe("and 5 more");
+    expect(skipLine(skipped)).toMatch(/^0\.png: unreadable; .*19\.png: unreadable; and 5 more$/);
+    expect(skipLine(skipped.slice(0, 2))).toBe("0.png: unreadable; 1.png: unreadable");
   });
 
   it("say so when a drop can't be read at all", async () => {

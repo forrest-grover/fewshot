@@ -10,7 +10,9 @@ The home page lists every task with its size, its inbox, the accuracy of its las
 - Evaluate: accuracy, a confusion matrix, suggested thresholds, near-duplicate examples, and "Compare models".
 - Settings: model, classifier, thresholds, rename, duplicate and export.
 
-Adding a class whose name is close to an existing one (`beagle` next to `Beagle`, or `c2` next to `c1`) asks first whether you meant the existing class; see [the rule](cli.md#class-names-that-look-like-typos).
+Adding a class whose name is close to an existing one (`beagle` next to `Beagle`, or `c2` next to `c1`) asks first whether you meant the existing class; see [the rule](cli.md#class-names-that-look-like-typos). Adding a class that already exists says so and changes nothing.
+
+If someone deletes a class in another window or from the CLI, labelling into it from a page that still shows it either reloads the task and says the class is gone, or creates the class again and tells you, with an Undo button. Which happens depends on whether the name is close to a class that is left.
 
 Press `?` for the keyboard shortcuts. Number keys 1 to 9 move the selected examples to that class, Ctrl+Z undoes and Ctrl+Shift+Z redoes. Large drops upload in batches with a progress bar and a Cancel button.
 

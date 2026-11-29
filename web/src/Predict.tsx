@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { api, type Prediction, type TaskDetail } from "./api";
 import { downloadCsv } from "./csv";
-import { prepareFor, usePasteImages } from "./files";
+import { prepareFor, skipLine, usePasteImages } from "./files";
 import { REJECT_HELP, sim, SIM_HELP, things } from "./format";
 import { useShortcuts } from "./keys";
 import { usePredictResults, type Item, type Results } from "./predictResults";
@@ -11,7 +11,7 @@ import { BATCH, progressText, sendInBatches, type BatchLimits } from "./upload";
 type ResultsState = ReturnType<typeof usePredictResults>;
 
 interface Props {
-  task: TaskDetail; setTask: (t: TaskDetail) => void; run: <T>(p: Promise<T>) => Promise<T | undefined>;
+  task: TaskDetail; setTask: (t: TaskDetail, created?: readonly string[]) => void; run: <T>(p: Promise<T>) => Promise<T | undefined>;
   state: ResultsState; urlFetch: boolean; limits?: BatchLimits; // batch sizes the server takes
 }
 
@@ -139,7 +139,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
     // Already an example (of this class, or moved from another) counts as added too.
     const added = r?.added[0] ?? r?.unchanged[0] ?? r?.moved[0];
     patch(it.key, added ? { adding: false, added: { label, id: added.id } } : { adding: false }); // a failure shows in the error box
-    if (r) setTask(r.task);
+    if (r) setTask(r.task, r.created_classes);
     // Answered, but nothing added (a URL that failed to download this time): say why.
     if (r && !added) void run(Promise.reject(new Error(`Not added: ${r.errors[0]?.error ?? "the server added nothing"}`)));
   };
@@ -187,7 +187,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
     <div>
       {notReady && <p className="hint">{notReady}</p>}
       <DropZone disabled={!ready || busy} media={task.media} onFiles={(fs, unreadable) => {
-        if (unreadable.length) fail(`Skipped: ${unreadable.map((u) => (u.file ? `${u.file}: ${u.error}` : u.error)).join("; ")}`);
+        if (unreadable.length) fail(`Skipped: ${skipLine(unreadable)}`);
         if (fs.length) void classify(fs);
       }}>
         {busy

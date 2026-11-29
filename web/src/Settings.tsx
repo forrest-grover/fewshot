@@ -29,11 +29,13 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
   const [copyExamples, setCopyExamples] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // Another task (or this one renamed): start over. Done during render rather than in an effect:
+  // Another task (or this one renamed, or made again under its name elsewhere): start over. Done
+  // during render rather than in an effect:
   // https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
-  const [formTask, setFormTask] = useState(task.name);
-  if (formTask !== task.name) {
-    setFormTask(task.name);
+  const formOfTask = `${task.name}\u0000${task.uid}`;
+  const [formTask, setFormTask] = useState(formOfTask);
+  if (formTask !== formOfTask) {
+    setFormTask(formOfTask);
     setEdits({}); setNewName(task.name); setCopyName(`${task.name}-copy`);
   }
   const form: SettingsForm = { ...formOf(task), ...edits };
@@ -48,8 +50,9 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
   const supportsText = embedder === task.embedder
     ? task.supports_text
     : presets.find((p) => p.spec === embedder)?.supports_text ?? /^(openclip|clap):/.test(embedder);
+  // The server's audio backends (fewshot.embedders.AUDIO_BACKENDS).
   const audio = embedder === task.embedder ? task.media === "audio"
-    : presets.find((p) => p.spec === embedder)?.media === "audio" || /^(clap|ast):/.test(embedder);
+    : presets.find((p) => p.spec === embedder)?.media === "audio" || /^(clap|whisper):/.test(embedder);
 
   const { patch: asked, problems } = settingsPatch(task, form);
   // Mirror-image averaging is for images: an audio embedder turns it off (its box is hidden).

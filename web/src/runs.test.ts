@@ -14,12 +14,12 @@ describe("evalAfter", () => {
 
   it("follows progress and takes the finished report and its revision", () => {
     expect(evalAfter(running, job({ done: 3 }))?.job?.done).toBe(3);
-    expect(evalAfter(running, job({ status: "done", result: report }))).toEqual({ report, rev: 7, job: null });
+    expect(evalAfter(running, job({ status: "done", result: report }))).toEqual({ uid: null, report, rev: 7, job: null });
   });
 
   it("keeps the old report when a run is cancelled or fails", () => {
-    const old: EvalRun = { report, rev: 7, job: job() };
-    expect(evalAfter(old, job({ status: "cancelled" }))).toEqual({ report, rev: 7, job: null });
+    const old: EvalRun = { uid: null, report, rev: 7, job: job() };
+    expect(evalAfter(old, job({ status: "cancelled" }))).toEqual({ uid: null, report, rev: 7, job: null });
   });
 
   it("ignores a job it no longer tracks", () => {

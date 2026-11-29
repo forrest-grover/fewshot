@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, SIGNED_IN_EVENT, type InboxEntry, type InboxSort, type TaskDetail } from "./api";
+import { skipLine } from "./files";
 import { prob, SCORE_HELP, things } from "./format";
 import { fetchInbox, stillGone, type Gone } from "./inboxPages";
 import { useShortcuts } from "./keys";
@@ -22,6 +23,7 @@ const SORTS: Record<InboxSort, string> = {
 };
 const PAGE = 60; // cards rendered at first, and added by each "Show more"
 const INBOX_PAGE = 1000; // images fetched per request (the server's most)
+const SAVE_PATIENCE = 10_000; // ms the list waits for changes being saved before it is fetched anyway
 /** The upload slot (see useUploads) of the inbox. */
 const INBOX = "inbox";
 /** The images loaded so far (a page at a time, in the chosen order), of ``total`` waiting, as
@@ -39,6 +41,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
   const minConf = minConfText.trim() === "" ? NaN : Number(minConfText); // NaN (empty or not a number): accept none
   const [shown, setShown] = useState(PAGE);
   const [saving, setSaving] = useState(0); // changes sent and not yet answered
+  const [sent, setSent] = useState(0); // changes sent so far
   const [viewing, setViewing] = useState<number | null>(null); // index into the list, full size
   // Accepted or dismissed images leave the list at once (see Gone). The list, what left it and the
   // highlight are kept in refs as well as in state, so keys pressed faster than React renders each
@@ -64,8 +67,17 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
   loaded.current = items;
   // While labelling, each answer brings a new revision: the list is fetched again once every
   // change sent has been answered (what they took out is hidden meanwhile, see Gone), and a fetch
-  // a newer revision makes stale is aborted.
-  const settled = saving === 0;
+  // a newer revision makes stale is aborted. Changes unanswered SAVE_PATIENCE ms after the last
+  // was sent (a request that hangs) stop holding the list back: it is fetched anyway, still
+  // without what they took out.
+  const [waitedOut, setWaitedOut] = useState(0); // ``sent`` when the wait last ran out
+  const idle = saving === 0;
+  useEffect(() => {
+    if (idle) return;
+    const timer = setTimeout(() => { setWaitedOut(sent); }, SAVE_PATIENCE);
+    return () => { clearTimeout(timer); };
+  }, [sent, idle]);
+  const settled = idle || waitedOut === sent;
   const [signIns, setSignIns] = useState(0); // a list refused for want of a session is fetched again after signing in
   useEffect(() => {
     const on = () => { setSignIns((n) => n + 1); };
@@ -123,6 +135,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
     }
     setGone((g) => new Map([...g, ...ids.map((id) => [id, null] as const)]));
     setSaving((n) => n + 1);
+    setSent((n) => n + 1);
     const done = queue.current.then(() => run(send())).then((t) => {
       setSaving((n) => n - 1);
       if (t) {
@@ -147,7 +160,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
   const upload = async (files: File[], unreadable: Skip[] = []) => {
     const skips = await uploads.start(INBOX, files, (fs, signal, group, t) => api.addToInbox(t, fs, signal, group), unreadable);
     if (skips?.length) {
-      void run(Promise.reject(new Error(`Skipped: ${skips.map((e) => (e.file ? `${e.file}: ${e.error}` : e.error)).join("; ")}`)));
+      void run(Promise.reject(new Error(`Skipped: ${skipLine(skips)}`)));
     }
   };
 

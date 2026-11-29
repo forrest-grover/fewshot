@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { api, type ModelInfo, type TaskDetail } from "./api";
 import { pct } from "./format";
 import { Gate, type SetFor } from "./state";
-import type { CompareRun } from "./runs";
+import { ofTask, type CompareRun } from "./runs";
 
 interface Props {
   task: TaskDetail; models: ModelInfo | null; setTask: (t: TaskDetail) => void;
@@ -12,7 +12,8 @@ interface Props {
 }
 
 /** Cross-validate the task with other embedders and switch to the most accurate. */
-export default function Compare({ task, models, setTask, run, state, setState }: Props) {
+export default function Compare({ task, models, setTask, run, state: kept, setState }: Props) {
+  const state = ofTask(kept, task.uid); // not one of another task of the same name (see Evaluate)
   const report = state?.report ?? null;
   const [starting, setStarting] = useState(false);
   const job = state?.job ?? null;
@@ -29,7 +30,7 @@ export default function Compare({ task, models, setTask, run, state, setState }:
     setStarting(true);
     const j = await run(api.startComparison(task.name, [task.embedder, ...chosen]));
     setStarting(false);
-    if (j) setState((s) => ({ report: s?.report ?? null, job: j }));
+    if (j) setState((s) => ({ uid: task.uid, report: ofTask(s, task.uid)?.report ?? null, job: j }));
   });
   const toggle = (spec: string) => {
     setPicked((p) => { const n = new Set(p); if (n.has(spec)) n.delete(spec); else n.add(spec); return n; });

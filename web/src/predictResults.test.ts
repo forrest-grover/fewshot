@@ -23,6 +23,20 @@ describe("usePredictResults", () => {
     expect(revoked).toHaveBeenCalledWith("blob:2");
   });
 
+  it("drops the results of a task deleted and made again under its name elsewhere (another uid)", () => {
+    const { result, rerender } = renderHook(({ task, uid }) => usePredictResults(task, uid),
+      { initialProps: { task: "a" as string | null, uid: undefined as string | undefined } });
+    rerender({ task: "a", uid: "u1" }); // loaded
+    act(() => { result.current.setResults((r) => ({ ...r, items: [item(1, "blob:1")] })); });
+    const first = result.current.abortable();
+    rerender({ task: "a", uid: undefined }); // say, reloading
+    rerender({ task: "a", uid: "u1" });
+    expect(result.current.results.items).toHaveLength(1);
+    rerender({ task: "a", uid: "u2" });
+    expect(result.current.results).toMatchObject({ task: "a", uid: "u2", items: [] });
+    expect(first.signal.aborted).toBe(true);
+  });
+
   it("aborts classifications in flight when another task opens, not on a rename", () => {
     const { result, rerender } = renderHook(({ task }) => usePredictResults(task), { initialProps: { task: "a" as string | null } });
     const first = result.current.abortable();

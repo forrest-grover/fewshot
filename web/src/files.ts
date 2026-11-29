@@ -19,10 +19,12 @@ export const ACCEPT: Record<Media, string> = {
 /** Drag type carrying example ids (JSON array) when a thumbnail is dragged to another class. */
 export const EXAMPLE_DRAG = "application/x-fewshot-examples";
 
-export const isImage = (f: File) => f.type.startsWith("image/") || IMAGE_RE.test(f.name);
+/** Whether file name ``name`` has an extension of kind ``media``. */
+const namedAs = (name: string, media: Media) => (media === "audio" ? AUDIO_RE : IMAGE_RE).test(name);
+export const isImage = (f: File) => f.type.startsWith("image/") || namedAs(f.name, "image");
 /** Whether ``f`` is a file of kind ``media``, by its type or its extension. */
 export const isMedia = (f: File, media: Media) =>
-  (media === "audio" ? f.type.startsWith("audio/") || AUDIO_RE.test(f.name) : isImage(f));
+  (media === "audio" ? f.type.startsWith("audio/") || namedAs(f.name, "audio") : isImage(f));
 
 /** How files are prepared for upload: images scaled down (``shrinkImages``), audio sent as it is. */
 export const prepareFor = (media: Media) =>
@@ -79,13 +81,16 @@ export async function filesFromDrop(dt: DataTransfer): Promise<{ files: File[]; 
     } else if (e.isDirectory) {
       const reader = (e as FileSystemDirectoryEntry).createReader();
       let batch: FileSystemEntry[];
+      let some = false; // entries of it were read before an error
       do {
         try {
           batch = await new Promise((res, rej) => { reader.readEntries(res, rej); });
         } catch (err) {
-          unreadable.push({ file: `${named(e)}/`, error: why(err) }); // what was read of it is kept
+          // What was read of it is kept.
+          unreadable.push({ file: `${named(e)}/`, error: some ? `Couldn't read all of it: ${message(err)}` : why(err) });
           return;
         }
+        some ||= batch.length > 0;
         for (const c of batch) await walk(c);
       } while (batch.length);
     }
@@ -93,6 +98,24 @@ export async function filesFromDrop(dt: DataTransfer): Promise<{ files: File[]; 
   for (const e of entries) await walk(e);
   return { files, unreadable };
 }
+
+/** A drop's files of kind ``media``, and what couldn't be read of it but those that, by their
+ * name, aren't of that kind (an unreadable ``.DS_Store`` is no more worth saying than a readable
+ * one). Folders, and the drop as a whole, are kept. */
+export function ofMedia(drop: { files: File[]; unreadable: Unreadable[] }, media: Media) {
+  return {
+    files: drop.files.filter((f) => isMedia(f, media)),
+    unreadable: drop.unreadable.filter((u) => u.file === null || u.file.endsWith("/") || namedAs(u.file, media)),
+  };
+}
+
+/** Skipped files listed at most, for a big drop: the rest are counted ("and 120 more"). */
+export const SKIPS_LISTED = 20;
+
+/** Skipped files ``skips`` as one line ("a.png: why; b.png: why; and 3 more"). */
+export const skipLine = (skips: readonly Unreadable[]) => skips.slice(0, SKIPS_LISTED)
+  .map((e) => (e.file ? `${e.file}: ${e.error}` : e.error))
+  .concat(skips.length > SKIPS_LISTED ? [`and ${String(skips.length - SKIPS_LISTED)} more`] : []).join("; ");
 
 /** What a drop's ``filesFromDrop`` failing as a whole is reported as. */
 export const dropFailed = (e: unknown): Unreadable[] => [{ file: null, error: `Couldn't read the drop: ${message(e)}` }];

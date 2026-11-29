@@ -12,6 +12,7 @@ export interface Item {
 /** Prediction results for one task, kept by the App so they survive switching tabs. */
 export interface Results {
   task: string;
+  uid?: string; // which task of that name, once known (one made again under it elsewhere has another)
   items: Item[];
   batch: number | null; // the classification in progress, if any (it lands here even if the task is renamed meanwhile)
   progress?: { done: number; total: number }; // of that classification: images classified so far
@@ -19,9 +20,10 @@ export interface Results {
 }
 
 /** State for the Predict tab, held above it. Results (and their preview URLs) are dropped when
- * another task is opened (not when ``rename`` moved them to the task's new name) and when the App
- * unmounts. */
-export function usePredictResults(task: string | null) {
+ * another task is opened (not when ``rename`` moved them to the task's new name), when the task of
+ * that name turns out to be another (``uid``, given once the task is loaded: it was deleted and made
+ * again elsewhere) and when the App unmounts. */
+export function usePredictResults(task: string | null, uid?: string) {
   const [results, setResults] = useState<Results>({ task: task ?? "", items: [], batch: null, current: null });
   const urls = useRef(new Set<string>()); // preview object URLs still in use
   const name = task ?? "";
@@ -32,9 +34,12 @@ export function usePredictResults(task: string | null) {
   if (renamed.current?.to === name) renamed.current = null;
   const moving = renamed.current?.from === name && renamed.current.to === results.task;
   const [epoch, setEpoch] = useState(0); // counts the times results were dropped for another task
-  if (results.task !== name && !moving) { // another task: adjust during render, as React recommends
-    setResults({ task: name, items: [], batch: null, current: null });
+  const remade = uid !== undefined && results.uid !== undefined && results.uid !== uid;
+  if ((results.task !== name && !moving) || remade) { // another task: adjust during render, as React recommends
+    setResults({ task: name, uid, items: [], batch: null, current: null });
     setEpoch((e) => e + 1);
+  } else if (uid !== undefined && results.uid === undefined && results.task === name) {
+    setResults((r) => ({ ...r, uid }));
   }
   // The task's current name, for a classification's later batches: renaming the task meanwhile
   // changes it at once (before the route follows), so they don't go to the old name.

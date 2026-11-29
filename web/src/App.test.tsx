@@ -359,6 +359,50 @@ describe("App", () => {
     expect(screen.queryByText("Not signed in")).toBeNull();
   });
 
+  /** Move example e1 to class dog, with its menu. */
+  const moveToDog = async () => {
+    const menu = await screen.findByRole("combobox", { name: "Move to class" });
+    fireEvent.focus(menu);
+    fireEvent.change(menu, { target: { value: "dog" } });
+  };
+
+  it("says a class picked from those shown is gone, in its words, when the server takes it for a typo", async () => {
+    serve((c) => (c.method === "PATCH" ? json({ status: 422, code: "CLASS_NAME_NEAR_MISS", label: "dog", similar_to: ["dot"],
+      detail: "No class 'dog' in pets; did you mean 'dot'? Send new_class=true to create it" }, 422) : undefined));
+    render(<App />);
+    await moveToDog();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("There is no class “dog” any more: the task changed elsewhere and has been reloaded.");
+    expect(alert.textContent).not.toContain("new_class");
+    await waitFor(() => { expect(taskLoads("pets")).toBe(2); });
+  });
+
+  it("says so when labelling as a class shown made it again, it having been deleted elsewhere", async () => {
+    serve((c) => (c.method === "PATCH" ? json({ ...pets, revision: 5, created_classes: ["dog"] }) : undefined));
+    render(<App />);
+    await moveToDog();
+    await waitFor(() => { expect(toastEl().textContent).toContain("Class “dog” had been deleted elsewhere: this made it again"); });
+    expect(within(toastEl()).getByRole("button", { name: "Undo" })).toBeDefined();
+  });
+
+  it("says so when an upload to a class shown made it again", async () => {
+    serve((c) => (c.method === "POST" && c.url.endsWith("/examples")
+      ? json({ added: [{}], unchanged: [], moved: [], errors: [], created_classes: ["dog"], task: { ...pets, revision: 4 } }, 201) : undefined));
+    const { container } = render(<App />);
+    await screen.findByRole("heading", { name: "dog" });
+    drop(container, 1, 1);
+    await waitFor(() => { expect(toastEl().textContent).toContain("Class “dog” had been deleted elsewhere"); });
+  });
+
+  it("says nothing of a class a change created that wasn't shown", async () => {
+    serve((c) => (c.method === "PATCH" ? json({ ...pets, revision: 5, created_classes: ["fox"] }) : undefined));
+    render(<App />);
+    await moveToDog();
+    await waitFor(() => { expect(calls.some((c) => c.method === "PATCH")).toBe(true); });
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(document.querySelector(".toast")).toBeNull();
+  });
+
   it("drops the toast's Redo once the task changed", async () => {
     serve((c) => {
       if (c.url === "/api/tasks/pets/undo") return json({ ...pets, revision: 4, can_redo: true, redo_label: "x" });

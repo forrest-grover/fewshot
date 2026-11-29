@@ -16,14 +16,17 @@ export interface UploadSlot { progress?: UploadProgress; skipped: Skip[]; moved?
 export interface UploadStop { task: string; added: number; total: number; error: Error | null }
 /** What the server answers each upload batch with: the images new to the task (``added``), there
  * already (``unchanged``), and already examples of another class, now moved to this one
- * (``moved``: example uploads only; the inbox has none). */
-interface Uploaded { added: unknown[]; unchanged?: unknown[]; errors: Skip[]; task: TaskDetail; moved?: readonly unknown[] }
+ * (``moved``: example uploads only; the inbox has none), and the class it created, if any
+ * (``created_classes``). */
+interface Uploaded {
+  added: unknown[]; unchanged?: unknown[]; errors: Skip[]; task: TaskDetail; moved?: readonly unknown[]; created_classes?: string[];
+}
 /** Sends one batch to task ``task`` (its current name), all of whose requests carry ``undoGroup``,
  * so the drop is one undo step (with the other uploads to the task running at the same time). */
 export type SendBatch = (batch: File[], signal: AbortSignal, undoGroup: string, task: string) => Promise<Uploaded>;
 
 interface UploadOptions {
-  onTask: (t: TaskDetail) => void; // each batch's updated task
+  onTask: (t: TaskDetail, created: readonly string[]) => void; // each batch's updated task, and the classes it created
   onStop: (s: UploadStop) => void; // an upload was cancelled or failed part-way
   limits?: BatchLimits;
   prepare?: (files: File[]) => Promise<File[]>; // default: scale images down
@@ -135,7 +138,7 @@ export function useUploads(task: string | null, options: UploadOptions) {
       revisions.current.get(group)?.push(b.task.revision);
       moved += b.moved?.length ?? 0;
       skips.push(...b.errors);
-      opts.current.onTask(b.task);
+      opts.current.onTask(b.task, b.created_classes ?? []);
     };
     const one = async (fs: File[], signal: AbortSignal): Promise<Uploaded | null> => {
       for (;;) {

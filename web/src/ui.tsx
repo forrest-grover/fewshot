@@ -1,6 +1,6 @@
 import { memo, useRef, useState, type ReactNode } from "react";
 import type { Job } from "./api";
-import { ACCEPT, dropFailed, filesFromDrop, isMedia, type Media, type Unreadable } from "./files";
+import { ACCEPT, dropFailed, filesFromDrop, ofMedia, type Media, type Unreadable } from "./files";
 import { prob, SCORE_HELP, things } from "./format";
 import { usePollJob } from "./pollJob";
 
@@ -15,9 +15,9 @@ export function DropZone(props: {
   const media = props.media ?? "image";
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const accept = (fs: File[], unreadable: Unreadable[] = []) => {
-    const imgs = fs.filter((f) => isMedia(f, media));
-    if (imgs.length || unreadable.length) props.onFiles(imgs, unreadable);
+  const accept = (fs: File[], couldntRead: Unreadable[] = []) => {
+    const { files, unreadable } = ofMedia({ files: fs, unreadable: couldntRead }, media);
+    if (files.length || unreadable.length) props.onFiles(files, unreadable);
   };
   const hasFiles = (dt: DataTransfer) => dt.types.includes("Files"); // not a dragged thumbnail
   return (

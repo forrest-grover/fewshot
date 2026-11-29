@@ -26,14 +26,15 @@ describe("api errors", () => {
   });
 
   it("keeps the names a near miss is close to, and sends new_class only to override it", async () => {
-    const problem = { status: 422, code: "CLASS_NAME_NEAR_MISS", detail: "No class 'cot' in pets; did you mean 'cat'?", similar_to: ["cat"] };
+    const problem = { status: 422, code: "CLASS_NAME_NEAR_MISS", detail: "No class 'cot' in pets; did you mean 'cat'?", label: "cot", similar_to: ["cat"] };
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify(problem), { status: 422 }))
       .mockResolvedValueOnce(new Response("{}", { status: 201 }));
     const e = (await api.addClass("pets", "cot").catch((x: unknown) => x)) as HttpError;
-    expect([e.code, e.similarTo]).toEqual(["CLASS_NAME_NEAR_MISS", ["cat"]]);
-    await api.addClass("pets", "cot", "", true);
+    expect([e.code, e.similarTo, e.label]).toEqual(["CLASS_NAME_NEAR_MISS", ["cat"], "cot"]);
+    await api.addClass("pets", "cot", undefined, true);
+    // No description unless one is given: the server would replace an existing class's with it.
     expect(fetch.mock.calls.map((c) => JSON.parse(c[1]?.body as string) as unknown)).toEqual([
-      { name: "cot", description: "" }, { name: "cot", description: "", new_class: true }]);
+      { name: "cot" }, { name: "cot", new_class: true }]);
   });
 
   it("falls back to the status line for a body that isn't a problem", async () => {

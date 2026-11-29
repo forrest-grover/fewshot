@@ -72,7 +72,17 @@ describe("DropZone", () => {
     await waitFor(() => { expect(onFiles).toHaveBeenCalledTimes(1); });
     const [files, unreadable] = onFiles.mock.calls[0] as [File[], unknown];
     expect(files.map((f) => f.name)).toEqual(["pics/a.png"]);
-    expect(unreadable).toEqual([{ file: "pics/", error: "Couldn't read it: no permission" }]);
+    expect(unreadable).toEqual([{ file: "pics/", error: "Couldn't read all of it: no permission" }]);
+  });
+
+  it("says nothing of files it couldn't read that it wouldn't take anyway", async () => {
+    const onFiles = vi.fn();
+    render(<DropZone onFiles={onFiles} />);
+    dropOn([entry("a.png", true), entry(".DS_Store", false), entry("notes.txt", false), entry("b.jpg", false)]
+      .map((e) => ({ webkitGetAsEntry: () => e })));
+    await waitFor(() => { expect(onFiles).toHaveBeenCalledTimes(1); });
+    const [, unreadable] = onFiles.mock.calls[0] as [File[], { file: string }[]];
+    expect(unreadable.map((u) => u.file)).toEqual(["b.jpg"]);
   });
 
   it("says so when a drop can't be read at all", async () => {

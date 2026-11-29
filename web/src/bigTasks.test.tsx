@@ -69,7 +69,7 @@ describe("Evaluate on a big task", () => {
       suggested_class_thresholds: {}, warnings: [], suggested_reject_below: null, top_k_accuracy: {},
     } as unknown as EvalReport;
     const { container } = render(<Evaluate task={taskDetail()} setTask={vi.fn()} run={(p) => p} models={null}
-      state={{ ...NO_EVAL, report, rev: 3 }} setState={vi.fn()} compare={null} setCompare={vi.fn()} />);
+      state={{ ...NO_EVAL, uid: "uid-pets", report, rev: 3 }} setState={vi.fn()} compare={null} setCompare={vi.fn()} />);
     const listedImgs = () => container.querySelectorAll(".thumb.wide img").length;
     expect(listedImgs()).toBe(60);
     fireEvent.click(screen.getByRole("button", { name: "Show 440 more" }));

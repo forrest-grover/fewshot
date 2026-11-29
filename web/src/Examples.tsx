@@ -1,8 +1,9 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { api, HttpError, type Example, type TaskDetail } from "./api";
-import { dropFailed, EXAMPLE_DRAG, filesFromDrop, isMedia, usePasteImages, type Unreadable } from "./files";
+import { dropFailed, EXAMPLE_DRAG, filesFromDrop, ofMedia, SKIPS_LISTED, usePasteImages, type Unreadable } from "./files";
 import { things } from "./format";
 import { useShortcuts } from "./keys";
+import { Gate } from "./state";
 import type { Uploads } from "./useUploads";
 import { THUMB_SIZE } from "./images";
 import Lightbox from "./Lightbox";
@@ -49,15 +50,21 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
   const fail = (message: string) => { void run(Promise.reject(new Error(message))); };
   /** Add class ``name``. One whose name is close to an existing class's (``c2`` next to ``c1``),
    * which the server refuses as a likely typo, is made only once the user says it isn't one;
-   * resolves to whether the class was added. */
-  const addClass = (name: string) => save(api.addClass(task.name, name).catch((e: unknown) => {
-    if (!(e instanceof HttpError && e.code === "CLASS_NAME_NEAR_MISS")) throw e;
-    const close = e.similarTo.length ? e.similarTo[0] : null;
-    if (!confirm(close ? `Did you mean “${close}”? Create “${name}” anyway?` : `${e.message}. Create “${name}” anyway?`)) {
-      throw new DOMException("Not created", "AbortError"); // not an error: the name stays, to be corrected
-    }
-    return api.addClass(task.name, name, "", true);
-  }));
+   * resolves to whether the class was added. One already there is said to be (and left as it is:
+   * no description is sent, which would replace its own). One at a time: a second Enter while the
+   * first is unanswered would ask about the same name twice. */
+  const adding = useRef(new Gate()).current;
+  const addClass = (name: string) => adding.run(async () => {
+    if (task.classes.some((c) => c.name === name)) { fail(`Class “${name}” already exists.`); return false; }
+    return save(api.addClass(task.name, name).catch((e: unknown) => {
+      if (!(e instanceof HttpError && e.code === "CLASS_NAME_NEAR_MISS")) throw e;
+      const close = e.similarTo.length ? e.similarTo[0] : null;
+      if (!confirm(close ? `Did you mean “${close}”? Create “${name}” anyway?` : `${e.message}. Create “${name}” anyway?`)) {
+        throw new DOMException("Not created", "AbortError"); // not an error: the name stays, to be corrected
+      }
+      return api.addClass(task.name, name, undefined, true);
+    }));
+  });
   // Examples a key in the viewer is changing: a second press before the answer (which would
   // still see the old image shown) is ignored, rather than sent again for the same example.
   const changing = useRef(new Set<string>());
@@ -169,9 +176,9 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
         else fail("Only this task's examples can be dropped here.");
       } else if (e.dataTransfer.types.includes("Files")) {
         e.preventDefault(); // files dropped anywhere on the card, not only on its drop zone
-        void filesFromDrop(e.dataTransfer).then(({ files, unreadable }) => {
-          const imgs = files.filter((f) => isMedia(f, task.media));
-          if (imgs.length || unreadable.length) void upload(c, imgs, unreadable);
+        void filesFromDrop(e.dataTransfer).then((d) => {
+          const { files, unreadable } = ofMedia(d, task.media);
+          if (files.length || unreadable.length) void upload(c, files, unreadable);
         }, (err: unknown) => { void upload(c, [], dropFailed(err)); });
       }
     },
@@ -429,7 +436,10 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
               <div className="error skipped" role="alert">
                 <div>
                   Skipped {skip.length} file{skip.length === 1 ? "" : "s"}:
-                  <ul>{skip.map((e, i) => <li key={i}>{e.file && <><b>{e.file}</b>: </>}{e.error}</li>)}</ul>
+                  <ul>
+                    {skip.slice(0, SKIPS_LISTED).map((e, i) => <li key={i}>{e.file && <><b>{e.file}</b>: </>}{e.error}</li>)}
+                    {skip.length > SKIPS_LISTED && <li>and {skip.length - SKIPS_LISTED} more</li>}
+                  </ul>
                 </div>
                 <button className="ghost" aria-label="Dismiss" onClick={() => { uploads.dismiss(c.name); }}>×</button>
               </div>

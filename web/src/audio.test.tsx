@@ -146,6 +146,19 @@ describe("an audio task", () => {
     expect(update.mock.calls[0][1]).toMatchObject({ embedder: "whisper:openai/whisper-small", flip: false });
   });
 
+  it.each(["whisper:openai/whisper-tiny", "clap:laion/clap-htsat-unfused"])(
+    "takes a custom spec of an audio backend (%s) for audio: mirror images off", async (spec) => {
+      const update = vi.spyOn(api, "updateTask").mockResolvedValue(sounds());
+      render(<Settings task={taskDetail({ flip: true })} models={models} setTask={vi.fn()} run={(p) => p}
+        onDeleted={vi.fn()} onRenamed={vi.fn()} onDuplicated={vi.fn()} />);
+      fireEvent.change(screen.getAllByRole("combobox")[0], { target: { value: "__custom" } });
+      fireEvent.change(screen.getByPlaceholderText(/openclip:ViT-B-16/), { target: { value: spec } });
+      expect(screen.queryByText("Average each image with its mirror image")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+      await waitFor(() => { expect(update).toHaveBeenCalled(); });
+      expect(update.mock.calls[0][1]).toMatchObject({ embedder: spec, flip: false });
+    });
+
   it("compares only with other audio models", () => {
     render(<Compare task={sounds()} models={models} setTask={vi.fn()} run={(p) => p} state={null} setState={vi.fn()} />);
     expect(screen.getByLabelText("Whisper")).toBeTruthy();

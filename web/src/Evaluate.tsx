@@ -6,7 +6,7 @@ import { pct, prob, sim, thr, things } from "./format";
 import { AudioClip } from "./ui";
 import { Gate, type SetFor } from "./state";
 import Lightbox from "./Lightbox";
-import { NO_EVAL, type CompareRun, type EvalRun } from "./runs";
+import { NO_EVAL, ofTask, type CompareRun, type EvalRun } from "./runs";
 import Threshold from "./Threshold";
 
 interface Props {
@@ -22,7 +22,10 @@ const LISTED = 60;
 
 const STAGES: Record<string, string> = { starting: "Starting", embedding: "Embedding", evaluating: "Cross-validating" };
 
-export default function Evaluate({ task, setTask, run, state, setState, models, compare, setCompare }: Props) {
+export default function Evaluate({ task, setTask, run, state: kept, setState, models, compare, setCompare }: Props) {
+  // What is kept under the task's name may be of another task of that name, deleted and made again
+  // elsewhere: its revisions start again, so they could match, but its report is not this one's.
+  const state = ofTask(kept, task.uid);
   const report = state?.report ?? null;
   const job = state?.job ?? null;
   const rev = state?.rev ?? null;
@@ -35,7 +38,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
   const [shown, setShown] = useState({ of: "", n: LISTED }); // how many of the list ``of`` (a cell, or all mistakes) are shown
   // ``setState`` belongs to this task, so a response that arrives after switching task still
   // lands on the task it is for.
-  const update = (p: Partial<EvalRun>) => { setState((s) => ({ ...(s ?? NO_EVAL), ...p })); };
+  const update = (p: Partial<EvalRun>) => { setState((s) => ({ ...(ofTask(s, task.uid) ?? NO_EVAL), ...p, uid: task.uid })); };
 
   const starts = useRef(new Gate()).current;
   /** Start an evaluation; a second click while it is starting does nothing. */
@@ -258,7 +261,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
           index={Math.min(viewing, listed.length - 1)} onIndex={setViewing} onClose={() => { setViewing(null); }} />
       )}
 
-      <Compare key={task.name} task={task} models={models} setTask={setTask} run={run} state={compare} setState={setCompare} />
+      <Compare key={`${task.name}\u0000${task.uid}`} task={task} models={models} setTask={setTask} run={run} state={compare} setState={setCompare} />
 
       <h3>Near-duplicates</h3>
       <div className="row">
