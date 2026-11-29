@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .embedders import Vectors
+from .fsutil import workspace_lock
 from .images import CONVERSION_KEYS
 
 if TYPE_CHECKING:
@@ -207,24 +208,24 @@ class EmbeddingCache:
             self._conn.execute("VACUUM")
 
 
-PRUNE_TRIES = 3  # times prune_unused locks every task before giving up on tasks being renamed
-
-
-def _lock_every_task(ws: Workspace, locks: contextlib.ExitStack) -> list[Task]:
-    """Every task of ``ws``, each held still (``Task.locked``) in ``locks``; a task deleted
-    meanwhile is left out. Raises ``ValueError`` naming the tasks that can't be read."""
+def _hold_every_task(ws: Workspace, locks: contextlib.ExitStack) -> list[Task]:
+    """Every task of ``ws``, all held still until ``locks`` closes: by the workspace lock, which
+    every change, create, rename and delete holds shared (``fsutil.workspace_lock``), taken here
+    exclusively, so one open file holds any number of tasks. Raises ``ValueError`` naming the tasks
+    that can't be read."""
+    try:
+        locks.enter_context(workspace_lock(ws.root / "tasks"))
+    except FileNotFoundError:  # no tasks folder: a workspace not made yet, with no tasks
+        return []
     tasks, unreadable = [], []
-    for p in ws.task_folders():  # one listing, so a task made meanwhile isn't taken for unreadable
-        try:
-            t = ws.get(p.name)
-            locks.enter_context(t.locked())  # one consistent view of every task
-        except KeyError:  # deleted (or renamed) meanwhile, or unreadable
-            if (p / "task.json").exists():
-                unreadable.append(p.name)
+    for p in ws.task_folders():
+        if not (p / "task.json").exists():  # no task (see ``Workspace.gc``)
             continue
-        tasks.append(t)
+        try:
+            tasks.append(ws.get(p.name))
+        except KeyError:  # unreadable (only a process not taking the lock could have deleted it)
+            unreadable.append(p.name)
     if unreadable:
-        locks.close()
         raise ValueError(f"Can't read task(s) {', '.join(unreadable)}; fix or remove them before pruning")
     return tasks
 
@@ -237,30 +238,21 @@ def prune_unused(ws: Workspace, dry_run: bool = False, vacuum: bool = False) -> 
     system, which rewrites the whole cache and keeps other writers waiting; without it SQLite
     reuses the space.
 
-    Every task is locked while the vectors to keep are worked out and the others deleted, so an
-    image added meanwhile can't lose its vector, and a task renamed while they are being locked
-    isn't taken for deleted: once all are locked (renames wait for those locks) the task folders
-    are listed again, and if they aren't the ones locked, the locks are let go and it starts again
-    (``ValueError`` after ``PRUNE_TRIES``). Raises ``ValueError`` if a task can't be read, since its
-    vectors would be lost."""
+    Every task is held still (see ``_hold_every_task``) while the vectors to keep are worked out
+    and the others deleted, so an image added meanwhile can't lose its vector, and no task is
+    renamed, made or deleted meanwhile: changes wait until then, reads don't. Raises
+    ``ValueError`` if a task can't be read, since its vectors would be lost."""
     try:  # a dry run writes nothing, so it works where this user can't write
         cache = EmbeddingCache(ws.cache_path, read_only=dry_run)
     except FileNotFoundError:  # nothing cached yet
         with contextlib.ExitStack() as locks:  # still refuses unreadable tasks
-            _lock_every_task(ws, locks)
+            _hold_every_task(ws, locks)
         return 0, 0
-    for _ in range(PRUNE_TRIES):
-        with contextlib.ExitStack() as locks:
-            tasks = _lock_every_task(ws, locks)
-            if sorted(t.path.name for t in tasks) != sorted(p.name for p in ws.task_folders()
-                                                            if (p / "task.json").exists()):
-                continue  # renamed (or made) while being locked: lock them again
-            ids = {e.id for t in tasks for e in [*t.config.examples, *t.config.inbox]}
-            ids |= {f.split("/", 1)[1].rsplit(".", 1)[0] for t in tasks for f in t.kept_files()}
-            n = cache.prune({k for i in ids for k in image_keys(i)}, dry_run=dry_run)
-            break
-    else:
-        raise ValueError(f"Tasks were renamed or made {PRUNE_TRIES} times while being locked; prune again")
+    with contextlib.ExitStack() as locks:
+        tasks = _hold_every_task(ws, locks)
+        ids = {e.id for t in tasks for e in [*t.config.examples, *t.config.inbox]}
+        ids |= {f.split("/", 1)[1].rsplit(".", 1)[0] for t in tasks for f in t.kept_files()}
+        n = cache.prune({k for i in ids for k in image_keys(i)}, dry_run=dry_run)
     if dry_run:
         return n, 0
     if vacuum:

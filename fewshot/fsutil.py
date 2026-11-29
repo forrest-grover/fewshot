@@ -6,6 +6,7 @@ import contextlib
 import errno
 import functools
 import importlib
+import logging
 import os
 import re
 import shutil
@@ -16,6 +17,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from . import exceptions as exc
+
 try:
     import fcntl
 except ImportError:  # pragma: no cover  # Windows: msvcrt below
@@ -24,6 +27,8 @@ msvcrt: Any = None
 if fcntl is None:  # pragma: no cover  # Windows only
     msvcrt = importlib.import_module("msvcrt")
 
+
+log = logging.getLogger(__name__)
 
 # (inode, mtime_ns, ctime_ns, size): changes whenever task.json is replaced. The ctime (set when the
 # new file is renamed into place) guards against a freed inode being reused within one mtime tick.
@@ -101,6 +106,30 @@ def _lock(fd: int, shared: bool = False) -> None:
             return
         except OSError:
             continue
+
+
+@contextlib.contextmanager
+def workspace_lock(tasks: Path, shared: bool = False) -> Iterator[None]:
+    """Hold the workspace lock: a ``flock`` on its ``tasks/`` folder itself, so no file is made for
+    it. Every change to a task, and every create, rename and delete, holds it ``shared``;
+    ``cache.prune_unused`` exclusively, to hold every task still at once with one open file. A
+    folder this user can't open is locked by no writer either: a shared lock then locks nothing.
+    Raises ``FileNotFoundError`` if the folder is missing. No-op without ``fcntl``."""
+    if fcntl is None:  # pragma: no cover  # Windows
+        yield
+        return
+    try:
+        fd = os.open(tasks, os.O_RDONLY)
+    except PermissionError:
+        if not shared:
+            raise
+        yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 @contextlib.contextmanager
@@ -300,17 +329,47 @@ def os_reason(e: Exception) -> str:
     return str(e)
 
 
+def holds_files(folder: Path) -> bool:
+    """Whether ``folder`` holds anything but a task's ``.lock`` (true if it can't be listed)."""
+    try:
+        return any(entry.name != ".lock" for entry in os.scandir(folder))
+    except OSError:
+        return True
+
+
 def abandoned(folder: Path, stale_seconds: float, locked: bool = False) -> bool:
-    """Whether ``folder`` is a leftover of a crash: no task.json (or hidden), untouched for
-    ``stale_seconds`` (so it isn't a folder just made, before its builder locked it) and not
-    locked (``dir_lock``) by a create, duplicate or import still building it, however long that
-    takes (unless ``locked``: the caller holds that lock itself)."""
+    """Whether ``folder`` is a leftover of a crash: hidden, or empty but for a ``.lock`` and with
+    no task.json, untouched for ``stale_seconds`` (so it isn't a folder just made, before its
+    builder locked it) and not locked (``dir_lock``) by a create, duplicate or import still
+    building it, however long that takes (unless ``locked``: the caller holds that lock itself).
+
+    A crash leaves a task's name only as an empty folder (tasks are built in hidden ones and moved
+    in whole), so a task folder holding files without task.json is no crash's: a partial restore or
+    sync, say, whose ``history/`` may still keep the task. It is never taken for a leftover."""
     try:
         age = time.time() - folder.stat().st_mtime
     except FileNotFoundError:
         return False
-    return (age > stale_seconds and (folder.name.startswith(".") or not (folder / "task.json").exists())
+    return (age > stale_seconds
+            and (folder.name.startswith(".") or not ((folder / "task.json").exists() or holds_files(folder)))
             and (locked or not dir_locked(folder)))
+
+
+def reclaim_leftovers(tasks: Path, stale_seconds: float, dry_run: bool = False) -> int:
+    """``reclaim`` each crash's leftover in folder ``tasks`` (see ``abandoned``); returns how many
+    went (with ``dry_run``, would go). A task folder without task.json that holds files is
+    logged and left alone."""
+    n = 0
+    for p in tasks.iterdir() if tasks.is_dir() else []:
+        hidden = p.name.startswith((".tmp-", ".trash-"))
+        if not p.is_dir() or not (hidden or not (p / "task.json").exists()):
+            continue
+        if abandoned(p, stale_seconds) if dry_run else reclaim(p, stale_seconds):
+            n += 1
+        elif not hidden and holds_files(p):
+            log.warning("Task folder %s has no task.json but holds files, so it is left alone: put back its "
+                        "task.json (history/ may keep earlier versions) or remove the folder", p)
+    return n
 
 
 def reclaim(folder: Path, stale_seconds: float) -> bool:
@@ -331,6 +390,27 @@ def reclaim(folder: Path, stale_seconds: float) -> bool:
             return False
     shutil.rmtree(trash, ignore_errors=True)
     return True
+
+
+# OSErrors about this process or system (out of file descriptors, memory), not the task's files.
+_NOT_THE_TASKS = {errno.EMFILE, errno.ENFILE, errno.ENOMEM}
+
+
+def unreadable_task(name: str, folder: Path, e: Exception) -> exc.TaskUnreadable:
+    """Why task ``name`` (in ``folder``) can't be loaded, naming the file but not its folder
+    ("task.json: Permission denied"): the message reaches API clients, who mustn't learn where
+    the workspace is on the server: any other path within the workspace is cut to the part
+    below it, and the folder itself named as "the task folder". The whole error is logged."""
+    if isinstance(e, OSError) and e.errno in _NOT_THE_TASKS:  # nothing wrong with the task: raised as it is
+        raise e
+    log.warning("Task %r can't be loaded: %s", name, os_reason(e))
+    if isinstance(e, OSError) and e.strerror:
+        reason = f"{Path(os.fsdecode(e.filename)).name}: {e.strerror}" if e.filename else e.strerror
+    else:
+        reason = str(e)
+        for p in dict.fromkeys([folder, folder.resolve()]):
+            reason = cut_path(cut_path(reason, p, "the task folder"), p.parent.parent, "the workspace")
+    return exc.TaskUnreadable(f"Task {name!r} can't be loaded: {reason}", task=name)
 
 
 _AROUND_PATH = r"\s'\"`:,;=()\[\]{}<>."  # what can follow a path in a message

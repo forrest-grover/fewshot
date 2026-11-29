@@ -20,5 +20,5 @@ Model weights download from Hugging Face into `$HF_HOME` the first time a model 
 
 - `fewshot --version` prints the versions of fewshot, torch, open_clip and Python, which a bug report needs.
 - `fewshot cache info` shows the cache file's size and how many vectors each model has cached.
-- `fewshot cache prune` deletes cached vectors and stored images that no task uses. `--dry-run` reports how many vectors it would delete and `--vacuum` gives the freed space back to the disk.
-- `fewshot gc` removes what crashes and undo history leave behind, such as half-made task folders.
+- `fewshot cache prune` deletes cached vectors and stored images that no task uses. `--dry-run` reports how many vectors it would delete and `--vacuum` gives the freed space back to the disk. Changes to tasks wait while it runs, and reads go on.
+- `fewshot gc` removes what crashes and undo history leave behind, such as half-made task folders. It leaves alone a task folder that has lost its `task.json` but still holds files, as a partial restore can leave, and logs a warning. Copy a version from its `history/` folder back to `task.json` to recover it.

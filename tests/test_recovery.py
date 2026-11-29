@@ -102,6 +102,30 @@ def test_gc(ws, monkeypatch):
     assert ws.gc() == {"folders": 0, "images": 0, "blobs": 0}
 
 
+def test_gc_leaves_a_task_folder_holding_files_without_task_json(ws, caplog):
+    """A task folder without task.json but with files in it (a partial restore, say: its history/
+    may still keep the task) is no crash's leftover: gc logs it and leaves it, and a create of
+    its name doesn't take it back. One holding only a lock file is reclaimed."""
+    t = red_task(ws, n=2)
+    t.upsert_class("more")
+    (t.path / "task.json").unlink()
+    _age(t.path)
+    locked_only = ws.root / "tasks" / "lockonly"
+    locked_only.mkdir()
+    (locked_only / ".lock").touch()
+    _age(locked_only)
+    assert ws.gc(dry_run=True)["folders"] == 1
+    assert ws.gc()["folders"] == 1
+    assert "has no task.json but holds files" in caplog.text
+    assert not locked_only.exists()
+    assert len(list((t.path / "history").glob("*.json"))) == 3
+    assert len(list((t.path / "images").iterdir())) == 2
+    with pytest.raises(ValueError, match="already exists"):
+        ws.create(t.path.name)
+    assert (t.path / "history").is_dir()
+    ws.create("lockonly")
+
+
 def test_gc_command(tmp_path):
     """`fewshot gc` reports what it removed."""
     root = tmp_path / "ws"
@@ -115,6 +139,7 @@ def test_gc_command(tmp_path):
 def test_abandoned_folder_vanishing(tmp_path):
     """A folder that disappears while being checked is not abandoned."""
     assert not fsutil.abandoned(tmp_path / "gone", store.STALE_SECONDS)
+    assert fsutil.holds_files(tmp_path / "gone")  # can't be listed: assume it holds something
     assert archive.MAX_IMPORT_TOTAL > 0
 
 

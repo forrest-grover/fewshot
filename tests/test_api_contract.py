@@ -3,6 +3,7 @@ merge-patch settings, near-miss class names, deduplicated uploads, ETag/If-Match
 versioning and an OpenAPI schema fit for generated clients."""
 
 import contextvars
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ from fewshot.errors import CODES, violation
 from fewshot.exceptions import NoExamples, RevisionChanged, error_code, http_status
 from fewshot.jobs import Job, Jobs
 from fewshot.server_settings import ServerSettings
+from fewshot.store import Task
 from tests.conftest import BLUE, GREEN, RED, api_client, api_task, png, query_files, wait_for_job
 
 PROBLEM_KEYS = {"type", "title", "status", "detail", "instance", "code"}
@@ -346,10 +348,11 @@ def test_if_match_is_checked_with_the_change_under_the_task_lock(client, task, m
     """A change that passed the check on arrival is still refused if the task moved on before it
     took the task's lock, on Starlette's threads and the heavy-work ones alike."""
     rev = client.get(f"/api/tasks/{task}").json()["revision"]
+    uid = client.app.state.server.ws.get(task).config.uid
     client.post(f"/api/tasks/{task}/classes", json={"name": "green"})  # lands between the two checks
 
     async def as_on_arrival(*_a):  # the task as the check on arrival saw it
-        return SimpleNamespace(config=SimpleNamespace(revision=rev))
+        return SimpleNamespace(config=SimpleNamespace(revision=rev, uid=uid))
 
     monkeypatch.setattr(fewshot.routing, "run_in_threadpool", as_on_arrival)
     r = client.post(f"/api/tasks/{task}/classes", json={"name": "amber"}, headers={"If-Match": f'"{rev}"'})
@@ -380,26 +383,49 @@ def test_concurrent_changes_with_one_if_match_make_one_change(client, task):
 
 
 def test_an_if_match_is_checked_until_a_change_to_its_task_saves():
-    """Outside a request nothing is checked; inside one, each change to the task named, until one
-    of them has saved."""
+    """Outside a request nothing is checked; inside one, each change to the task meant (by uid,
+    whatever its name now), until one of them has saved; another task under its name is refused."""
 
     def changes():
-        preconditions.check("a", 1)  # nothing expected
-        preconditions.expect("a", '"1"')
-        preconditions.check("b", 5)  # another task
-        preconditions.check("a", 1)
+        preconditions.check("a", "A", 1)  # nothing expected
+        preconditions.expect("a", "A", '"1"')
+        preconditions.check("b", "B", 5)  # another task
+        preconditions.check("a", "A", 1)
         with pytest.raises(RevisionChanged):  # nothing saved yet: still checked
-            preconditions.check("a", 7)
-        preconditions.settle("b")
-        preconditions.settle("a")
-        preconditions.check("a", 7)  # a change saved: it moved the revision on
-        preconditions.expect("a", 'W/"1"')
+            preconditions.check("a", "A", 7)
+        with pytest.raises(RevisionChanged):  # renamed meanwhile: still the task meant
+            preconditions.check("renamed", "A", 7)
+        with pytest.raises(RevisionChanged, match="replaced by another task"):  # not the task meant
+            preconditions.check("a", "C", 1)
+        preconditions.settle("B")
+        preconditions.settle("A")
+        preconditions.check("a", "A", 7)  # a change saved: it moved the revision on
+        preconditions.expect("a", "A", 'W/"1"')
         with pytest.raises(RevisionChanged, match="at revision 2, not W/\"1\"") as e:
-            preconditions.check("a", 2)
+            preconditions.check("a", "A", 2)
         assert (e.value.fields, http_status(e.value), error_code(e.value)) == (
             {"task": "a", "revision": 2}, 412, "PRECONDITION_FAILED")
 
     contextvars.copy_context().run(changes)
+
+
+def test_an_if_match_follows_a_task_renamed_before_the_change(client, task, monkeypatch):
+    """A rename landing after the request looked the task up, before the change locks it, doesn't
+    let a stale If-Match through: the expectation follows the task, not its old name."""
+    etag = client.get(f"/api/tasks/{task}").headers["etag"]
+    srv = client.app.state.server
+    real = Task.upsert_class
+
+    def racing(self, *a, **k):
+        other = threading.Thread(target=srv.ws.rename, args=(task, "renamed"))  # another client's
+        other.start()
+        other.join()
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Task, "upsert_class", racing)
+    r = client.post(f"/api/tasks/{task}/classes", json={"name": "cat"}, headers={"If-Match": etag})
+    assert r.status_code == 412
+    assert "cat" not in srv.ws.get("renamed").class_names()
 
 
 def test_an_upload_in_chunks_is_checked_until_one_saves(ws):
@@ -418,7 +444,7 @@ def test_an_upload_in_chunks_is_checked_until_one_saves(ws):
         yield png(GREEN, noise=10, seed=2), "red", "new.png"
 
     def upload(change, if_match):
-        preconditions.expect("t", if_match)
+        preconditions.expect("t", t.config.uid, if_match)
         return t.add_examples(items(change), chunk=1)
 
     with pytest.raises(RevisionChanged):

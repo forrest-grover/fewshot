@@ -30,8 +30,11 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from .exceptions import NothingToRedo, NothingToUndo, RevisionNotKept
+from .fsutil import FileStamp
 from .fsutil import fsync_dir as _fsync_dir
+from .fsutil import stamp as _stamp
 from .fsutil import write_atomic as _write_atomic
+from .models import _read_config
 
 if TYPE_CHECKING:
     from .models import TaskConfig
@@ -284,26 +287,34 @@ class TaskHistory:
         for f in files:
             self._drop_file(f)
 
-    def _ahead(self, cfg: TaskConfig, ino: int) -> TaskConfig:
-        """``cfg``, just read from task.json (inode ``ino``), with a revision above every kept and
-        undone version's and at least the last evaluation's.
+    def _ahead(self, cfg: TaskConfig, st: FileStamp) -> tuple[TaskConfig, FileStamp]:
+        """``cfg``, just read from task.json (stamp ``st``), with a revision above every kept and
+        undone version's and at least the last evaluation's, and the stamp of the task.json it is.
 
         Saves keep it so, but a task.json put back by hand (say, a kept version copied over it)
         carries an old revision: kept as it is, its version would sort below older ones for undo
         and pruning, a save would replace the kept version of the same revision, and an
         evaluation of another version would show as current. It is taken as a new version, with
         the next revision (written by the next save). A kept version that *is* task.json, left by
-        a save interrupted before replacing it, doesn't count."""
-        revs = [rev for rev, snap in [*self._history(), *self._redo_list()]
-                if not (rev == cfg.revision and _inode(snap) == ino)]
-        evaluated = (self.last_evaluation() or {}).get("revision")
-        evaluated = evaluated if isinstance(evaluated, int) else -1
-        top = max([*revs, evaluated], default=-1)
-        if cfg.revision > top or cfg.revision == evaluated > max(revs, default=-1):
-            return cfg
-        log.warning("%s: task.json has revision %d, but a kept version or evaluation has a later one; taking it as "
-                    "revision %d", self.path, cfg.revision, top + 1)
-        return cfg.model_copy(update={"revision": top + 1})
+        a save interrupted before replacing it, doesn't count.
+
+        Read without the task's lock, another process may save twice after task.json was read but
+        before the kept versions are listed, which then hold a later revision than ``cfg``: no hand
+        edit. So a raised revision stands only if task.json is still the file read once they are
+        listed; else it is read again."""
+        while True:
+            revs = [rev for rev, snap in [*self._history(), *self._redo_list()]
+                    if not (rev == cfg.revision and _inode(snap) == st[0])]
+            evaluated = (self.last_evaluation() or {}).get("revision")
+            evaluated = evaluated if isinstance(evaluated, int) else -1
+            top = max([*revs, evaluated], default=-1)
+            if cfg.revision > top or cfg.revision == evaluated > max(revs, default=-1):
+                return cfg, st
+            if _stamp(os.stat(self.path / "task.json")) == st:
+                log.warning("%s: task.json has revision %d, but a kept version or evaluation has a later one; "
+                            "taking it as revision %d", self.path, cfg.revision, top + 1)
+                return cfg.model_copy(update={"revision": top + 1}), st
+            cfg, st = _read_config(self.path)
 
     def last_evaluation(self) -> dict[str, Any] | None:  # pragma: no cover  # Task's
         """Task's."""

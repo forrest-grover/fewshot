@@ -18,7 +18,7 @@ import threading
 import numpy as np
 import pytest
 
-from fewshot import fsutil
+from fewshot import fsutil, models, store
 from fewshot.archive import export_task
 from fewshot.cache import EmbeddingCache, prune_unused
 from fewshot.fsutil import write_atomic
@@ -405,3 +405,87 @@ def test_where_case_is_ignored_a_task_opens_only_under_its_own_spelling(ws, monk
     assert not fsutil.folds_case(tasks)
     monkeypatch.undo()  # before the fixtures' clean-up lists folders
     fsutil.folds_case.cache_clear()
+
+
+def test_nested_locked_reads_keep_the_change_guard(pair):
+    """A ``locked`` read nested in another of the same thread leaves the outer one guarded: a
+    change inside it is still refused rather than waiting for the thread's own lock forever."""
+    t = pair[0].get("t")
+    with t.locked():
+        with t.locked() as cfg:
+            assert cfg is t.config
+        with pytest.raises(RuntimeError, match="while reading it"):
+            t.upsert_class("x")
+    t.upsert_class("x")
+
+
+def test_locked_readers_of_one_task_object_in_threads_dont_wait(pair):
+    """Readers of the same ``Task`` object in other threads get in while one reads; a change from
+    yet another thread waits for them all."""
+    t = pair[0].get("t")
+    got, changed = threading.Event(), threading.Event()
+
+    def read():
+        with t.locked():
+            got.set()
+
+    def write():
+        t.upsert_class("x")
+        changed.set()
+
+    with t.locked():
+        reader = threading.Thread(target=read)
+        reader.start()
+        assert got.wait(5)
+        writer = threading.Thread(target=write)
+        writer.start()
+        assert not changed.wait(0.2)
+    writer.join(5)
+    assert changed.is_set()
+    reader.join(5)
+
+
+def test_a_refresh_racing_two_saves_keeps_their_revisions(pair, monkeypatch, caplog):
+    """A reader reloading task.json without the lock may find the kept versions listed after it
+    read the file ahead of it, as another process saved twice in between: that is no task.json put
+    back by hand, so the reader reads it again rather than giving the stale content the newest
+    revision (which would make a stale ETag pass If-Match)."""
+    a, b = pair
+    t = a.get("t")
+    b.get("t").upsert_class("seen")
+    real, fired = models._read_config, list[int]()  # pylint: disable=protected-access
+
+    def racing_read(path):
+        out = real(path)
+        if not fired:  # the reader has read task.json: the other process saves twice
+            fired.append(1)
+            other = b.get("t")
+            other.upsert_class(f"one{len(names)}")
+            other.upsert_class(f"two{len(names)}")
+        return out
+
+    names = ["seen"]
+    for fresh in (a, Workspace(a.root)):  # a reload, and the same race on a first load
+        fired.clear()
+        monkeypatch.setattr(store, "_read_config", racing_read)
+        t = fresh.get("t")
+        monkeypatch.undo()
+        names += [f"one{len(names)}", f"two{len(names)}"]
+        disk = Workspace(a.root).get("t").config
+        assert (t.config.revision, t.class_names()) == (disk.revision, names)
+    assert "taking it as revision" not in caplog.text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_the_workspace_lock_in_a_folder_that_cant_be_opened(tmp_path):
+    """Where this user can't open the tasks folder, nobody locking it can write there through it:
+    a shared workspace lock then locks nothing; an exclusive one fails."""
+    tasks = tmp_path / "tasks"
+    tasks.mkdir(mode=0o311)
+    try:
+        with fsutil.workspace_lock(tasks, shared=True):
+            pass
+        with pytest.raises(PermissionError), fsutil.workspace_lock(tasks):
+            pass  # pragma: no cover
+    finally:
+        tasks.chmod(0o755)

@@ -20,8 +20,10 @@ created before that; both are accepted), so adding the same image twice is a no-
 relabel), and cached embeddings are reused across tasks.
 
 Several processes (say ``fewshot serve`` and the CLI) can share a workspace. Each change to a task
-holds an exclusive lock on ``<task>/.lock``, re-reads ``task.json`` if another process changed it,
-and replaces the file atomically, so no process overwrites another's changes. Reads pick up other
+holds an exclusive lock on ``<task>/.lock`` (and ``fsutil.workspace_lock`` shared, which
+``cache.prune_unused`` takes exclusively to hold every task still), re-reads ``task.json`` if
+another process changed it, and replaces the file atomically, so no process overwrites another's
+changes. Reads pick up other
 processes' changes on the next ``Workspace.get``. The file lock needs ``fcntl`` (Linux, macOS);
 elsewhere only threads within one process are serialised.
 """
@@ -49,14 +51,14 @@ from .classifiers import CLASSIFIERS
 from .embedders import check_embedder, loaded_embedders
 from .evaluations import TaskEvaluations
 from .folders import class_folders, read_or_empty, readable_name
-from .fsutil import FileStamp, create_lock_file, move_back, os_reason, reclaim, replace_reserved, spelt_as_listed
-from .fsutil import abandoned as _abandoned
-from .fsutil import cut_path as _cut_path
+from .fsutil import FileStamp, create_lock_file, move_back, reclaim, replace_reserved, spelt_as_listed, unreadable_task
 from .fsutil import dir_lock as _dir_lock
 from .fsutil import file_lock as _file_lock
 from .fsutil import fsync_dir as _fsync_dir
 from .fsutil import mkstemp as _mkstemp
+from .fsutil import reclaim_leftovers as _reclaim_leftovers
 from .fsutil import stamp as _stamp
+from .fsutil import workspace_lock as _workspace_lock
 from .history import TaskHistory
 from .images import image_id
 from .inbox import TaskInbox, chunked, listed, plural
@@ -66,6 +68,7 @@ from .settings import THRESHOLDS, check_media_switch, check_settings, for_new_em
 from .text import check_class_name, check_description, check_tag, check_template, closest, fill_template, prompts
 
 log = logging.getLogger(__name__)
+_unreadable = unreadable_task  # why a task can't be loaded, as API clients may be told
 
 SpecCheck = Callable[[str], None]  # raises to refuse an embedder spec
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -75,21 +78,6 @@ ADD_CHUNK = 256
 STALE_SECONDS = 600
 SETTINGS = {"embedder", "classifier", "classifier_params", "text_weight", "reject_below",
             "reject_below_zero_shot", "flip", "temperature", "names_as_text"}
-
-
-def _unreadable(name: str, folder: Path, e: Exception) -> exc.TaskUnreadable:
-    """Why task ``name`` (in ``folder``) can't be loaded, naming the file but not its folder
-    ("task.json: Permission denied"): the message reaches API clients, who mustn't learn where
-    the workspace is on the server: any other path within the workspace is cut to the part
-    below it, and the folder itself named as "the task folder". The whole error is logged."""
-    log.warning("Task %r can't be loaded: %s", name, os_reason(e))
-    if isinstance(e, OSError) and e.strerror:
-        reason = f"{Path(os.fsdecode(e.filename)).name}: {e.strerror}" if e.filename else e.strerror
-    else:
-        reason = str(e)
-        for p in dict.fromkeys([folder, folder.resolve()]):
-            reason = _cut_path(_cut_path(reason, p, "the task folder"), p.parent.parent, "the workspace")
-    return exc.TaskUnreadable(f"Task {name!r} can't be loaded: {reason}", task=name)
 
 
 def default_root() -> Path:
@@ -141,7 +129,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
                  blobs: Path | None = None, embedder_ok: SpecCheck | None = None) -> None:
         self.path = path
         if stamp is not None:  # read from task.json
-            config = self._ahead(config, stamp[0])
+            config, stamp = self._ahead(config, stamp)
         self.blobs = blobs  # the workspace's shared image store, if any
         self.embedder_ok = embedder_ok or embedder_loads  # see Workspace
         self._writer: int | None = None  # thread id of the mutation in progress, if any
@@ -151,7 +139,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
         self._state = threading.Lock()  # held briefly to swap ``_published`` and ``_stamp`` together
         self._stamp = stamp  # of the task.json that ``_published`` matches
         self._depth = 0  # nesting of ``_writing`` in the thread holding ``_lock``
-        self._reader: int | None = None  # thread id of the ``locked`` read in progress, if any
+        self._readers: dict[int, int] = {}  # thread id -> nesting of the ``locked`` reads it has in progress
         self._commits = 0  # saves that reached task.json, to tell a failed save from a later failure
         self._pending_ino: int | None = None  # inode of the task.json the save in progress wrote
         self._unsynced: set[Path] = set()  # folders with new image files not yet made durable
@@ -186,8 +174,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
         with self._state:
             if self._stamp == _stamp(os.stat(self.path / "task.json")):
                 return False
-            cfg, self._stamp = _read_config(self.path)
-            self._published = self._ahead(cfg, self._stamp[0])
+            self._published, self._stamp = self._ahead(*_read_config(self.path))
             return True
 
     @contextlib.contextmanager
@@ -208,16 +195,18 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
                 finally:
                     self._depth -= 1
                 return
-            if self._reader == threading.get_ident():  # its shared lock would block our exclusive one
+            if self._readers.get(threading.get_ident()):  # its shared lock would block our exclusive one
                 raise RuntimeError(f"Can't change task {self.name!r} while reading it in Task.locked")
             with contextlib.ExitStack() as stack:
                 try:
+                    # Workspace-wide, shared: ``cache.prune_unused`` takes it exclusively to hold every task still.
+                    stack.enter_context(_workspace_lock(self.path.parent, shared=True))
                     stack.enter_context(_file_lock(self.path / ".lock", guard=self.path / "task.json"))
                     self.refresh()
                 except FileNotFoundError as e:  # deleted by another process
                     raise exc.TaskNotFound(f"No task {self.name!r}", task=self.name) from e
-                name, commits = self._published.name, self._commits
-                preconditions.check(name, self._published.revision)  # If-Match, atomically
+                uid, commits = self._published.uid, self._commits
+                preconditions.check(self._published.name, uid, self._published.revision)  # If-Match, atomically
                 self._draft = _copy_config(self._published)
                 self._writer = threading.get_ident()
                 self._depth = 1
@@ -228,29 +217,40 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
                     self._draft = None
                     self._depth = 0
                     if self._committed_since(commits):  # (even if it failed after) it moved the revision on
-                        preconditions.settle(name)
+                        preconditions.settle(uid)
 
     @contextlib.contextmanager
     def locked(self) -> Iterator[TaskConfig]:
         """Hold the task still while reading it: yields its latest saved version, and changes from
         other threads and processes wait until the block ends (other readers don't). Needs only
         read access to the task. Don't change the task inside the block (``RuntimeError``).
-        Raises ``KeyError`` if the task was deleted."""
-        with self._lock:
-            if self._depth:  # inside this thread's own change: already held still
-                yield self.config
-                return
-            with contextlib.ExitStack() as stack:
-                try:
-                    stack.enter_context(_file_lock(self.path / ".lock", shared=True, guard=self.path / "task.json"))
-                    self.refresh()
-                except FileNotFoundError as e:  # deleted by another process
-                    raise exc.TaskNotFound(f"No task {self.name!r}", task=self.name) from e
-                self._reader = threading.get_ident()
-                try:
-                    yield self._published
-                finally:
-                    self._reader = None
+        Raises ``KeyError`` if the task was deleted.
+
+        Only the file lock is held, not the lock serialising this process's writers: a writer in
+        another thread waits on the file lock too (each takes it on its own open file), and readers
+        in other threads aren't kept waiting."""
+        me = threading.get_ident()
+        if self._writer == me:  # inside this thread's own change: already held still
+            yield self.config
+            return
+        if self._readers.get(me):  # nested in this thread's own read: already held still
+            self._readers[me] += 1
+            try:
+                yield self._published
+            finally:
+                self._readers[me] -= 1
+            return
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(_file_lock(self.path / ".lock", shared=True, guard=self.path / "task.json"))
+                self.refresh()
+            except FileNotFoundError as e:  # deleted by another process
+                raise exc.TaskNotFound(f"No task {self.name!r}", task=self.name) from e
+            self._readers[me] = 1
+            try:
+                yield self._published
+            finally:
+                del self._readers[me]
 
     def _save(self, gone: Iterable[str] = (), record: bool = True, label: str = "", keep_redo: bool = False) -> None:
         """Bump the revision and write ``task.json`` atomically and durably. Call inside ``_writing``.
@@ -823,7 +823,8 @@ class Workspace:
         """Load a task, or refresh the cached one if another process changed it.
 
         Raises ``KeyError`` if the task does not exist (or was deleted by another process), or if
-        its task.json is invalid or can't be read; the message says which.
+        its task.json is invalid or can't be read; the message says which. An ``OSError`` that is
+        about this process rather than the task (out of open files or memory) is raised as it is.
         """
         with self._lock:
             t = self._tasks.get(name)
@@ -869,6 +870,7 @@ class Workspace:
         from an image file of another task (hard-linked where possible, so it is shared).
         ``images`` may be a generator, and raise to stop the build.
 
+        The workspace lock is held shared meanwhile, as by a change (see ``cache.prune_unused``).
         The task is built in a hidden folder and moved into place at the end, so a crash part-way
         leaves no half-made task (``gc`` removes the leftover). The name's folder and the hidden
         one stay locked meanwhile, so gc, or a create of the same name, can't take them for
@@ -878,7 +880,7 @@ class Workspace:
         build = self.root / "tasks" / f".tmp-{uuid.uuid4().hex}"
         try:
             build.mkdir()
-            with _dir_lock(p), _dir_lock(build):
+            with _workspace_lock(p.parent, shared=True), _dir_lock(p), _dir_lock(build):
                 (build / "images").mkdir()
                 create_lock_file(build)
                 t = Task(build, cfg, blobs=self.blobs, embedder_ok=self.embedder_ok)
@@ -915,15 +917,11 @@ class Workspace:
 
     def gc(self, dry_run: bool = False) -> dict[str, int]:
         """Clean up what crashes and undo history leave behind: hidden ``.tmp-``/``.trash-``
-        folders and task folders without task.json older than ``STALE_SECONDS``, image files no
+        folders and empty task folders without task.json older than ``STALE_SECONDS`` (one holding
+        files, as a partial restore may leave, is logged and left alone), image files no
         version of their task names, and shared copies no task links to. Returns counts (with
         ``dry_run``, of what would go, removing nothing)."""
-        out = {"folders": 0, "images": 0, "blobs": 0}
-        for p in (self.root / "tasks").iterdir() if (self.root / "tasks").is_dir() else []:
-            hidden = p.name.startswith((".tmp-", ".trash-"))
-            if p.is_dir() and (hidden or not (p / "task.json").exists()) and (
-                    _abandoned(p, STALE_SECONDS) if dry_run else reclaim(p, STALE_SECONDS)):
-                out["folders"] += 1
+        out = {"folders": _reclaim_leftovers(self.root / "tasks", STALE_SECONDS, dry_run), "images": 0, "blobs": 0}
         for t in self.list_tasks():
             with contextlib.suppress(KeyError):  # deleted by another process meanwhile
                 out["images"] += t._drop_unused_images(dry_run)  # pylint: disable=protected-access

@@ -122,9 +122,9 @@ async def _if_match(name: str, request: Request, if_match: str | None = Header(
     whatever the revision. Async, so ``expect`` holds for the request's whole context."""
     if if_match is None:
         return
-    preconditions.expect(name, if_match)
     srv: Server = request.app.state.server
     t = await run_in_threadpool(srv.task, name)
+    preconditions.expect(name, t.config.uid, if_match)  # by uid: a rename meanwhile doesn't escape it
     preconditions.require(name, if_match, t.config.revision)  # also when the request changes nothing
 
 

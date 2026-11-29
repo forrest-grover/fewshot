@@ -1,11 +1,17 @@
 """EmbeddingCache: SQLite persistence of vectors per (spec, key)."""
 
+import errno
+import os
+import resource
 import sqlite3
+import threading
+import time
 
 import numpy as np
 import pytest
 
-from fewshot.cache import EmbeddingCache, image_keys, prune_unused
+from fewshot import store
+from fewshot.cache import EmbeddingCache, prune_unused
 from fewshot.store import Workspace
 from tests.conftest import two_each
 
@@ -201,20 +207,84 @@ def test_damage_another_process_dealt_with_only_reopens(tmp_path):
 
 
 # ---- pruning -------------------------------------------------------------
-def test_prune_cache_holds_the_task_locks(ws, monkeypatch):
-    """Pruning decides what to keep and deletes the rest with every task locked."""
+def test_prune_cache_holds_every_task_still(ws, monkeypatch):
+    """Pruning decides what to keep and deletes the rest holding the workspace lock exclusively:
+    changes, creates, renames and deletes (in any process) wait, reads don't."""
     t = two_each(ws)
-    seen = []
+    other = Workspace(ws.root)  # stands in for another process
+    seen: list[object] = []
+    done: list[object] = []
     real = EmbeddingCache.prune
 
     def prune(self, keep, dry_run=False):
-        """Record whether the task lock is held."""
-        seen.append(t._lock._is_owned())  # pylint: disable=protected-access
+        """Start a change, a create, a rename and a delete from "another process", and a read."""
+        with t.locked():  # reads get in
+            seen.append("read")
+        jobs = [lambda: other.get("t").upsert_class("x"), lambda: other.create("u"),
+                lambda: other.rename("v", "w"), lambda: other.delete("d")]
+        threads = [threading.Thread(target=lambda j=j: done.append(j())) for j in jobs]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(0.3)
+        seen.append(len(done))
         return real(self, keep, dry_run)
 
+    ws.create("v")
+    ws.create("d")
     monkeypatch.setattr(EmbeddingCache, "prune", prune)
-    assert prune_unused(ws, ) == (0, 0)
-    assert seen == [True]
+    assert prune_unused(ws) == (0, 0)
+    assert seen == ["read", 0]
+    for _ in range(50):
+        if len(done) == 4:
+            break
+        time.sleep(0.1)
+    assert len(done) == 4
+    assert sorted(p.name for p in ws.task_folders()) == ["t", "u", "w"]
+    assert "x" in Workspace(ws.root).get("t").class_names()
+
+
+def test_prune_holds_any_number_of_tasks_with_one_file(ws):
+    """Holding every task still takes one open file, not one per task: a workspace of more tasks
+    than the process may open files prunes all the same."""
+    for i in range(40):
+        ws.create(f"t{i:02d}")
+    EmbeddingCache(ws.cache_path).put_many("x", {"gone": np.ones(1, np.float32)})
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    opened = len(os.listdir("/dev/fd")) if os.path.isdir("/dev/fd") else 0
+    resource.setrlimit(resource.RLIMIT_NOFILE, (opened + 30, hard))
+    try:
+        assert prune_unused(Workspace(ws.root)) == (1, 0)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+def test_prune_without_a_tasks_folder(tmp_path):
+    """A workspace not made yet has no tasks: all its cached image vectors go."""
+    ws = Workspace(tmp_path / "ws", create=False)
+    EmbeddingCache(ws.cache_path).put_many("x", {"gone": np.ones(1, np.float32)})
+    assert prune_unused(ws) == (1, 0)
+
+
+def test_running_out_of_files_is_no_unreadable_task(ws, monkeypatch):
+    """A task that can't be loaded because this process has run out of open files (or memory) is
+    no damaged task: the OSError is raised as it is, not as "fix or remove" the task."""
+    ws.create("t")
+    fresh = Workspace(ws.root)
+
+    def no_files(path):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(store, "_read_config", no_files)
+    with pytest.raises(OSError, match="Too many open files") as e:
+        prune_unused(fresh)
+    assert not isinstance(e.value, KeyError)
+    t = ws.get("t")
+    (t.path / "task.json").touch()  # changed since: the cached task re-reads it
+    os.utime(t.path / "task.json", ns=(1, 1))
+    with pytest.raises(OSError, match="Too many open files") as e:
+        ws.get("t")
+    assert not isinstance(e.value, KeyError)
 
 
 def test_prune_cache_vacuums_only_when_asked(ws, monkeypatch):
@@ -234,63 +304,11 @@ def test_prune_cache_vacuums_only_when_asked(ws, monkeypatch):
         assert db.execute("SELECT COUNT(*) FROM emb WHERE key='gone'").fetchone() == (0,)
 
 
-def test_prune_skips_a_task_deleted_meanwhile(ws, monkeypatch):
-    """A task deleted between listing and locking is left out, not reported as an error."""
+def test_prune_skips_folders_without_a_task(ws):
+    """A folder without task.json is no task, not an unreadable one."""
     ws.create("a")
-    ws.create("b")
-    (ws.root / "tasks" / "empty").mkdir()  # a folder without task.json is no task, not unreadable
-    real = ws.get
-
-    def get_then_delete(name):
-        t = real(name)
-        if name == "b":
-            Workspace(ws.root).delete("b")  # another process, just after this one read it
-        return t
-
-    monkeypatch.setattr(ws, "get", get_then_delete)
+    (ws.root / "tasks" / "empty").mkdir()
     assert prune_unused(ws) == (0, 0)
-
-
-def _cache_examples(ws, t):
-    """Put a vector for each of ``t``'s examples in ``ws``'s cache; returns the cache."""
-    cache = EmbeddingCache(ws.cache_path)
-    cache.put_many("fake:color", {k: np.array([1.0, 0.0, 0.0], np.float32)
-                                  for e in t.config.examples for k in image_keys(e.id)})
-    return cache
-
-
-def test_prune_keeps_a_task_renamed_while_being_locked(ws, monkeypatch):
-    """A task renamed between listing and locking (by another process) isn't taken for deleted:
-    the folders are listed again once every task is locked, and its vectors stay."""
-    t = two_each(ws)
-    cache = _cache_examples(ws, t)
-    real, renamed = ws.get, list[str]()
-
-    def get_then_rename(name):
-        found = real(name)
-        if not renamed:
-            renamed.append(Workspace(ws.root).rename(name, "u").name)  # just after this process read it
-        return found
-
-    monkeypatch.setattr(ws, "get", get_then_rename)
-    assert (prune_unused(ws), renamed) == ((0, 0), ["u"])  # every vector is still some example's
-    assert len(cache.get_many("fake:color", [image_keys(e.id)[0] for e in t.config.examples])) == 4
-
-
-def test_prune_gives_up_on_tasks_that_keep_moving(ws, monkeypatch):
-    """If tasks are renamed every time they are being locked, prune stops rather than prune on a
-    view that may leave one out."""
-    _cache_examples(ws, two_each(ws))
-    real = ws.get
-
-    def get_then_rename(name):
-        found = real(name)
-        Workspace(ws.root).rename(name, "u" if name == "t" else "t")
-        return found
-
-    monkeypatch.setattr(ws, "get", get_then_rename)
-    with pytest.raises(ValueError, match="renamed or made 3 times while being locked"):
-        prune_unused(ws)
 
 
 # ---- read-only use and concurrent recovery ---------------------------------
