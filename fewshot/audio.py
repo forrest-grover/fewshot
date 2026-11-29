@@ -30,11 +30,13 @@ MAX_SECONDS = 300  # the most of a clip decoded and embedded: 30 windows of 10 s
 MAX_BAD_SHARE = 0.25
 # Decoding stops, refusing the file, once the packets read pass ``PACKET_SLACK`` plus
 # ``MAX_PACKET_RATE`` per second of sound decoded, so a file of tiny packets (one sample each, or
-# invalid frames that give none) is read at most ~300 000 packets deep (5 minutes of sound), not to
-# its end at one packet per few bytes.
-# No real file comes near: the shortest frames encoders write are Opus's 2.5 ms, 400 a second
-# (MP3 and AAC are ~40, PCM in WAV ~15). The slack lets a damaged or tagged start be skipped.
-MAX_PACKET_RATE = 1000
+# invalid frames that give none) is read at most ~900 000 packets deep (5 minutes of sound), not to
+# its end at one packet per few bytes. Common encoders stay far below: Opus's shortest frames are
+# 2.5 ms, 400 a second; MP3 and AAC are ~40, PCM in WAV ~15. The cap is FLAC's smallest legal block,
+# 16 samples, at 48 kHz (3000 a second; at 96 kHz, blocks of 32 or more pass). Decoding that many
+# takes ~11 s for 5 minutes of sound on one core, about what embedding them takes. The slack lets a
+# damaged or tagged start be skipped.
+MAX_PACKET_RATE = 3000
 PACKET_SLACK = 1024
 # Mono samples at an embedder's ``sample_rate``: FFmpeg's downmix of a file's channels, which can
 # exceed [-1, 1] even where no channel does (stereo is mixed as (L + R) / sqrt(2), for one).

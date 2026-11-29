@@ -225,16 +225,16 @@ def _frame(samples, rate=8000):
 def test_packets_too_many_for_their_sound_are_refused_early():
     """Packets that each decode to a sample or so are read only as deep as ``MAX_PACKET_RATE`` a
     second of sound (past ``PACKET_SLACK``) allows, not to the end of the file at a few bytes
-    apiece; as many packets of 1 ms each, the most allowed, decode to the end."""
+    apiece; as many packets of the shortest length allowed decode to the end."""
     import av  # pylint: disable=import-outside-toplevel
 
     read: list[Any] = []
     tiny = (_Packet(frames=[_frame(1)], read=read) for _ in range(1_000_000))
     with pytest.raises(ValueError, match=r"Not a readable audio file: \d+ packets for 0\.\d+ s of sound"):
         audio_module._decode(av, tiny, 8000, 300 * 8000)  # pylint: disable=protected-access
-    assert len(read) < audio_module.PACKET_SLACK * 1.2
-    per = 8000 // audio_module.MAX_PACKET_RATE
-    ok = audio_module._decode(av, (_Packet(frames=[_frame(per)]) for _ in range(5000)), 8000, 300 * 8000)  # pylint: disable=protected-access
+    assert len(read) < audio_module.PACKET_SLACK * 2
+    per = 48000 // audio_module.MAX_PACKET_RATE
+    ok = audio_module._decode(av, (_Packet(frames=[_frame(per, 48000)]) for _ in range(5000)), 48000, 300 * 48000)  # pylint: disable=protected-access
     assert len(ok) > 5000 * per - 100
 
 
@@ -252,6 +252,28 @@ def test_a_real_file_of_one_sample_packets_is_refused():
                 c.mux(pkt)
     with pytest.raises(ValueError, match=r"packets for 0\.0\d s of sound"):
         decode_audio(buf.getvalue(), 48000)
+
+
+@pytest.mark.parametrize(("fmt", "codec", "block", "rate"), [
+    ("flac", "flac", 16, 48000), ("flac", "flac", 32, 96000), ("matroska", "pcm_s16le", 32, 48000)])
+def test_files_of_the_smallest_legal_blocks_decode(fmt, codec, block, rate):
+    """FLAC of its smallest blocks (16 samples) at 48 kHz, 3000 packets a second, or 32-sample
+    blocks at 96 kHz, and PCM in Matroska of 32-sample blocks, are read to their end."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    x = tone(LOW, 3, 0, rate)
+    buf = io.BytesIO()
+    with av.open(buf, "w", format=fmt) as c:
+        s = c.add_stream(codec, rate=rate, layout="mono", options={"frame_size": str(block)} if codec == "flac" else {})
+        rs = av.AudioResampler(format=s.codec_context.format.name, layout="mono", rate=rate, frame_size=block)
+        frame = av.AudioFrame.from_ndarray(x.reshape(1, -1), format="flt", layout="mono")
+        frame.sample_rate = rate
+        for f in rs.resample(frame) + rs.resample(None) + [None]:
+            for pkt in s.encode(f):
+                c.mux(pkt)
+    with av.open(io.BytesIO(buf.getvalue()), "r") as c:
+        assert sum(1 for p in c.demux(c.streams.audio[0]) if p.size) >= 3 * rate // block
+    assert abs(len(decode_audio(buf.getvalue(), 16000)) - 3 * 16000) < 100
 
 
 def test_a_failing_run_after_an_id3_tag_isnt_counted_as_damage():
