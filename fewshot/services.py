@@ -26,7 +26,16 @@ from .classifiers import SETTING_MAX
 from .embedders import check_embedder
 from .exceptions import ClassNameNearMiss
 from .fetch import fetch_url
-from .folders import Changed, Duplicate, Update, import_files, read_or_empty, readable_name, with_failed
+from .folders import (
+    Changed,
+    DeletedMeanwhile,
+    Duplicate,
+    Update,
+    import_files,
+    read_or_empty,
+    readable_name,
+    with_failed,
+)
 from .fsutil import os_reason
 from .text import check_class_name, near_miss
 
@@ -235,9 +244,10 @@ class Added:  # pylint: disable=too-many-instance-attributes  # one list per kin
     them, or of the same class (or waiting in the inbox already), so adding them changed nothing
     (``added`` includes both; ``new`` is the rest). ``created`` names the classes made for them,
     and ``duplicates`` the copies of an image an import left out (see ``import_folder``);
-    ``copied`` counts the images, examples already, of which an import had only such copies, and
+    ``copied`` counts the images, examples already, of which an import had only such copies,
     ``left`` the examples an import left where another process put them while it ran (see
-    ``import_folder``; they are ``unchanged`` too)."""
+    ``import_folder``; they are in ``added`` but not ``unchanged``), and ``gone`` the files it left
+    out as another process deleted their examples meanwhile."""
 
     added: list[Any] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)  # (name, reason)
@@ -247,16 +257,18 @@ class Added:  # pylint: disable=too-many-instance-attributes  # one list per kin
     created: list[str] = field(default_factory=list)  # classes created
     duplicates: list[tuple[str, str]] = field(default_factory=list)  # (name, why): copies of an image left out
     copied: int = 0  # images already in the task (none of them added again) whose copies were left out
-    left: list[tuple[Any, str]] = field(default_factory=list)  # (example, the class the import would have given it)
+    left: list[tuple[Any, str, str]] = field(default_factory=list)  # (example, the class the import would have
+    # given it, the file imported)
+    gone: list[tuple[str, str]] = field(default_factory=list)  # (the file imported, the class its example was in)
 
 
-def _added(task_call: Callable[[list[Any], str], Sequence[Any]], blobs: Iterable[tuple[Blob, str | None]],
+def _added(task_call: Callable[[list[tuple[str, Any]], str], Sequence[Any]], blobs: Iterable[tuple[Blob, str | None]],
            item: Callable[[Blob, str | None], Any], undo_group: str | None) -> Added:
     """Run ``task_call(items, undo group)`` on the readable ``blobs`` (each with its label, if any,
-    as ``item(blob, label)``, whose first field is the image bytes), lazily and in batches (see
-    ``batches``), so only the batch being stored is held in memory; every batch is in
+    as ``(name, item(blob, label))``, whose item's first field is the image bytes), lazily and in
+    batches (see ``batches``), so only the batch being stored is held in memory; every batch is in
     ``undo_group`` (a new one if None), one undo step. Unreadable blobs and refused images become
-    ``errors``."""
+    ``errors``; a ``DeletedMeanwhile`` is left to the caller to report."""
     out = Added()
     group = undo_group or f"call:{uuid.uuid4().hex}"
 
@@ -268,7 +280,9 @@ def _added(task_call: Callable[[list[Any], str], Sequence[Any]], blobs: Iterable
                 yield b.name, item(b, label)
 
     for batch in batches(readable(), ADD_BATCH, lambda x: len(x[1][0])):
-        for (name, _), r in zip(batch, task_call([x for _, x in batch], group), strict=True):
+        for (name, _), r in zip(batch, task_call(batch, group), strict=True):
+            if isinstance(r, DeletedMeanwhile):
+                continue
             if isinstance(r, ValueError):
                 out.errors.append((name, str(r)))
             else:
@@ -307,29 +321,36 @@ def _add_labelled(task: Task, blobs: Iterable[tuple[Blob, str | None]], undo_gro
     that were in another class before (re-adding an image moves it): as the task is read now, or
     with ``prior`` (filled in as ``blobs`` are read, as an import chooses the labels) as it says,
     and an example whose class isn't what ``prior`` says once the task is locked to store it is
-    left there (see ``Task.add_examples``) and listed in ``left``."""
+    left there (see ``Task.add_examples``) and listed in ``left``; one deleted meanwhile is left
+    out, and listed in ``gone``."""
     was, classes = prior or _before(task)
-    left: list[tuple[Example, str]] = []
+    left: list[tuple[Example, str, str]] = []
+    gone: list[tuple[str, str]] = []
 
-    def add(items: list[tuple[bytes, str, str]], group: str) -> Sequence[Example | ValueError]:
-        results = task.add_examples(items, undo_group=group, was=None if prior is None else prior.labels)
-        left.extend((r, label) for (_, label, _), r in zip(items, results, strict=True)
-                    if not isinstance(r, ValueError) and r.label != label)
+    def add(batch: list[tuple[str, Any]], group: str) -> Sequence[Example | ValueError]:  # (name, (bytes, label, ...))
+        results = task.add_examples([x for _, x in batch], undo_group=group,
+                                    was=None if prior is None else prior.labels)
+        for (name, (_, label, _)), r in zip(batch, results, strict=True):
+            if isinstance(r, DeletedMeanwhile):
+                gone.append((name, r.label))
+            elif not isinstance(r, ValueError) and r.label != label:
+                left.append((r, label, name))
         return results
 
     out = _added(add, blobs, lambda b, label: (_bytes(b.data), label, b.source or b.name), undo_group)
-    out.left, kept = left, {id(ex) for ex, _ in left}
+    out.left, out.gone, kept = left, gone, {id(ex) for ex, _, _ in left}
     was = dict(was)  # (``prior`` stays as the import read it: ``Task.add_examples`` compares with it)
     for ex in out.added:  # in order, so an image given twice under two labels counts as moved once
-        before = was.get(ex.id)
-        if before == ex.label or id(ex) in kept:
+        before, was[ex.id] = was.get(ex.id), ex.label
+        if id(ex) in kept:  # (given its class elsewhere: ``left``)
+            continue
+        if before == ex.label:
             out.unchanged.append(ex)
         elif before is not None:
             out.moved.append((ex, before))
         else:
             out.new.append(ex)
-        was[ex.id] = ex.label
-        if ex.label not in classes and id(ex) not in kept:  # one left was given its class elsewhere
+        if ex.label not in classes:
             classes.add(ex.label)
             out.created.append(ex.label)
     return out
@@ -361,7 +382,8 @@ def import_folder(task: Task, folder: Path, shots: int | None = None,
     the images are given their classes, so a change made meanwhile in another process (an
     example moved) is seen, and what ``moved`` reports is from that same read. An example that
     another process moves (or adds) after that read, while the files are imported, is left where
-    it put it, and listed in ``left``: the import chose its class by what the task held before."""
+    it put it, and listed in ``left``: the import chose its class by what the task held before;
+    one it deletes meanwhile isn't added back, and its file is listed in ``gone``."""
     prior = _Before({}, set())
     duplicates: list[Duplicate] = []
     changed: list[Changed] = []
@@ -378,10 +400,12 @@ def import_folder(task: Task, folder: Path, shots: int | None = None,
 
     out = _add_labelled(task, blobs(), undo_group, prior)
     failed = {name for name, _ in out.errors} | {str(c.path) for c in changed}
-    out.duplicates = [(str(d.path), d.reason) for d in with_failed(duplicates, failed)]
+    copies = with_failed(duplicates, failed, {f for f, _ in out.gone})
+    out.duplicates = [(str(d.path), d.reason) for d in copies]
     out.errors += [(str(c.path), c.reason) for c in changed]
     ids = {e.id for e in out.added}
-    out.copied = len({d.image for d in duplicates if not d.new and d.image not in ids and d.image[:16] not in ids})
+    out.copied = len({d.image for d in copies
+                      if not (d.new or d.lost) and d.image not in ids and d.image[:16] not in ids})
     return out
 
 
@@ -392,7 +416,8 @@ def add_to_inbox(task: Task, blobs: Iterable[Blob], undo_group: str | None = Non
     with contextlib.suppress(FileNotFoundError):  # deleted: adding raises KeyError
         task.refresh()
     waiting = {x.id for x in task.config.inbox}
-    out = _added(lambda items, group: task.add_to_inbox(items, undo_group=group), ((b, None) for b in blobs),
+    out = _added(lambda batch, group: task.add_to_inbox([x for _, x in batch], undo_group=group),
+                 ((b, None) for b in blobs),
                  lambda b, _: (_bytes(b.data), b.source or b.name), undo_group)
     for item in out.added:
         (out.unchanged if item.id in waiting else out.new).append(item)

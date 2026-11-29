@@ -264,7 +264,7 @@ def test_copies_of_audio_are_called_audio_files(tmp_path):
         f"{tmp_path / 'b' / '0.wav'}: the same audio file as {tmp_path / 'a' / '0.wav'}; an audio file has one "
         "class, so this copy was left out of b, and the audio file is in a"]
     assert copies[0]._replace(lost=True).reason.endswith(
-        f"and {tmp_path / 'a' / '0.wav'} couldn't be imported (see its error), so the audio file wasn't either")
+        f"and {tmp_path / 'a' / '0.wav'} wasn't imported (see above), so the audio file wasn't either")
     assert copies[0]._replace(other=None).reason == ("an audio file has one class, and this one is an example of a "
                                                      "already, so this copy was left out of b")
 
@@ -291,7 +291,7 @@ def test_a_file_that_changes_while_imported_is_left_out(ws, tmp_path, monkeypatc
     t = ws.create("t", embedder="fake:color")
     r = services.import_folder(t, tmp_path)
     assert [f for f, _ in r.errors] == [str(tmp_path / "a" / "0.png"), str(tmp_path / "a" / "1.png")]
-    assert [why.endswith("couldn't be imported (see its error), so the image wasn't either")
+    assert [why.endswith("wasn't imported (see above), so the image wasn't either")
             for _, why in r.duplicates] == [True]
     assert [e.source for e in t.config.examples] == ["2.png"]
     u = ws.create("u", embedder="fake:color")
@@ -341,8 +341,7 @@ def _move_x_on_first_read(ws, monkeypatch):
 
     def read(path):
         if path.name == "x.png":
-            other = Workspace(ws.root).get("t")
-            other.relabel(next(e.id for e in other.config.examples if e.source == "x.png"), "zebra")
+            Workspace(ws.root).get("t").relabel(image_id(X), "zebra")
         return real(path)
 
     monkeypatch.setattr(folders, "read_or_empty", read)
@@ -350,28 +349,115 @@ def _move_x_on_first_read(ws, monkeypatch):
 
 def test_an_import_leaves_an_example_moved_while_its_files_are_added(ws, run, tmp_path, monkeypatch):
     """An example another process moves after the import chose its class (while the files are
-    read again and added) stays where it was moved, and is reported as left there, not moved
-    back nor counted as unchanged in silence; the CLI and the library warn of it."""
-    _files(tmp_path, {"apple": {"x.png": X, "y.png": Y}})
+    read again and added) stays where it was moved, and is reported as left there, with the file
+    imported (not the name the example was stored under), not moved back nor counted as already
+    in the task; the CLI and the library warn of it."""
+    _files(tmp_path, {"apple": {"x.png": X, "y.png": Y, "z.png": Z}})
     t = ws.create("t", embedder="fake:color")
-    services.import_folder(t, tmp_path)
-    _files(tmp_path, {"apple": {"z.png": Z}})
+    t.add_examples([(X, "apple", "IMG_9.jpg"), (Y, "apple", "y.png")])
     _move_x_on_first_read(ws, monkeypatch)
     r = services.import_folder(t, tmp_path)
     assert {e.source: e.label for e in Workspace(ws.root).get("t").config.examples} == \
-        {"x.png": "zebra", "y.png": "apple", "z.png": "apple"}
-    assert [(e.source, e.label, wanted) for e, wanted in r.left] == [("x.png", "zebra", "apple")]
+        {"IMG_9.jpg": "zebra", "y.png": "apple", "z.png": "apple"}
+    x = str(tmp_path / "apple" / "x.png")
+    assert [(e.source, e.label, wanted, f) for e, wanted, f in r.left] == [("IMG_9.jpg", "zebra", "apple", x)]
     assert not r.created  # zebra was made by the other process, not the import
-    assert (r.moved, sorted(e.source for e in r.unchanged), [e.source for e in r.new]) == ([], ["x.png", "y.png"],
-                                                                                          ["z.png"])
-    t.relabel(next(e.id for e in t.config.examples if e.source == "x.png"), "apple")
+    assert (r.moved, [e.source for e in r.unchanged], [e.source for e in r.new]) == ([], ["y.png"], ["z.png"])
+    t.relabel(image_id(X), "apple")
     cli_run = run("import", "t", tmp_path)
     assert cli_run.exit_code == 0, cli_run.output
-    assert "x.png: left in zebra, where another process put it while the folder was imported" in cli_run.stderr
-    t.relabel(next(e.id for e in t.config.examples if e.source == "x.png"), "apple")
+    assert f"{x}: left in zebra, where another process put it while the folder was imported" in cli_run.stderr
+    assert "Nothing new: all 2 images are already in t; left 1 where another process put it (see above)" in \
+        cli_run.stderr
+    t.relabel(image_id(X), "apple")
+    assert run("import", "t", tmp_path, "--strict").exit_code == 1
+    t.relabel(image_id(X), "apple")
     with pytest.warns(UserWarning, match=r"x\.png: left in zebra.*would have put it in apple"):
         assert t.add_examples_from_dir(tmp_path) == 0
-    assert {e.source: e.label for e in t.config.examples}["x.png"] == "zebra"
+    assert {e.source: e.label for e in t.config.examples}["IMG_9.jpg"] == "zebra"
+
+
+def _delete_x_on_first_read(ws, monkeypatch):
+    """While an import's files are read again to be added, another process deletes example x."""
+    real = folders.read_or_empty
+
+    def read(path):
+        if path.name == "x.png":
+            Workspace(ws.root).get("t").delete_example(image_id(X))
+        return real(path)
+
+    monkeypatch.setattr(folders, "read_or_empty", read)
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_an_import_leaves_out_an_example_deleted_while_its_files_are_added(ws, run, tmp_path, monkeypatch, move):
+    """An example another process deletes after the import chose its class (one the import kept
+    in its class, or was moving to another) isn't added back: the import leaves it out and says
+    so, rather than counting it as already in the task, or as moved; the CLI and the library
+    warn of it. A copy of it left out says the image wasn't imported."""
+    _files(tmp_path, {"apple": {"x.png": X, "y.png": Y, "z.png": Z}, "berry": {"x.png": X}})
+    if move:  # x is in zebra, which has no folder, and in two folders: it would move to apple
+        (tmp_path / "berry" / "x.png").unlink()
+    t = ws.create("t", embedder="fake:color")
+    t.add_examples([(X, "zebra" if move else "apple", "x.png"), (Y, "apple", "y.png")])
+    _delete_x_on_first_read(ws, monkeypatch)
+    r = services.import_folder(t, tmp_path)
+    assert {e.source: e.label for e in Workspace(ws.root).get("t").config.examples} == {"y.png": "apple",
+                                                                                        "z.png": "apple"}
+    x = str(tmp_path / "apple" / "x.png")
+    assert r.gone == [(x, "zebra" if move else "apple")]
+    assert (r.moved, r.left, r.errors, r.copied) == ([], [], [], 0)
+    assert ([e.source for e in r.unchanged], [e.source for e in r.new]) == (["y.png"], ["z.png"])
+    assert [why.endswith("wasn't imported (see above), so the image wasn't either") for _, why in r.duplicates] == \
+        [True] * (not move)
+    t.add_examples([(X, "zebra" if move else "apple", "x.png")])
+    cli_run = run("import", "t", tmp_path)
+    assert cli_run.exit_code == 0, cli_run.output
+    assert f"{x}: left out, as another process deleted it from {'zebra' if move else 'apple'} while the folder " \
+        "was imported" in cli_run.stderr
+    assert "Nothing new: all 2 images are already in t" in cli_run.stderr
+    assert "left out 1 another process deleted meanwhile (see above)" in cli_run.stderr
+    t.add_examples([(X, "zebra" if move else "apple", "x.png")])
+    with pytest.warns(UserWarning, match=r"x\.png") as caught:
+        assert t.add_examples_from_dir(tmp_path) == 0
+    assert sorted(str(w.message).startswith(f"{x}: left out, as another process deleted it") for w in caught) == \
+        [False] * (not move) + [True]  # (and the copy in berry)
+    assert image_id(X) not in {e.id for e in t.config.examples}
+
+
+def test_an_import_says_what_another_process_changed_beside_what_it_imported(ws, run, tmp_path, monkeypatch):
+    """The summary of an import that imported something too says what another process moved or
+    deleted meanwhile; an import that found nothing else says just that."""
+    _files(tmp_path, {"apple": {"x.png": X, "y.png": Y, "z.png": Z}})
+    t = ws.create("t", embedder="fake:color")
+    t.add_examples([(X, "apple", "x.png")])
+    _delete_x_on_first_read(ws, monkeypatch)
+    out = run("import", "t", tmp_path).stderr
+    assert "Imported 2 images into t, left out 1 another process deleted meanwhile (see above); t now has" in out
+    t.delete_examples([image_id(Y), image_id(Z)])
+    t.add_examples([(X, "apple", "x.png")])
+    (tmp_path / "apple" / "y.png").unlink()
+    (tmp_path / "apple" / "z.png").unlink()
+    out = run("import", "t", tmp_path)
+    assert (out.exit_code, "Nothing imported: left out 1 another process deleted meanwhile" in out.stderr) == (0, True)
+    t.add_examples([(X, "apple", "x.png")])
+    out = run("import", "t", tmp_path, "--strict")
+    assert (out.exit_code, "Left 1 image as another process changed it meanwhile (--strict)" in out.stderr) == \
+        (1, True)
+
+
+def test_add_examples_leaves_out_an_example_deleted_since_was(ws):
+    """Task.add_examples with ``was`` doesn't add back an image ``was`` has as an example but the
+    task no longer does (another process deleted it): it gives a DeletedMeanwhile, naming the
+    class it was in, also for an older task's 16-character id; without ``was`` it is added."""
+    t = ws.create("t", embedder="fake:color")
+    out = t.add_examples([(X, "apple", "x.png"), (Y, "apple", "y.png"), (Z, "apple", "z.png")],
+                         was={image_id(X): "zebra", image_id(Y)[:16]: "berry"})
+    assert [type(r).__name__ for r in out] == ["DeletedMeanwhile", "DeletedMeanwhile", "Example"]
+    assert [r.label for r in out] == ["zebra", "berry", "apple"]
+    assert str(out[0]) == "deleted from zebra by another process meanwhile, so it wasn't added back"
+    assert [e.source for e in t.config.examples] == ["z.png"]
+    assert t.add_examples([(X, "apple", "x.png")])[0].label == "apple"
 
 
 def test_add_examples_keeps_an_example_changed_since_was(ws):
@@ -455,3 +541,22 @@ def test_imports_of_random_folders_are_idempotent(ws, tmp_path, seed):
     before = _labels_of(old)
     over = services.import_folder(old, tmp_path / "d")
     assert (over.new, over.moved, _labels_of(old)) == ([], [], before)
+
+
+def test_a_class_folder_is_planned_under_the_class_name_it_gets(ws, tmp_path):
+    """A class folder named with surrounding spaces is the class it makes, stripped: an example
+    of that class in it stays there (rather than its file being left out as a copy of itself),
+    importing again changes nothing, and "cat" beside "cat " is refused as one class twice."""
+    _files(tmp_path, {" cat ": {"x.png": X, "y.png": Y}, "dog": {"x.png": X}})
+    assert list(class_folders(tmp_path)) == ["cat", "dog"]
+    t = ws.create("t", embedder="fake:color")
+    t.add_examples([(X, "cat", "x.png")])
+    r = services.import_folder(t, tmp_path)
+    assert ([e.source for e in r.unchanged], [e.source for e in r.new]) == (["x.png"], ["y.png"])
+    assert [f for f, _ in r.duplicates] == [str(tmp_path / "dog" / "x.png")]
+    assert t.class_names() == ["cat"]
+    again = services.import_folder(t, tmp_path)
+    assert (again.new, again.moved, len(again.unchanged)) == ([], [], 2)
+    _files(tmp_path, {"cat": {"z.png": Z}})
+    with pytest.raises(ValueError, match=r"both read as class 'cat' \(class names are stripped of spaces\)"):
+        class_folders(tmp_path)

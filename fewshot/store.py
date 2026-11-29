@@ -50,7 +50,7 @@ from . import preconditions
 from .classifiers import CLASSIFIERS
 from .embedders import check_embedder, loaded_embedders
 from .evaluations import TaskEvaluations
-from .folders import add_from_dir
+from .folders import add_from_dir, changed_since
 from .fsutil import FileStamp, create_lock_file, move_back, reclaim, replace_reserved, spelt_as_listed, unreadable_task
 from .fsutil import dir_lock as _dir_lock
 from .fsutil import file_lock as _file_lock
@@ -559,11 +559,9 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
         requests) that follow each other, with no other change in between, share one undo step too.
 
         Returns one entry per item: its ``Example``, or the ``ValueError`` that kept it out (an
-        unreadable image or a bad class name). Images are decoded to check them before the task is
-        locked, so a long import doesn't block other writers for its whole length; ``items`` may be
-        a generator, and only one chunk of image bytes is held at a time. With ``was`` (each example's
-        class by id, as the caller read it to choose the labels), an example whose class isn't that
-        once the task is locked (another process moved or added it meanwhile) keeps its class.
+        unreadable image, a bad class name; with ``was``, see ``folders.changed_since``). Images are
+        decoded before the task is locked, so a long import doesn't block other writers for its
+        whole length; ``items`` may be a generator: only one chunk of image bytes is held at a time.
         """
         group = ("examples", undo_group or f"call:{uuid.uuid4().hex}")
         results: list[Example | ValueError] = []
@@ -585,10 +583,12 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
             legacy = {e.id: i for i, e in enumerate(examples) if len(e.id) == 16}  # 16 chars: older tasks
             waiting = {x.id for x in self.config.inbox}
             for c in checked:
-                i = -1 if isinstance(c, ValueError) else at.get(c.id, legacy.get(c.id[:16], -1))  # -1: not stored
-                if isinstance(c, ValueError) or (i >= 0 and was is not None
-                                                 and was.get(examples[i].id) != examples[i].label):
-                    out.append(c if isinstance(c, ValueError) else examples[i])  # (changed since ``was``: left)
+                if isinstance(c, ValueError):
+                    out.append(c)
+                    continue
+                i = at.get(c.id, legacy.get(c.id[:16], -1))  # -1: not stored
+                if ex := changed_since(was, c.id, examples[i] if i >= 0 else None):
+                    out.append(ex)  # (left: changed since ``was``)
                     continue
                 self._ensure_class(c.label)
                 if c.id in waiting:  # labelled now: no longer waiting in the inbox

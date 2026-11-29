@@ -131,7 +131,7 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
             o = outcome(services.import_folder(t, folder, shots, update))
     except ValueError as e:
         fail_on(e, name)
-    if o.added == 0 and o.failed == 0 and o.skipped == 0 and o.duplicates == 0:
+    if o.added == 0 and o.failed == 0 and o.skipped == 0 and o.duplicates == 0 and o.left + o.gone == 0:
         fail(f"No {things(t.media)} were imported; expected {folder}/<class>/<{things(t.media).split()[-1][:-1]}>")
     if created := [c for c in t.class_names() if c not in classes]:
         shown = ", ".join(created[:10]) + (f" and {len(created) - 10} more" if len(created) > 10 else "")
@@ -140,6 +140,7 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
         skipped = f", skipped {o.skipped} already in the task" if o.skipped else ""
         skipped += f", left out {o.duplicates} as {'a copy' if o.duplicates == 1 else 'copies'} (see above)" \
             if o.duplicates else ""
+        skipped += "".join(f", {note}" for note in _meanwhile(o))
         say(f"Imported {things(t.media, o.added)} into {name}{moved_text(o.moved)}{skipped}; {name} now has "
             f"{_count(len(t.config.examples), 'example')} in {_count(len(t.config.classes), 'class')}")
         if before == 0:
@@ -154,13 +155,19 @@ def _count(n: int, one: str) -> str:
 
 def _nothing_new(o: Outcome, name: str, media: str) -> str:
     """What an import that added nothing (and had no failures) says: what is already in the task
-    (the images taken that were there, and those of which only copies were found), and how many
-    copies were left out."""
-    copies = f"left out {as_copies(media, o.duplicates)} (see above)"
+    (the images taken that were there, and those of which only copies were found), how many
+    copies were left out, and what another process changed meanwhile (see ``_meanwhile``)."""
+    notes = [f"left out {as_copies(media, o.duplicates)} (see above)"] * bool(o.duplicates) + _meanwhile(o)
     if not o.skipped + o.copied:
-        return f"Nothing imported: {copies}"
-    return f"Nothing new: {every(media, o.skipped + o.copied)} already in {name}" + \
-        (f"; {copies}" if o.duplicates else "")
+        return "Nothing imported: " + "; ".join(notes)
+    return f"Nothing new: {every(media, o.skipped + o.copied)} already in {name}" + "".join(f"; {n}" for n in notes)
+
+
+def _meanwhile(o: Outcome) -> list[str]:
+    """What an import's summary says of the examples another process moved or deleted while it
+    ran (each warned of as it was found)."""
+    left = [f"left {o.left} where another process put {'it' if o.left == 1 else 'them'} (see above)"]
+    return left * bool(o.left) + [f"left out {o.gone} another process deleted meanwhile (see above)"] * bool(o.gone)
 
 
 def _check_folder_names(t: Task, folder: Path, shots: int | None) -> None:

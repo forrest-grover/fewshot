@@ -26,7 +26,7 @@ from .classifiers import NotReady
 from .embedders import report_loading
 from .exceptions import ClassNameNearMiss
 from .fetch import fetch_url, is_url
-from .folders import image_files, moved_meanwhile, readable_name
+from .folders import deleted_meanwhile, image_files, moved_meanwhile, readable_name
 from .inbox import ALREADY_LABELLED
 from .services import Added, Blob
 from .store import Task, Workspace
@@ -434,12 +434,14 @@ def blobs(files: Sequence[Source], update: Update) -> Iterator[Blob]:
 
 # ---- adding images ----------------------------------------------------------------
 @dataclass
-class Outcome:
+class Outcome:  # pylint: disable=too-many-instance-attributes  # one count per kind of outcome
     """What adding images did, counted: ``added`` (new and moved), how many were ``moved`` from which
     classes, ``skipped`` (there already: an example of the same class, or for the inbox already
     labelled or waiting), ``failed`` (unreadable) and, for an import, the ``duplicates`` left out
-    (copies of an image in another class folder) and how many images were already examples but
-    only ``copied`` (each copy left out, none of them added again)."""
+    (copies of an image in another class folder), how many images were already examples but
+    only ``copied`` (each copy left out, none of them added again), how many examples it ``left``
+    where another process put them meanwhile, and how many files it left out as another process
+    deleted their examples meanwhile (``gone``)."""
 
     added: int
     moved: Counter[str]
@@ -447,6 +449,8 @@ class Outcome:
     failed: int
     duplicates: int = 0
     copied: int = 0
+    left: int = 0
+    gone: int = 0
 
 
 def report_failed(result: Added) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
@@ -461,15 +465,18 @@ def report_failed(result: Added) -> tuple[list[tuple[str, str]], list[tuple[str,
 
 def outcome(result: Added) -> Outcome:
     """Count what adding examples did (see ``Outcome``), printing each image that failed and each
-    copy of an image left out."""
+    copy of an image left out and each example an import left as another process changed it."""
     skipped, failed = report_failed(result)
     for f, why in result.duplicates:
         typer.secho(f"left out {f}: {why}", fg="yellow", err=True)
-    for ex, wanted in result.left:
-        typer.secho(moved_meanwhile(ex.source or ex.id, ex.label, wanted), fg="yellow", err=True)
-    unchanged = {id(e) for e in result.unchanged}
+    for ex, wanted, f in result.left:
+        typer.secho(moved_meanwhile(f, ex.label, wanted), fg="yellow", err=True)
+    for f, label in result.gone:
+        typer.secho(deleted_meanwhile(f, label), fg="yellow", err=True)
+    unchanged = {id(e) for e in result.unchanged} | {id(e) for e, _, _ in result.left}
     return Outcome(sum(id(e) not in unchanged for e in result.added), Counter(was for _, was in result.moved),
-                   len(skipped) + len(result.unchanged), len(failed), len(result.duplicates), result.copied)
+                   len(skipped) + len(result.unchanged), len(failed), len(result.duplicates), result.copied,
+                   len(result.left), len(result.gone))
 
 
 def moved_text(moved: Counter[str]) -> str:
@@ -505,17 +512,21 @@ def every(media: str, n: int) -> str:
 
 def finish_adding(o: Outcome, strict: bool, nothing: str, verb: str = "added", media: str = "image") -> None:
     """Exit as adding images should: 1 if any failed, or (with ``strict``) any were skipped or left
-    out as copies; if nothing was added, 0 when all were there already (saying ``nothing``) and 1
-    otherwise. Copies of an image left out (reported as they were found) are no failure."""
+    out (as copies, or as another process changed them meanwhile); if nothing was added, 0 when
+    all were there already (saying ``nothing``) and 1 otherwise. Copies of an image left out
+    (reported as they were found) are no failure."""
     if o.added == 0 and o.failed == 0:
         say(nothing)
     if o.failed:
         fail(f"No {things(media)} were {verb}" if o.added == 0 else f"Not {verb}: {o.failed} of "
-             f"{things(media, o.added + o.skipped + o.failed)} (see above)")
+             f"{things(media, o.added + o.skipped + o.left + o.gone + o.failed)} (see above)")
     if strict and o.skipped:
         fail(f"Skipped {things(media, o.skipped)} that {'was' if o.skipped == 1 else 'were'} there already (--strict)")
     if strict and o.duplicates:
         fail(f"Left out {as_copies(media, o.duplicates)} (--strict)")
+    if strict and o.left + o.gone:
+        n = o.left + o.gone
+        fail(f"Left {things(media, n)} as another process changed {'it' if n == 1 else 'them'} meanwhile (--strict)")
 
 
 def add_files(task: Task, label: str, files: Sequence[Source]) -> Outcome:

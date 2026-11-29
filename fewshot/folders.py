@@ -12,11 +12,14 @@ import os
 import warnings
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .images import image_id
 from .media import MEDIA_EXTS
 from .text import check_class_name
+
+if TYPE_CHECKING:
+    from .models import Example
 
 # Folders made by operating systems, NAS boxes and archivers, never by a person sorting images.
 SYSTEM_NAMES = {"__MACOSX", "@eaDir", "$RECYCLE.BIN", "System Volume Information", "lost+found", "Thumbs.db",
@@ -95,8 +98,10 @@ def _walk(folder: Path) -> list[Path]:
 def class_folders(folder: Path, shots: int | None = None, media: str = "image") -> dict[str, list[Path]]:
     """Each class folder of ``folder`` (``<folder>/<class>/<image>``) mapped to its sorted image
     files, at most ``shots`` of them; classes without images are left out. A folder name that
-    isn't UTF-8 is read as by ``readable_name``; if two folders then have the same name (one in a
-    Windows code page, one in UTF-8), ``ValueError`` names both, rather than one being dropped."""
+    isn't UTF-8 is read as by ``readable_name``, and one that can be a class name is stripped of
+    surrounding spaces, as the class made of it is; if two folders then have the same name (one in
+    a Windows code page, one in UTF-8, or "cat" and "cat "), ``ValueError`` names both, rather
+    than one being dropped."""
     return {name: files[:shots] for name, files in _class_dirs(folder, media)}
 
 
@@ -107,10 +112,12 @@ def _class_dirs(folder: Path, media: str) -> Iterator[tuple[str, list[Path]]]:
         files = image_files(d, media=media)
         if not files:
             continue
-        name = readable_name(d.name)
+        name = _class_name(readable_name(d.name))
         if name in seen:
+            why = "one of the names isn't UTF-8" if readable_name(d.name) != d.name or \
+                readable_name(seen[name].name) != seen[name].name else "class names are stripped of spaces"
             raise ValueError(f"Folders {os.fsencode(seen[name].name)!r} and {os.fsencode(d.name)!r} both read as "
-                             f"class {name!r} (one of the names isn't UTF-8): rename one of them")
+                             f"class {name!r} ({why}): rename one of them")
         seen[name] = d
         yield name, files
 
@@ -139,7 +146,7 @@ class Duplicate(NamedTuple):
         if self.other is None:
             return f"an {one} has one class, and this one is an example of {self.kept} already, so this copy was " \
                    f"left out of {self.label}"
-        where = f"{self.other} couldn't be imported (see its error), so the {one} wasn't either" if self.lost \
+        where = f"{self.other} wasn't imported (see above), so the {one} wasn't either" if self.lost \
             else f"the {one} is in {self.kept}"
         return f"the same {one} as {self.other}; an {one} has one class, so this copy was left out of {self.label}, " \
                f"and {where}"
@@ -148,10 +155,12 @@ class Duplicate(NamedTuple):
         return f"{self.path}: {self.reason}"
 
 
-def with_failed(copies: Iterable[Duplicate], failed: Collection[str]) -> list[Duplicate]:
-    """``copies``, each of a new image whose file taken (``other``) is one of ``failed`` (by path)
-    marked ``lost``: that file wasn't added, so the image wasn't imported anywhere."""
-    return [d._replace(lost=True) if d.new and str(d.other) in failed else d for d in copies]
+def with_failed(copies: Iterable[Duplicate], failed: Collection[str], gone: Collection[str] = ()) -> list[Duplicate]:
+    """``copies``, each of a new image whose file taken (``other``) is one of ``failed`` (by path),
+    or of any image whose file taken is one of ``gone`` (left out as deleted meanwhile: see
+    ``DeletedMeanwhile``), marked ``lost``: that file wasn't added, so the image isn't in the task."""
+    return [d._replace(lost=True) if (d.new and str(d.other) in failed) or str(d.other) in gone else d
+            for d in copies]
 
 
 class Changed(NamedTuple):
@@ -233,6 +242,16 @@ def import_files(folder: Path, shots: int | None, media: str, labels: Callable[[
 def _listing(folder: Path, media: str) -> dict[str, _Folder]:
     """``class_folders``, with each folder's file names rather than their paths (fewer bytes)."""
     return {label: _Folder(files[0].parent, [f.name for f in files], []) for label, files in _class_dirs(folder, media)}
+
+
+def _class_name(name: str) -> str:
+    """The class a folder named ``name`` is imported into: ``name`` stripped, as a class name is
+    (see ``text.check_class_name``), or ``name`` itself if it can't be one (adding its files
+    reports why)."""
+    try:
+        return check_class_name(name)
+    except ValueError:
+        return name
 
 
 def _class_name_ok(label: str) -> bool:
@@ -337,6 +356,37 @@ def _ordered(found: dict[str, _Folder], where: dict[str, dict[str, str]], rank: 
     return plan
 
 
+class DeletedMeanwhile(ValueError):
+    """What ``Task.add_examples`` with ``was`` gives for an image ``was`` has as an example of
+    ``label`` that another process deleted meanwhile: it isn't added back (see ``changed_since``)."""
+
+    def __init__(self, label: str) -> None:
+        super().__init__(f"deleted from {label} by another process meanwhile, so it wasn't added back")
+        self.label = label
+
+
+def changed_since(was: Mapping[str, str] | None, iid: str,
+                  ex: Example | None) -> Example | DeletedMeanwhile | None:
+    """What ``Task.add_examples`` with ``was`` (each example's class by id, as the caller read it
+    to choose the labels) gives for image ``iid`` instead of adding it, once the task is locked:
+    ``ex`` (its example, if stored) if its class isn't what ``was`` says (another process moved or
+    added it meanwhile), a ``DeletedMeanwhile`` if ``was`` has it but the task doesn't (another
+    process deleted it), or None (add it as ever)."""
+    if was is None:
+        return None
+    if ex is not None:
+        return ex if was.get(ex.id) != ex.label else None
+    label = _label_of(was, iid)
+    return None if label is None else DeletedMeanwhile(label)
+
+
+def deleted_meanwhile(name: str, label: str) -> str:
+    """Why an import left out ``name``, an example of ``label`` when it chose the classes: another
+    process deleted it while the import ran (see ``DeletedMeanwhile``)."""
+    return f"{name}: left out, as another process deleted it from {label} while the folder was imported " \
+           "(import the folder again to add it back)"
+
+
 def moved_meanwhile(name: str, label: str, wanted: str) -> str:
     """Why an import left example ``name`` in class ``label``, where it would have put it in
     ``wanted``: another process put it there while the import ran (see ``Task.add_examples``)."""
@@ -348,10 +398,10 @@ def add_from_dir(add: Callable[..., Sequence[Any]], folder: Path, shots: int | N
                  labels: Callable[[], Mapping[str, str]]) -> int:
     """``Task.add_examples_from_dir``: import ``folder`` (see ``import_files``) by ``add`` (the
     task's ``add_examples``), warning of each copy left out, and of each example left where
-    another process put it while the import ran; returns how many images were added or moved from
-    another class (not those that were examples of their class already). Raises ``ValueError`` for
-    the first file that couldn't be read (or changed while it was imported), after adding the
-    others."""
+    another process put it (or left out, as it deleted it) while the import ran; returns how many
+    images were added or moved from another class (not those that were examples of their class
+    already). Raises ``ValueError`` for the first file that couldn't be read (or changed while it
+    was imported), after adding the others."""
     files: list[tuple[Path, str]] = []  # (file, the class it is imported into)
     left: list[Duplicate] = []
     changed: list[Changed] = []
@@ -381,13 +431,17 @@ def add_from_dir(add: Callable[..., Sequence[Any]], folder: Path, shots: int | N
 
 def _report(results: list[tuple[tuple[Path, str], Any]], left: list[Duplicate], changed: list[Changed]) -> None:
     """``add_from_dir``'s warnings, of each copy ``left`` out and each example left where another
-    process put it (``results``: each file added, with its class, and what adding it gave), and
-    its ``ValueError`` for the first file that couldn't be added or ``changed``."""
-    bad = {str(f): r for (f, _), r in results if isinstance(r, ValueError)}
-    for d in with_failed(left, set(bad) | {str(c.path) for c in changed}):
+    process put it, or left out as it deleted it (``results``: each file added, with its class,
+    and what adding it gave), and its ``ValueError`` for the first file that couldn't be added or
+    ``changed``."""
+    bad = {str(f): r for (f, _), r in results if isinstance(r, ValueError) and not isinstance(r, DeletedMeanwhile)}
+    gone = {str(f): r.label for (f, _), r in results if isinstance(r, DeletedMeanwhile)}
+    for d in with_failed(left, set(bad) | {str(c.path) for c in changed}, gone):
         warnings.warn(str(d), stacklevel=4)
     for (f, label), r in results:
-        if not isinstance(r, ValueError) and r.label != label:
+        if isinstance(r, DeletedMeanwhile):
+            warnings.warn(deleted_meanwhile(str(f), r.label), stacklevel=4)
+        elif not isinstance(r, ValueError) and r.label != label:
             warnings.warn(moved_meanwhile(str(f), r.label, label), stacklevel=4)
     if errors := [f"{f}: {r}" for f, r in bad.items()] + [str(c) for c in changed]:
         raise ValueError(errors[0])
