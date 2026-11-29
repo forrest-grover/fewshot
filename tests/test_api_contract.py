@@ -3,8 +3,10 @@ merge-patch settings, near-miss class names, deduplicated uploads, ETag/If-Match
 versioning and an OpenAPI schema fit for generated clients."""
 
 import contextvars
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -123,6 +125,16 @@ def test_violation_messages():
     assert violation({"type": "json_invalid", "loc": ("body",), "msg": "JSON decode error"})["detail"] == (
         "the body isn't valid JSON")
     assert set(CODES) >= {"TASK_NOT_FOUND", "CLASS_NAME_NEAR_MISS", "VALIDATION_FAILED", "PRECONDITION_FAILED"}
+
+
+def test_the_codes_are_the_ones_docs_api_lists():
+    """``CODES`` holds exactly the codes, each with its status, of the table in docs/api.md, so
+    neither lists a code the server can't send (an unknown classifier is a 422, not a 400)."""
+    table: dict[str, int] = {}
+    for line in (Path(__file__).parent.parent / "docs" / "api.md").read_text(encoding="utf-8").splitlines():
+        if m := re.fullmatch(r"\| (\d{3}) \| .* \| (`[A-Z_]+`(?:, `[A-Z_]+`)*) \|", line):
+            table |= {code: int(m[1]) for code in re.findall(r"`([A-Z_]+)`", m[2])}
+    assert table == {code: status for code, (status, _) in CODES.items()}
 
 
 def test_a_body_that_isnt_json_says_where_it_stopped(client):
