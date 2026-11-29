@@ -42,7 +42,8 @@ def load_image(data: bytes, draft: int | None = None, max_side: int | None = Non
             raise ValueError(f"Not a readable image: {im.width}x{im.height} is over the "
                              f"{MAX_PIXELS / 1e6:g} megapixel limit")
         im.load()
-        out = to_rgb(ImageOps.exif_transpose(im), white_level(im, data))
+        ImageOps.exif_transpose(im, in_place=True)  # not a copy: none is needed without a rotation
+        out = to_rgb(im, white_level(im, data))
         im.close()  # frees the decoded pixels before any shrinking (``out`` is always a copy)
     except ValueError:
         raise

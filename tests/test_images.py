@@ -8,7 +8,7 @@ import zlib
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 
 from fewshot import images, pipeline
 from fewshot.images import load_image, to_rgb
@@ -314,3 +314,28 @@ def test_high_bit_depth_is_rescaled_without_float_copies_of_the_whole_image(monk
                         images.STRETCH_PERCENTILE)
     expected = np.rint(a * (255 / top)).clip(0, 255).astype(np.uint8)
     assert np.array_equal(np.asarray(out), expected)
+
+
+def test_images_are_turned_upright_without_a_copy(monkeypatch):
+    """A JPEG with an EXIF rotation is decoded turned upright, pixel for pixel as Pillow turns it;
+    one without is decoded with a single copy of its pixels (the conversion to RGB), not two."""
+    a = np.random.default_rng(0).integers(0, 256, (8, 4, 3), dtype=np.uint8)
+    tall = Image.fromarray(a)
+    exif = tall.getexif()
+    exif[0x0112] = 6  # rotated 90 degrees
+    buf = io.BytesIO()
+    tall.save(buf, "JPEG", exif=exif.tobytes())
+    upright = ImageOps.exif_transpose(Image.open(io.BytesIO(buf.getvalue())))
+    out = load_image(buf.getvalue())
+    assert (out.size, np.array_equal(np.asarray(out), np.asarray(upright))) == ((8, 4), True)
+    data = _png_of("RGB", (5, 3))
+    expected = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
+    copies = []
+    copy = Image.Image.copy
+
+    def spy(im):
+        copies.append(im.size)
+        return copy(im)
+    monkeypatch.setattr(Image.Image, "copy", spy)
+    assert np.array_equal(np.asarray(load_image(data)), expected)
+    assert copies == [(5, 3)]
