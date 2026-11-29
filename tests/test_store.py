@@ -374,7 +374,7 @@ def test_a_folder_without_task_json_in_the_way_is_named(ws):
     with pytest.raises(KeyError):
         ws.get("b")
     for make in (lambda: ws.create("b"), lambda: ws.rename("a", "b")):
-        with pytest.raises(ValueError, match=r"^The folder tasks/b holds files but no task.json.*move the folder away$"):
+        with pytest.raises(ValueError, match=r"^The folder tasks/b holds files but no task.json.*away$"):
             make()
 
 

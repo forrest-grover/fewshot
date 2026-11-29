@@ -384,7 +384,8 @@ def test_an_evaluation_outlived_by_its_task_is_dropped(ws, monkeypatch, run):
         new = red_blue_task(other)
         while new.config.revision < revision:
             new.update_settings(text_weight=new.config.text_weight + 1)
-        assert ws.get("t") is t and t.config.uid == new.config.uid  # it follows the name to the new task
+        assert ws.get("t") is t
+        assert t.config.uid == new.config.uid  # it follows the name to the new task
         return report
 
     monkeypatch.setattr(ev, "evaluate_task", recreating)
@@ -397,7 +398,8 @@ def test_an_evaluation_outlived_by_its_task_is_dropped(ws, monkeypatch, run):
         assert all(c.reject_below is None for c in t.config.classes)
     else:
         assert services.evaluate(Pipeline(ws), t)["revision"] == t.config.revision  # it looks current
-    assert t.last_evaluation() is None and t.evaluation_history() == []
+    assert t.last_evaluation() is None
+    assert t.evaluation_history() == []
 
 
 def test_benchmark_flip_and_prompt_ensembles(ws, tmp_path, text_spec):

@@ -52,20 +52,12 @@ from .classifiers import CLASSIFIERS
 from .embedders import check_embedder, loaded_embedders
 from .evaluations import TaskEvaluations
 from .folders import Duplicate, import_items
-from .fsutil import (
-    FileStamp,
-    create_lock_file,
-    holds_files,
-    move_back,
-    reclaim,
-    replace_reserved,
-    spelt_as_listed,
-    unreadable_task,
-)
+from .fsutil import FileStamp, create_lock_file, move_back, reclaim, replace_reserved, spelt_as_listed, unreadable_task
 from .fsutil import dir_lock as _dir_lock
 from .fsutil import file_lock as _file_lock
 from .fsutil import fsync_dir as _fsync_dir
 from .fsutil import mkstemp as _mkstemp
+from .fsutil import name_taken as _name_taken
 from .fsutil import reclaim_leftovers as _reclaim_leftovers
 from .fsutil import stamp as _stamp
 from .fsutil import workspace_lock as _workspace_lock
@@ -100,14 +92,6 @@ def embedder_loads(spec: str) -> None:
     an embedder loaded already, such as one an interface has just checked."""
     if spec not in loaded_embedders():
         check_embedder(spec)
-
-
-def holds_task(path: Path, uid: str) -> bool:
-    """Whether the folder ``path`` holds the task with ``uid`` (a readable one)."""
-    try:
-        return _read_config(path)[0].uid == uid
-    except (OSError, ValueError):
-        return False
 
 
 class _NewImage(NamedTuple):
@@ -529,9 +513,9 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
 
     def set_class_thresholds(self, thresholds: dict[str, float | None], uid: str | None = None) -> None:
         """Set (or, with None, clear) per-class reject thresholds in one change. Raises ``KeyError``
-        for an unknown class, or with ``uid`` if the task is no longer that one (deleted, and
-        perhaps made again under its name), and ``ValueError`` for a value outside -1..1; then
-        nothing changes. An empty dict changes nothing (and adds no undo step)."""
+        for an unknown class, or with ``uid`` if the task is no longer that one (made again under
+        its name), and ``ValueError`` for a value outside -1..1; then nothing changes. An empty
+        dict changes nothing (and adds no undo step)."""
         if not thresholds:
             return
         for k, v in thresholds.items():
@@ -629,12 +613,9 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
             self.config.classes.append(ClassDef(name=label))
 
     def add_examples_from_dir(self, folder: Path | str, shots: int | None = None) -> int:
-        """Import a folder laid out as ``folder/<class>/<image>`` (at most ``shots`` images per class,
-        hidden and system entries skipped, see ``folders``) as ``fewshot import`` does, warning of each
-        copy of an image left out (see ``folders.import_files``); returns how many images were added.
-
-        Raises ``ValueError`` for the first image that can't be read (after adding the others).
-        """
+        """Import ``folder/<class>/<image>`` as ``fewshot import`` does (at most ``shots`` per class, hidden
+        entries skipped, each copy left out warned of: see ``folders.import_files``); returns how many were
+        added. Raises ``ValueError`` for the first image that can't be read, after adding the others."""
         files: list[Path] = []
         duplicates: list[Duplicate] = []
         was = {e.id: e.label for e in self.config.examples}
@@ -660,10 +641,8 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
             return self.example(eid)
 
     def relabel_many(self, eids: Iterable[str], label: str) -> int:
-        """Move several examples to ``label`` in one save, creating the class if needed.
-
-        Raises ``KeyError`` (changing nothing) if any id is unknown; returns how many moved.
-        """
+        """Move several examples to ``label`` in one save, creating the class if needed; returns how many
+        moved. Raises ``KeyError`` (changing nothing) if any id is unknown."""
         return self.edit_examples(eids, label=label)
 
     def delete_example(self, eid: str) -> None:
@@ -932,12 +911,7 @@ class Workspace:
             p.mkdir()  # atomic: of two concurrent creates, exactly one succeeds
         except FileExistsError:
             if not reclaim(p, STALE_SECONDS):  # unless left by a crash: then take the name back
-                if p.is_dir() and not (p / "task.json").exists() and holds_files(p):  # not a task (see ``gc``)
-                    raise exc.TaskExists(
-                        f"The folder tasks/{name} holds files but no task.json, so it isn't a task but takes "
-                        "its name (a partial restore or sync, say): put back its task.json (its history/ "
-                        "folder may keep earlier versions) or move the folder away", task=name) from None
-                raise exc.TaskExists(f"Task {name!r} already exists", task=name) from None
+                raise _name_taken(p) from None
             try:
                 p.mkdir()
             except FileExistsError:  # pragma: no cover  # another process took it in between

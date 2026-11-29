@@ -392,6 +392,17 @@ def os_reason(e: Exception) -> str:
     return str(e)
 
 
+def name_taken(folder: Path) -> exc.TaskExists:
+    """Why a new task can't take the name of ``folder``, which exists: a task has it, or a folder
+    that isn't one (holding files but no task.json, see ``abandoned``) is in the way."""
+    name = folder.name
+    if folder.is_dir() and not (folder / "task.json").exists() and holds_files(folder):
+        return exc.TaskExists(f"The folder tasks/{name} holds files but no task.json, so it isn't a task but takes "
+                              "its name (a partial restore or sync, say): put back its task.json (its history/ "
+                              "folder may keep earlier versions) or move the folder away", task=name)
+    return exc.TaskExists(f"Task {name!r} already exists", task=name)
+
+
 def holds_files(folder: Path) -> bool:
     """Whether ``folder`` holds anything but a task's ``.lock`` (true if it can't be listed)."""
     try:

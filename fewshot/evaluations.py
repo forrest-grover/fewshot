@@ -13,15 +13,18 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import exceptions as exc
 from .fsutil import os_reason
 from .fsutil import write_atomic as _write_atomic
-from .models import _now
+from .models import _now, _read_config
 
 if TYPE_CHECKING:
     from .models import TaskConfig
+    from .store import Task
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +39,38 @@ def _read_json(path: Path) -> Any:
         return json.loads(path.read_text())
     except (OSError, ValueError):
         return None
+
+
+def holds_task(path: Path, uid: str) -> bool:
+    """Whether the folder ``path`` holds the task with ``uid`` (a readable one)."""
+    try:
+        return _read_config(path)[0].uid == uid
+    except (OSError, ValueError):
+        return False
+
+
+def following[R](t: Task, work: Callable[[], R], failed: Callable[[R], bool] = lambda _: False) -> R:
+    """``work()``, an evaluation of ``t``, which reads the task's files as it goes; ``failed``
+    tells a result of work that met an error on the way (a comparison keeps each embedder's).
+    If the task's folder moved away under it, it is run again if this server renamed the task
+    (which moved ``t`` along; what it embedded is cached by then), and otherwise, the task renamed
+    by another process or deleted, fails with ``TaskNotFound`` (404 TASK_NOT_FOUND) rather than
+    as an internal error."""
+    name, uid, path = t.name, t.config.uid, t.path
+    try:
+        result = work()
+    except OSError as e:
+        if holds_task(path, uid):  # a file missing from a task still there (damaged by hand)
+            raise
+        error: OSError | None = e
+    else:
+        if not failed(result) or holds_task(path, uid):
+            return result
+        error = None
+    if t.path != path and holds_task(t.path, uid):
+        return following(t, work, failed)
+    raise exc.TaskNotFound(f"Task {name!r} was renamed or deleted while it was being evaluated",
+                           task=name) from error
 
 
 class TaskEvaluations:

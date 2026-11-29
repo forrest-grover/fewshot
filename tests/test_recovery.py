@@ -120,7 +120,7 @@ def test_gc_leaves_a_task_folder_holding_files_without_task_json(ws, caplog):
     assert not locked_only.exists()
     assert len(list((t.path / "history").glob("*.json"))) == 3
     assert len(list((t.path / "images").iterdir())) == 2
-    with pytest.raises(ValueError, match="already exists"):
+    with pytest.raises(ValueError, match="holds files but no task"):
         ws.create(t.path.name)
     assert (t.path / "history").is_dir()
     ws.create("lockonly")

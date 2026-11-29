@@ -2,6 +2,7 @@
 
 import io
 import os
+import pathlib
 import tempfile
 import zipfile
 
@@ -240,7 +241,7 @@ def test_downloads_are_held_in_memory_without_room_to_spool(client, task, monkey
         def full(self, data):
             raise OSError(28, "No space left on device", str(self))
 
-        monkeypatch.setattr(fewshot.services.Path, "write_bytes", full)
+        monkeypatch.setattr(pathlib.Path, "write_bytes", full)
     else:
         def no_folder(*_args, **_kw):
             raise PermissionError(13, "Permission denied", "/tmp/fewshot-urls-x")

@@ -195,7 +195,7 @@ def test_cli_eval_applies_class_thresholds(run):
 
 def test_cli_eval_apply_with_a_class_gone(run, monkeypatch):
     """A class renamed while the evaluation ran is an error, not a traceback."""
-    def gone(_self, _thresholds):
+    def gone(_self, _thresholds, uid=None):  # pylint: disable=unused-argument
         raise KeyError("No class 'red'")
 
     monkeypatch.setattr("fewshot.store.Task.set_class_thresholds", gone)

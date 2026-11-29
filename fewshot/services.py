@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import tempfile
 import threading
 import time
 import uuid
@@ -174,17 +175,31 @@ def fetch_urls(urls: Sequence[str], max_bytes: int, *, public_only: bool = False
             over = max_total is not None and total > max_total
         if over:
             return Blob(url, None, f"Not used: the images together exceed {limit}")
-        if spool is None:
-            return Blob(url, data)
-        try:
-            (path := spool / f"{i}.download").write_bytes(data)
-        except OSError as e:  # a partial file goes with the folder
-            log.warning("A download is held in memory, as it couldn't be spooled: %s", os_reason(e))
-            return Blob(url, data)
-        return Blob(url, path)
+        return Blob(url, data if spool is None else _spooled(data, spool / f"{i}.download"))
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(one, range(len(urls)), urls))
+
+
+def spool_folder() -> contextlib.AbstractContextManager[str | None]:
+    """A new temporary folder for ``fetch_urls`` to spool to, removed on leaving; None (logged)
+    if none can be made (a full or unwritable temporary folder), to hold downloads in memory."""
+    try:
+        return tempfile.TemporaryDirectory(prefix="fewshot-urls-", ignore_cleanup_errors=True)
+    except OSError as e:
+        log.warning("Downloads are held in memory, as no temporary folder could be made: %s", os_reason(e))
+        return contextlib.nullcontext()
+
+
+def _spooled(data: bytes, path: Path) -> bytes | Path:
+    """``path``, once ``data`` is written there; ``data`` itself if it can't be (a full or
+    unwritable folder: a partial file goes with the folder)."""
+    try:
+        path.write_bytes(data)
+    except OSError as e:
+        log.warning("A download is held in memory, as it couldn't be spooled: %s", os_reason(e))
+        return data
+    return path
 
 
 def blob_size(b: Blob) -> int:

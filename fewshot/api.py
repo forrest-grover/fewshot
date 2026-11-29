@@ -22,9 +22,9 @@ import os
 import tempfile
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -44,8 +44,7 @@ from .embedders import (
     loaded_embedders,
 )
 from .errors import ApiProblem, from_error, problem_body, refusals
-from .exceptions import TaskNotFound
-from .fsutil import os_reason
+from .evaluations import following
 from .guard import LimitBody, Stamp, body_limit
 from .images import thumbnail
 from .jobs import Job, TooManyJobs
@@ -110,11 +109,10 @@ from .schemas import (
 )
 from .server import Server, Srv
 from .server_settings import ServerSettings, requested_processes
-from .store import Task, Workspace, holds_task
+from .store import Workspace
 from .text import closest
 
 log = logging.getLogger(__name__)
-R = TypeVar("R")
 
 URL_FETCH_SECONDS = 120.0  # time budget for all of one request's URLs
 URL_FETCH_WORKERS = 4  # URLs fetched at once
@@ -514,16 +512,10 @@ def _downloads(srv: Server, urls: list[str]) -> Iterator[list[services.Blob]]:
     if not srv.settings.allow_urls:
         raise ApiProblem(403, errors.URL_FETCH_DISABLED, "This server doesn't fetch URLs; start it with "
                          "--allow-urls (FEWSHOT_ALLOW_URLS=1), or upload the images")
-    try:
-        folder: AbstractContextManager[str | None] = tempfile.TemporaryDirectory(
-            prefix="fewshot-urls-", ignore_cleanup_errors=True)
-    except OSError as e:
-        log.warning("Downloads are held in memory, as no temporary folder could be made: %s", os_reason(e))
-        folder = nullcontext()
-    with folder as spool:
+    with services.spool_folder() as folder:
+        spool = None if folder is None else Path(folder)
         yield services.fetch_urls(urls, srv.settings.max_upload_bytes, public_only=True, seconds=URL_FETCH_SECONDS,
-                                  max_total=srv.settings.max_request_bytes, workers=URL_FETCH_WORKERS,
-                                  spool=None if spool is None else Path(spool))
+                                  max_total=srv.settings.max_request_bytes, workers=URL_FETCH_WORKERS, spool=spool)
 
 
 UNDO_GROUP = Form(None, max_length=64, description=(
@@ -832,33 +824,10 @@ async def duplicates(srv: Srv, name: str, threshold: float = Query(0.95, ge=0.5,
     return await srv.render(list[DuplicatePair], _duplicates, srv, name, threshold, limit)
 
 
-def _following(t: Task, work: Callable[[], R], failed: Callable[[R], bool] = lambda _: False) -> R:
-    """``work()``, an evaluation of ``t``, which reads the task's files as it goes; ``failed``
-    tells a result of work that met an error on the way (a comparison keeps each embedder's).
-    If the task's folder moved away under it, it is run again if this server renamed the task
-    (which moved ``t`` along; what it embedded is cached by then), and otherwise, the task renamed
-    by another process or deleted, fails with ``TaskNotFound`` (404 TASK_NOT_FOUND) rather than
-    as an internal error."""
-    name, uid, path = t.name, t.config.uid, t.path
-    try:
-        result = work()
-    except OSError as e:
-        if holds_task(path, uid):  # a file missing from a task still there (damaged by hand)
-            raise
-        error: OSError | None = e
-    else:
-        if not failed(result) or holds_task(path, uid):
-            return result
-        error = None
-    if t.path != path and holds_task(t.path, uid):
-        return _following(t, work, failed)
-    raise TaskNotFound(f"Task {name!r} was renamed or deleted while it was being evaluated", task=name) from error
-
-
 def _evaluate(srv: Server, name: str, folds: int | None) -> dict[str, Any]:
     t = srv.task(name)
     with refusals():
-        return _following(t, lambda: services.evaluate(srv.pipe, t, folds))
+        return following(t, lambda: services.evaluate(srv.pipe, t, folds))
 
 
 @router.post("/api/tasks/{name}/evaluate", response_model=EvalReport, tags=["evaluate"],
@@ -918,7 +887,7 @@ def start_evaluation(srv: Srv, name: str, folds: int | None = FOLDS) -> Response
         check_evaluable(t.config)
     job = Job(task=name, kind="evaluate" if folds is None else f"evaluate:{folds}", revision=t.config.revision,
               uid=t.config.uid)
-    return _start(srv, job, lambda progress: _following(t, lambda: services.evaluate(srv.pipe, t, folds, progress)))
+    return _start(srv, job, lambda progress: following(t, lambda: services.evaluate(srv.pipe, t, folds, progress)))
 
 
 MAX_COMPARED = 8  # embedders per comparison
@@ -938,7 +907,7 @@ def start_comparison(srv: Srv, name: str, body: Compare) -> Response:
         srv.allowed_embedder(s)  # loaded by the job: a model that fails is reported in its result
     job = Job(task=name, kind="compare", revision=t.config.revision, uid=t.config.uid,
               key=f"{body.folds}:" + "\n".join(specs))
-    return _start(srv, job, lambda progress: _logged(_following(
+    return _start(srv, job, lambda progress: _logged(following(
         t, lambda: services.compare(srv.pipe, t, specs, body.folds, progress),
         lambda report: any(r.get("error_detail") for r in report["results"]))))
 
