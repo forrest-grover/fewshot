@@ -270,7 +270,8 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
 
       <h2>Near-duplicates</h2>
       <div className="row">
-        <button className="secondary" disabled={finding || task.examples.length < 2} onClick={() => { void findDupes(); }}>
+        {/* Not disabled while it searches, which would drop the focus to the page: it does nothing then. */}
+        <button className="secondary" aria-disabled={finding} disabled={task.examples.length < 2} onClick={() => { if (!finding) void findDupes(); }}>
           {finding ? "Searching…" : "Find near-duplicate examples"}
         </button>
         <span className="muted">Similarity 0.95 or more.</span>

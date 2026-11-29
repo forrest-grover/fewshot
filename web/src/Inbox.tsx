@@ -332,12 +332,15 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
               );
             })}
           </div>
-          {list.length > shown && (
-            <button className="secondary more" onClick={() => { setShown((v) => v + PAGE * 4); }}>Show {list.length - shown} more</button>
-          )}
-          {list.length <= shown && unloaded > 0 && (
-            <button className="secondary more" disabled={loadingMore || stale} onClick={() => { void loadMore(); }}>
-              {loadingMore ? "Loading…" : `Load ${String(unloaded)} more`}
+          {(list.length > shown || unloaded > 0) && (
+            // One button for Show more (cards loaded) and Load more (pages not yet loaded), so the
+            // focus stays on it when a page loads and it turns from one into the other; not disabled
+            // while loading, which would drop the focus to the page: it does nothing then.
+            <button className="secondary more" aria-disabled={list.length <= shown && (loadingMore || stale)} onClick={() => {
+              if (list.length > shown) setShown((v) => v + PAGE * 4);
+              else if (!loadingMore && !stale) void loadMore();
+            }}>
+              {list.length > shown ? `Show ${String(list.length - shown)} more` : loadingMore ? "Loading…" : `Load ${String(unloaded)} more`}
             </button>
           )}
         </>

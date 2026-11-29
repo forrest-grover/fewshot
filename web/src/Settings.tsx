@@ -59,6 +59,7 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
   const patch = audio && task.flip ? { ...asked, flip: false } : asked;
   const dirty = Object.keys(patch).length > 0;
 
+  const canSave = !saving && dirty && !!embedder && problems.length === 0;
   const save = async () => {
     const sent = edits;
     setSaving(true);
@@ -154,7 +155,8 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
 
       {problems.length > 0 && <div className="error" role="alert"><span>{problems.join(". ")}.</span></div>}
       <div className="row">
-        <button onClick={() => { void save(); }} disabled={saving || !dirty || !embedder || problems.length > 0}>{saving ? "Saving…" : "Save settings"}</button>
+        {/* Never disabled, which would drop the focus to the page once saved: it does nothing then. */}
+        <button onClick={() => { if (canSave) void save(); }} aria-disabled={!canSave}>{saving ? "Saving…" : "Save settings"}</button>
         {dirty && !saving && (
           <>
             <span className="muted">Unsaved changes</span>

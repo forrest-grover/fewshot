@@ -42,3 +42,5 @@ Ids can be shortened to any unique prefix of four or more characters. An accepte
 ## Undo
 
 Every change to a task can be undone, from the UI with Ctrl+Z, with `fewshot undo`, or with `POST /api/tasks/{name}/undo`.
+
+The UI undoes and redoes only the change it shows as the last: if the task was changed in another window or from the CLI since the page last fetched it, nothing is undone, the task is reloaded, and the page says so. Press Ctrl+Z again to undo the change now on top.

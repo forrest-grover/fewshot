@@ -3,11 +3,12 @@ import type { TaskDetail } from "./api";
 
 /** Fetch the task again (``refresh``) when ``labels``, predicted from the server's classes, name
  * one that ``task`` as shown hasn't: likely a class added elsewhere since it was fetched. Once per
- * version of the task and set of such names, so a class that is really gone asks only once. */
+ * set of classes shown and set of such names, so a class that is really gone asks only once: a
+ * fetch that brought no new class isn't made again at each later change (each label, say). */
 export function useMissingClasses(task: TaskDetail, labels: Iterable<string | null | undefined>, refresh: () => void) {
   const names = new Set(task.classes.map((c) => c.name));
   const missing = [...new Set([...labels].filter((l): l is string => !!l && !names.has(l)))].sort();
-  const key = missing.length ? [task.uid, String(task.revision), ...missing].join("\u0000") : "";
+  const key = missing.length ? JSON.stringify([task.uid, [...names].sort(), missing]) : "";
   const asked = useRef("");
   const refreshNow = useRef(refresh);
   refreshNow.current = refresh;

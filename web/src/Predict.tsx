@@ -63,6 +63,9 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
   const addedAs = (it: Item) => (it.added && exampleIds.has(it.added.id) ? it.added.label : null);
   const actionable = (it: Item) => !it.pred.error && !addedAs(it);
   const current = items.find((it) => it.key === results.current && actionable(it)) ?? items.find(actionable);
+  // The results as last shown, for an add answered later (see the shortcuts).
+  const shown = useRef({ items, current: results.current, actionable });
+  shown.current = { items, current: results.current, actionable };
 
   /** Show the results ``added`` on top, below earlier ones of the same classification (keys in
    * ``mine``, if it came in batches). */
@@ -210,8 +213,19 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
     // A class shown: on to the next result at once. Another is checked with the server first, and
     // the highlight stays where it is if that is refused.
     if (classNames.includes(label)) { void addAs(current, label); moveBy(1); }
-    else void addAs(current, label).then((ok) => { if (ok) moveBy(1); });
+    else void addAs(current, label).then((ok) => { if (ok) moveOnFrom(current.key); });
   });
+  /** On to the result after ``from``, just added, once its add was answered: in the results as
+   * they are now, and only if ``from`` is still the one highlighted (not if the user moved since). */
+  const moveOnFrom = (from: number) => {
+    const { items: now, current: key, actionable: open } = shown.current;
+    const usable = (it: Item) => it.key === from || open(it); // ``from`` may show as added by now
+    if ((now.find((it) => it.key === key && usable(it)) ?? now.find(usable))?.key !== from) return;
+    const next = now.slice(now.findIndex((it) => it.key === from) + 1).find(open);
+    if (!next) return;
+    update((r) => ({ ...r, current: next.key }));
+    cardRefs.current.get(next.key)?.focus();
+  };
 
   return (
     <div>

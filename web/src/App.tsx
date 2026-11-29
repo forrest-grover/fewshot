@@ -270,6 +270,13 @@ export default function App() {
    * undone with them: undoing stops there and says how much of the upload is under it. If none
    * of the uploads had landed, nothing is undone. */
   const stepGate = useRef(new Gate()).current;
+  /** An undo or redo ``p``, sent at the revision shown, that is refused (412) when the task changed
+   * elsewhere since: then the step on top is not the one shown, so it is said that ``what`` (say,
+   * "nothing was undone"), and ``run`` reloads the task. */
+  const unlessChanged = <T,>(p: Promise<T>, what: string) => p.catch((e: unknown) => {
+    if (e instanceof HttpError && e.status === 412) throw new HttpError(412, `The task changed elsewhere, so ${what}. It has been reloaded`, e.code);
+    throw e;
+  });
   const step = (which: "undo" | "redo") => stepGate.run(async () => {
     if (!task) return;
     let shown = task;
@@ -286,7 +293,8 @@ export default function App() {
       return;
     }
     if (!(which === "undo" ? shown.can_undo : shown.can_redo)) return;
-    const t = await run(which === "undo" ? api.undo(shown.name) : api.redo(shown.name));
+    const t = await run(unlessChanged(which === "undo" ? api.undo(shown.name, shown.revision) : api.redo(shown.name, shown.revision),
+      `nothing was ${which === "undo" ? "undone" : "redone"}`));
     if (!t) return;
     updateTask(t);
     const said = stepToast(which, t, which === "undo" ? shown.undo_label : shown.redo_label);
@@ -298,7 +306,7 @@ export default function App() {
     let t = shown, undone = 0;
     const firstLabel = shown.undo_label;
     while (t.can_undo && t.undo_group && batches.has(t.undo_group)) {
-      const next = await run(api.undo(t.name));
+      const next = await run(unlessChanged(api.undo(t.name, t.revision), undone ? "the rest of the upload wasn't undone" : "nothing was undone"));
       if (!next) break; // the error shows
       updateTask(next);
       t = next;

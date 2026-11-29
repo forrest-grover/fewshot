@@ -63,13 +63,14 @@ export class HttpError extends Error {
     readonly label?: string) { super(message); }
 }
 
-async function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal, headers: Record<string, string> = {}): Promise<T> {
   const init: RequestInit = { method, signal };
   if (body instanceof FormData) init.body = body;
   else if (body !== undefined) {
     init.body = JSON.stringify(body);
-    init.headers = { "Content-Type": "application/json" };
+    headers = { ...headers, "Content-Type": "application/json" };
   }
+  if (Object.keys(headers).length) init.headers = headers;
   const r = await fetch(url, init);
   if (r.status === 401 && url !== "/api/login") {
     // The server wants its token: the App shows the sign-in form.
@@ -117,6 +118,9 @@ const files = (fs: File[], extra: Partial<Record<string, string | null>> = {}) =
   return fd;
 };
 
+/** The If-Match header for a change made only if the task is still at revision ``rev``: its ETag. */
+const ifMatch = (rev: number) => ({ "If-Match": `"${String(rev)}"` });
+
 export const api = {
   models: () => req<ModelInfo>("GET", "/api/models"),
   tasks: () => req<TaskSummary[]>("GET", "/api/tasks"),
@@ -152,8 +156,11 @@ export const api = {
     req<Prediction[]>("POST", `${t(n)}/predict?evidence=3`, files(fs), signal),
   predictUrls: (n: string, urls: string[]) => req<Prediction[]>("POST", `${t(n)}/predict/urls?evidence=3`, { urls }),
   duplicates: (n: string, threshold: number) => req<DuplicatePair[]>("GET", `${t(n)}/duplicates?threshold=${String(threshold)}`),
-  undo: (n: string) => req<TaskDetail>("POST", `${t(n)}/undo`),
-  redo: (n: string) => req<TaskDetail>("POST", `${t(n)}/redo`),
+  /** Undo task ``n``'s last change, only if the task is still at revision ``rev`` (else 412
+   * PRECONDITION_FAILED: it changed elsewhere, and its last change is not the one seen). */
+  undo: (n: string, rev: number) => req<TaskDetail>("POST", `${t(n)}/undo`, undefined, undefined, ifMatch(rev)),
+  /** Redo task ``n``'s last undone change, only if the task is still at revision ``rev`` (as undo). */
+  redo: (n: string, rev: number) => req<TaskDetail>("POST", `${t(n)}/redo`, undefined, undefined, ifMatch(rev)),
   rename: (n: string, name: string) => req<TaskDetail>("POST", `${t(n)}/rename`, { name }),
   duplicate: (n: string, name: string, examples: boolean) => req<TaskDetail>("POST", `${t(n)}/duplicate`, { name, examples }),
   exportUrl: (n: string) => `${t(n)}/export`,

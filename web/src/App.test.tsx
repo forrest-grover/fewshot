@@ -8,7 +8,7 @@ import { taskDetail } from "./test-data";
 const toastEl = () => document.querySelector<HTMLElement>(".toast") ?? document.body;
 
 /** One request the App made. */
-interface Call { method: string; url: string; body: unknown; signal: AbortSignal | null }
+interface Call { method: string; url: string; body: unknown; signal: AbortSignal | null; headers: Headers }
 type Answer = Response | Promise<Response>;
 type Route = (c: Call) => Answer | undefined;
 
@@ -28,7 +28,7 @@ let calls: Call[] = [];
 function serve(route: Route = () => undefined) {
   calls = [];
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-    const c: Call = { method: init?.method ?? "GET", url: typeof input === "string" ? input : input instanceof URL ? input.href : input.url, body: init?.body, signal: init?.signal ?? null };
+    const c: Call = { method: init?.method ?? "GET", url: typeof input === "string" ? input : input instanceof URL ? input.href : input.url, body: init?.body, signal: init?.signal ?? null, headers: new Headers(init?.headers) };
     calls.push(c);
     const mine = route(c);
     if (mine) return Promise.resolve(mine);
@@ -298,6 +298,43 @@ describe("App", () => {
     expect(server.steps.map((s) => s.label)).toEqual(["add 100 examples", "relabel 1 example"]);
   });
 
+  it("undoes and redoes only at the revision shown, so a change made elsewhere meanwhile isn't undone instead", async () => {
+    serve((c) => {
+      if (c.url === "/api/tasks/pets/undo") return json({ ...pets, revision: 4, can_redo: true, redo_label: "add 2 examples" });
+      if (c.url === "/api/tasks/pets/redo") return json({ ...pets, revision: 5 });
+      return undefined;
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "cat" });
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    const redo = await waitFor(() => within(document.querySelector<HTMLElement>(".toast") ?? document.createElement("div")).getByRole("button", { name: "Redo" }));
+    fireEvent.click(redo);
+    await waitFor(() => { expect(calls.some((c) => c.url.endsWith("/redo"))).toBe(true); });
+    const ifMatch = (end: string) => calls.find((c) => c.url.endsWith(end))?.headers.get("If-Match");
+    expect(ifMatch("/undo")).toBe('"3"');
+    expect(ifMatch("/redo")).toBe('"4"');
+  });
+
+  it.each([["undo", "z", false, "undone"], ["redo", "z", true, "redone"]])(
+    "a refused %s (the task changed elsewhere) says so and reloads the task", async (which, key, shiftKey, done) => {
+      let rev = 3;
+      serve((c) => {
+        if (c.url === `/api/tasks/pets/${which}`) {
+          rev = 7; // changed elsewhere since the tab last saw it
+          return c.headers.get("If-Match") === '"3"' ? json({ code: "PRECONDITION_FAILED", detail: "The task changed since that revision", revision: 7 }, 412) : undefined;
+        }
+        if (c.url === "/api/tasks/pets" && c.method === "GET") return json({ ...pets, revision: rev, can_redo: true, undo_label: "relabel 1 example" });
+        return undefined;
+      });
+      render(<App />);
+      await screen.findByRole("heading", { name: "cat" });
+      await waitFor(() => { expect(taskLoads("pets")).toBe(1); });
+      fireEvent.keyDown(document.body, { key, ctrlKey: true, shiftKey });
+      expect(await screen.findByText(`The task changed elsewhere, so nothing was ${done}. It has been reloaded`)).toBeDefined();
+      await waitFor(() => { expect(screen.getByRole("button", { name: "Undo" }).title).toBe("Undo relabel 1 example (Ctrl+Z)"); });
+      expect(document.querySelector(".toast")).toBeNull();
+    });
+
   it("signing in again keeps the page, and says what uploads stopped meanwhile", async () => {
     let signedOut = false;
     let posts = 0;
@@ -559,6 +596,75 @@ describe("App", () => {
     expect(calls.filter((c) => c.url === "/api/tasks/pets/evaluate/jobs")).toHaveLength(1);
   });
 
+  it("keeps the focus on Find near-duplicate examples while it searches", async () => {
+    const two = [pets.examples[0], { ...pets.examples[0], id: "e2" }];
+    let answer: () => void = () => undefined;
+    serve((c) => {
+      if (c.url.startsWith("/api/tasks/pets/duplicates")) return new Promise<Response>((res) => { answer = () => { res(json([])); }; });
+      if (c.url === "/api/tasks/pets") return json({ ...pets, examples: two });
+      return undefined;
+    });
+    location.hash = "#/pets/evaluate";
+    render(<App />);
+    const find = await screen.findByRole("button", { name: "Find near-duplicate examples" });
+    find.focus();
+    fireEvent.click(find);
+    const busy = await screen.findByRole("button", { name: "Searching…" });
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(busy);
+    fireEvent.click(busy);
+    expect(calls.filter((c) => c.url.startsWith("/api/tasks/pets/duplicates"))).toHaveLength(1);
+    act(() => { answer(); });
+    await screen.findByText("No near-duplicates.");
+    expect(document.activeElement).toBe(find);
+  });
+
+  it("keeps the focus on Save settings while it saves and once saved, when there is nothing to save", async () => {
+    let answer: () => void = () => undefined;
+    serve((c) => (c.method === "PATCH" ? new Promise<Response>((res) => { answer = () => { res(json({ ...pets, revision: 4, temperature: 2 })); }; }) : undefined));
+    location.hash = "#/pets/settings";
+    render(<App />);
+    const save = await screen.findByRole("button", { name: "Save settings" });
+    expect(save.getAttribute("aria-disabled")).toBe("true"); // nothing to save yet
+    fireEvent.click(save);
+    fireEvent.change(screen.getByRole("textbox", { name: /^Confidence temperature/ }), { target: { value: "2" } });
+    expect(save.getAttribute("aria-disabled")).toBe("false");
+    save.focus();
+    fireEvent.click(save);
+    await screen.findByRole("button", { name: "Saving…" });
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(save);
+    act(() => { answer(); });
+    await screen.findByRole("button", { name: "Save settings" });
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(save);
+    expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
+  });
+
+  it("keeps the focus on Load more while it loads, and as it turns into Show more", async () => {
+    const entry = (i: number) => ({ id: `i${String(i)}`, source: `${String(i)}.jpg`, file: `${String(i)}.jpg`, added: "2026-01-01T00:00:00", margin: null, prediction: null });
+    let answer: () => void = () => undefined;
+    serve((c) => {
+      const page = /\/inbox\?.*offset=(\d+)/.exec(c.url);
+      if (!page) return c.url === "/api/tasks/pets" ? json({ ...pets, inbox_count: 200 }) : undefined;
+      const offset = Number(page[1]);
+      // Fewer than asked for: the list shrank meanwhile, so what is loaded is all there is for now.
+      const r = json({ items: Array.from({ length: offset ? 100 : 10 }, (_, k) => entry(offset + k)), total: 200, offset });
+      return offset ? new Promise<Response>((res) => { answer = () => { res(r); }; }) : r;
+    });
+    location.hash = "#/pets/inbox";
+    render(<App />);
+    const more = await screen.findByRole("button", { name: "Load 190 more" });
+    more.focus();
+    fireEvent.click(more);
+    await screen.findByRole("button", { name: "Loading…" });
+    expect(more.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(more);
+    act(() => { answer(); });
+    await screen.findByRole("button", { name: "Show 50 more" });
+    expect(document.activeElement).toBe(more);
+  });
+
   it("says each of several uploads that stopped at once", async () => {
     serve((c) => (c.method === "POST" && c.url.endsWith("/examples") ? json({ detail: "Disk full" }, 500) : undefined));
     const { container } = render(<App />);
@@ -594,4 +700,79 @@ describe("App", () => {
     await waitFor(() => { expect(within(toastEl()).queryByRole("button", { name: "Redo" })).toBeNull(); });
     expect(screen.getByText(/Undid/)).toBeDefined();
   });
+});
+
+describe("Predict, as the App shows it", () => {
+  const pred = (label: string): Prediction => ({ label, labels: [label], top_label: label, rejected: false, confidence: 0.9, similarity: 0.8,
+    scores: { [label]: 0.9 }, evidence: [], error: null });
+  const fox = { name: "fox", description: "", count: 1, reject_below: null };
+  let added = 0;
+  let examples: TaskDetail["examples"] = [];
+  /** Answers predictions by file name (``fox.png`` is a fox, the rest cats) and adds, at a new
+   * revision, answered when ``hold`` (if given) resolves. */
+  const predictServer = (over: Route = () => undefined, hold?: () => Promise<void>): Route => (c) => {
+    const mine = over(c);
+    if (mine) return mine;
+    if (c.url.includes("/predict")) return json((c.body as FormData).getAll("files").map((f) => pred((f as File).name.startsWith("fox") ? "fox" : "cat")));
+    if (c.method === "POST" && c.url.endsWith("/examples")) {
+      const n = ++added;
+      examples.push({ ...pets.examples[0], id: `x${String(n)}` });
+      const answer = () => json({ added: [{ id: `x${String(n)}` }], unchanged: [], moved: [], errors: [], created_classes: [],
+        task: { ...pets, revision: 3 + n, examples: [...examples] } }, 201);
+      return hold ? hold().then(answer) : answer();
+    }
+    return undefined;
+  };
+  const classify = async (container: HTMLElement, names: string[]) => {
+    const input = container.querySelector<HTMLInputElement>("input[type=file]");
+    if (!input) throw new Error("no file input");
+    fireEvent.change(input, { target: { files: names.map((n) => new File(["x"], n, { type: "image/png" })) } });
+    await waitFor(() => { expect(document.querySelectorAll(".result")).toHaveLength(names.length); });
+    await waitFor(() => { expect(document.activeElement).toBe(document.querySelector(".result")); }); // the top result, once shown
+  };
+  const highlighted = () => document.querySelector(".result.current .file")?.textContent;
+  beforeEach(() => {
+    added = 0;
+    examples = [...pets.examples];
+    URL.createObjectURL = vi.fn(() => "blob:x");
+    URL.revokeObjectURL = vi.fn();
+    location.hash = "#/pets/predict";
+  });
+
+  it("fetches the task once for a class a prediction names that is gone, not again at each label", async () => {
+    serve(predictServer());
+    const { container } = render(<App />);
+    await screen.findByText(/Drop images to classify/);
+    await classify(container, ["a.png", "b.png", "c.png", "fox.png"]);
+    await waitFor(() => { expect(taskLoads("pets")).toBe(2); }); // fox may have been added elsewhere: asked once
+    for (const name of ["a.png", "b.png", "c.png"]) {
+      expect(highlighted()).toBe(name);
+      fireEvent.keyDown(document.body, { key: "1" });
+      await waitFor(() => { expect(highlighted()).not.toBe(name); });
+    }
+    await waitFor(() => { expect(calls.filter((c) => c.method === "POST" && c.url.endsWith("/examples"))).toHaveLength(3); });
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(taskLoads("pets")).toBe(2); // each label made a new revision, but brought no new class
+  });
+
+  it.each([[0, "b.png"], [2, "c.png"]])(
+    "after adding as a class not shown, with %i arrow presses meanwhile, highlights %s", async (presses, then) => {
+      let foxAdded = false;
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((r) => { release = r; });
+      serve(predictServer((c) => (c.method === "GET" && c.url === "/api/tasks/pets" && foxAdded ? json({ ...pets, classes: [...pets.classes, fox] }) : undefined),
+        () => held));
+      const { container } = render(<App />);
+      await screen.findByText(/Drop images to classify/);
+      await classify(container, ["fox.png", "b.png", "c.png", "d.png"]);
+      await waitFor(() => { expect(taskLoads("pets")).toBe(2); });
+      foxAdded = true; // added elsewhere since
+      fireEvent.keyDown(document.body, { key: "Enter" });
+      await waitFor(() => { expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/examples"))).toBe(true); });
+      expect(highlighted()).toBe("fox.png"); // checked with the server first: the highlight waits
+      for (let i = 0; i < presses; i++) fireEvent.keyDown(document.body, { key: "ArrowDown" });
+      await act(async () => { release(); await held; await new Promise((r) => setTimeout(r, 20)); });
+      expect(highlighted()).toBe(then);
+      expect(document.activeElement?.querySelector(".file")?.textContent).toBe(then);
+    });
 });
