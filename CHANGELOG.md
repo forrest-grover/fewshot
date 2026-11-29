@@ -84,6 +84,11 @@ Behaviour
 - **Fixed:** `Task.add_examples_from_dir` returns how many images it added or moved, not counting those already in their class.
 - **Fixed:** commands run with stderr closed (`2>&-`) instead of crashing on progress, and `eval --json` / `dupes --json` to a full device say "stdout:".
 - **Fixed:** import progress has two stages ("Looking for copies", then "Importing"), and messages are pluralised properly ("1 example in 1 class", "Skipped 1 image that was", "left out 1 image as a copy").
+- **Fixed:** An example another process moves (or adds) while `fewshot import` or `task.add_examples_from_dir` is adding the files is left where it was put and reported with a warning, instead of being moved back and counted as skipped. `Task.add_examples` takes `was=` for this.
+- **Fixed:** `fewshot import --shots` on folders whose copies chain from one to the next no longer rebuilds its whole plan once per folder (3000 folders: 43 s → 6 s).
+- **Fixed:** Progress without a terminal prints a line at least every 10 s, so an import's search for copies doesn't go quiet while it reads more files.
+- **Fixed:** The summary of copies left out no longer says the other copy is in a class folder when the image was an example already.
+- **Fixed:** CSV output that can't be written (`> /dev/full`) says `Error: stdout: No space left on device`, as JSON output does.
 
 ### Library
 - `evaluate.benchmark` also returns `seed` and `std`, and `Workspace.gc` takes `dry_run`.
@@ -94,7 +99,7 @@ Behaviour
 - **Added:** The package ships `py.typed`, so type checkers use its annotations, including the client's TypedDict results.
 - **Fixed:** `fewshot cache prune` opened one file per task and, with many tasks, failed by calling healthy tasks unreadable; it now holds every task still with one workspace lock. Running out of open files or memory is no longer reported as an unreadable task.
 - **Fixed:** Decoding an image no longer makes an extra full-size copy when it has no EXIF rotation.
-- **Fixed:** `fewshot cache prune` is no longer kept waiting by changes, whether a steady stream of short ones or slow ones (a large import, say) that keep overlapping, and a slow change no longer holds up every other one while it waits. Changes that start after it wait to be let through for at most two seconds at first, then four, eight and so on up to a minute, until one wait outlasts the changes in progress; it says when it is waiting. Two prunes at once take turns, on `.prune.lock` in the workspace folder, instead of both holding up changes.
+- **Fixed:** `fewshot cache prune` is no longer kept waiting by changes, whether a steady stream of short ones or slow ones that keep overlapping, and a slow change no longer holds up every other one for long while it waits. Changes that start after it wait to be let through for at most two seconds at a time. Only if the prune is still waiting after 30 seconds do those waits grow, to four, eight and at most 16 seconds, until one outlasts the changes in progress. It says when it is waiting. Two prunes at once take turns, on `.prune.lock` in the workspace folder, instead of both holding up changes; a dry run creates no `.prune.lock`.
 - **Fixed:** Creating or renaming a task onto a folder that holds files but no `task.json` now says so and what to do, instead of "already exists".
 - **Fixed:** `fewshot gc` (and creating a task of the same name) deleted a task folder that had lost its `task.json` but still held images and history; such a folder is now logged and left alone.
 - **Fixed:** Readers of one task in several threads waited for each other, and a nested `Task.locked` dropped the guard against changing the task inside a read.
@@ -105,6 +110,7 @@ Behaviour
 - **Fixed:** Creating or renaming to a name held by a file, or by an empty folder still being made, said "Task ... already exists" although no such task could be opened; it now says what is in the way.
 - **Fixed:** Reading a task while another process is midway through renaming it no longer logs a warning that its task.json names another task; that is now logged at debug level.
 - **Fixed:** Creating, renaming or duplicating onto a name held by a symlink to nothing, or by a folder whose `task.json` is a symlink to nothing, now says so. It used to say "Task already exists" or "holds files but no task.json".
+- **Fixed:** a large `import-task` no longer holds up a waiting `fewshot cache prune`, and every change behind it, for as long as the import takes: it unpacks and checks its images first, and only links them into the new task while it holds the workspace lock.
 
 ### API and web UI
 - **Changed:** the evaluation report's `calibration` has a new field, `temperature_helps`. The Evaluate tab offers a temperature only when it is true, as the CLI does.
@@ -148,6 +154,7 @@ Responses
 - **Fixed:** A task folder copied by hand, which keeps its original's uid, no longer gets the original's running evaluation or comparison when one is started for it: running jobs are shared by task name as well as uid.
 - **Fixed:** An evaluation whose task the server renamed under it is run again only if it failed the way a moved file makes it fail, and at most three times. Any other error, such as running out of memory, is reported as it is instead of running the whole evaluation again.
 - **Fixed:** One inbox image that can't be read no longer makes the inbox's `confident` and `novel` orders, `inbox ls --sort confident|novel` and accept-confident fail with an internal error: it is listed last and never accepted.
+- **Fixed:** after a task is renamed in the web app, its running evaluation or comparison is listed under the new name, and asking for the same one again joins it instead of starting a second job.
 
 ### Python client
 - `Client()` reads `FEWSHOT_URL` (default `http://127.0.0.1:8000`) and `FEWSHOT_TOKEN`.
