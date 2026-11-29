@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from PIL import Image
 
 MAX_SECONDS = 300  # the most of a clip decoded and embedded: 30 windows of 10 s
+# The largest share of a file's packets that may fail to decode, skipped, before the file is refused.
+# Each lost packet is a gap of a few tens of ms; past a quarter, the clip is more gap than sound.
+MAX_BAD_SHARE = 0.25
 # Mono samples at an embedder's ``sample_rate``: FFmpeg's downmix of a file's channels, which can
 # exceed [-1, 1] even where no channel does (stereo is mixed as (L + R) / sqrt(2), for one).
 Samples = npt.NDArray[np.float32]
@@ -43,39 +46,63 @@ def _av() -> Any:
 
 def decode_audio(source: bytes | Path, rate: int, max_seconds: float = MAX_SECONDS) -> Samples:
     """The first ``max_seconds`` of an audio file as mono float32 samples at ``rate`` Hz; raises
-    ``ValueError`` if it isn't a readable audio file or holds no sound at all."""
+    ``ValueError`` if it isn't a readable audio file or holds no sound at all.
+
+    A packet FFmpeg can't decode (a damaged frame, or the tag at the start of a second MP3 joined
+    to the first) is skipped, as players do; the file is refused only if more than
+    ``MAX_BAD_SHARE`` of the packets read are (then it is mostly damage, or not this codec at all)."""
     av = _av()
     try:
         with av.open(io.BytesIO(source) if isinstance(source, bytes) else str(source)) as c:
             if not c.streams.audio:
                 raise ValueError("Not a readable audio file: it has no audio stream")
-            resampler: Any = None
-            setup = None
-            limit, parts, n = int(max_seconds * rate), [], 0
-            for frame in c.decode(c.streams.audio[0]):
-                if (frame.format.name, frame.layout.name, frame.sample_rate) != setup:
-                    # A resampler takes one input format, so a stream that changes its rate or
-                    # channels part way (two files joined, say) gets a new one, the old flushed.
-                    parts += _flush(resampler)
-                    resampler = av.AudioResampler(format="flt", layout="mono", rate=rate)
-                    setup = (frame.format.name, frame.layout.name, frame.sample_rate)
-                for out in resampler.resample(frame):
-                    parts.append(out.to_ndarray().reshape(-1))
-                    n += len(parts[-1])
-                if n >= limit:
-                    break
-            else:
-                parts += _flush(resampler)
+            limit = int(max_seconds * rate)
+            parts, packets, bad = _decode(av, c.demux(c.streams.audio[0]), rate, limit)
     except av.FFmpegError as e:  # pylint: disable=no-member  # a C extension; some are ValueErrors: caught first
         raise ValueError(f"Not a readable audio file: {e.strerror or type(e).__name__}") from e
     except Exception as e:  # pylint: disable=broad-exception-caught  # FFmpeg reports damage many ways
         if isinstance(e, ValueError) and str(e).startswith("Not a readable audio file"):
             raise
         raise ValueError(f"Not a readable audio file: {e or type(e).__name__}") from e
+    if bad and len(bad) > MAX_BAD_SHARE * packets:
+        raise ValueError(f"Not a readable audio file: {bad[0].strerror or type(bad[0]).__name__} "
+                         f"({len(bad)} of {packets} packets)")
     samples = np.concatenate(parts)[:limit].astype(np.float32) if parts else np.zeros(0, np.float32)
     if samples.size == 0:
         raise ValueError("Not a readable audio file: it holds no sound")
     return samples
+
+
+def _decode(av: Any, demuxed: Any, rate: int, limit: int) -> tuple[list[Samples], int, list[Any]]:
+    """Decode the packets of one stream (``demuxed``) to mono at ``rate`` until at least ``limit``
+    samples: the sample arrays, the number of packets read and the errors of those that failed."""
+    resampler: Any = None
+    setup = None
+    parts: list[Samples] = []
+    n = packets = 0
+    bad = []
+    for packet in demuxed:
+        packets += 1
+        try:
+            frames = packet.decode()
+        except av.FFmpegError as e:  # pylint: disable=no-member  # one damaged packet: skip it
+            bad.append(e)
+            continue
+        for frame in frames:
+            if (frame.format.name, frame.layout.name, frame.sample_rate) != setup:
+                # A resampler takes one input format, so a stream that changes its rate or
+                # channels part way (two files joined, say) gets a new one, the old flushed.
+                out = _flush(resampler)
+                resampler = av.AudioResampler(format="flt", layout="mono", rate=rate)
+                setup = (frame.format.name, frame.layout.name, frame.sample_rate)
+            else:
+                out = []
+            out += [o.to_ndarray().reshape(-1) for o in resampler.resample(frame)]
+            parts += out
+            n += sum(map(len, out))
+            if n >= limit:
+                return parts, packets, bad
+    return parts + _flush(resampler), packets, bad
 
 
 def _flush(resampler: Any) -> list[Samples]:

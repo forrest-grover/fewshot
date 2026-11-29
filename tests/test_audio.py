@@ -104,6 +104,95 @@ def test_a_stream_that_changes_rate_part_way_is_read_whole():
     assert 0.95 < len(decode_audio(data, 8000)) / 8000 < 1.2
 
 
+def _mp3(seconds, rate=44100):
+    """``seconds`` of ``tone(LOW)`` as an MP3 without an ID3 tag or Xing header."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    buf = io.BytesIO()
+    with av.open(buf, "w", format="mp3", options={"id3v2_version": "0", "write_xing": "0"}) as c:
+        s = c.add_stream("libmp3lame", rate=rate, layout="mono")
+        frame = av.AudioFrame.from_ndarray(tone(LOW, seconds, rate=rate).reshape(1, -1), format="flt", layout="mono")
+        frame.sample_rate = rate
+        for pkt in [*s.encode(frame), *s.encode(None)]:
+            c.mux(pkt)
+    return buf.getvalue()
+
+
+def _decoded_whole_stream(data, rate, max_seconds=300):
+    """``decode_audio`` as it was before damaged packets were skipped: FFmpeg's decoding of the
+    whole stream at once, which stops at the first damaged packet."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    opened: Any = av.open(io.BytesIO(data))
+    resampler: Any = None
+    setup, parts = None, []
+    with opened as c:
+        for frame in c.decode(c.streams.audio[0]):
+            if (frame.format.name, frame.layout.name, frame.sample_rate) != setup:
+                parts += [o.to_ndarray().reshape(-1) for o in resampler.resample(None)] if resampler else []
+                resampler = av.AudioResampler(format="flt", layout="mono", rate=rate)
+                setup = (frame.format.name, frame.layout.name, frame.sample_rate)
+            parts += [o.to_ndarray().reshape(-1) for o in resampler.resample(frame)]
+        parts += [o.to_ndarray().reshape(-1) for o in resampler.resample(None)]
+    return np.concatenate(parts)[:int(max_seconds * rate)]
+
+
+def test_files_without_damage_decode_as_they_did_before_damage_was_skipped():
+    """Decoding packet by packet (to skip damaged ones) gives the very samples decoding the whole
+    stream did, for every format, a stereo file, a stream that changes rate and a cut clip."""
+    files = [encoded(LOW, fmt, codec, rate=48000 if "opus" in codec else 16000) for fmt, codec in (
+        ("mp3", "libmp3lame"), ("ogg", "libopus"), ("flac", "flac"), ("ipod", "aac"), ("webm", "libopus"),
+        ("adts", "aac"), ("aiff", "pcm_s16be"))]
+    files += [wav(LOW, channels=2), encoded(LOW, "adts", "aac", rate=16000) + encoded(LOW, "adts", "aac", rate=22050)]
+    for data in files:
+        for rate in (8000, 48000):
+            assert np.array_equal(decode_audio(data, rate), _decoded_whole_stream(data, rate))
+    assert np.array_equal(decode_audio(_mp3(2), 16000, max_seconds=0.7), _decoded_whole_stream(_mp3(2), 16000, 0.7))
+
+
+def test_joined_mp3s_and_a_damaged_packet_are_read_around():
+    """Two MP3s joined (the second's ID3 tag is junk in the middle of the stream) decode to both,
+    and a file with one damaged packet decodes to the rest, as players play them; a file that is
+    mostly damage is refused, saying how much."""
+    data = encoded(LOW, "mp3", "libmp3lame") + encoded(HIGH, "mp3", "libmp3lame", rate=22050)
+    assert data.count(b"ID3") == 2
+    assert 1.0 < len(decode_audio(data, 8000)) / 8000 < 1.2
+    damaged = bytearray(_mp3(3))
+    damaged[len(damaged) // 2:len(damaged) // 2 + 40] = b"\xff" * 40
+    assert 2.9 < len(decode_audio(bytes(damaged), 8000)) / 8000 < 3.1
+    junk = bytearray(b"".join(encoded(LOW, "adts", "aac") for _ in range(6)))
+    for i in range(100, len(junk), 50):
+        junk[i:i + 20] = bytes(range(20))
+    with pytest.raises(ValueError, match=r"Not a readable audio file: Invalid data .* \(\d+ of \d+ packets\)"):
+        decode_audio(bytes(junk), 8000)
+
+
+def test_decoding_stops_at_max_seconds_counting_flushed_samples(monkeypatch):
+    """The samples a resampler gives up when the stream changes rate count toward ``max_seconds``,
+    so a stream that changes often isn't decoded past it."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    real, fed = av.AudioResampler, []
+
+    class Holding:  # pylint: disable=too-few-public-methods
+        """A resampler that gives nothing until flushed, then everything."""
+
+        def __init__(self, **k):
+            self.inner, self.held = real(**k), []
+
+        def resample(self, frame):
+            """Hold ``frame``, or give all held frames resampled (``None``)."""
+            if frame is not None:
+                fed.append(frame)
+                self.held.append(frame)
+                return []
+            return [o for f in [*self.held, None] for o in self.inner.resample(f)]
+    monkeypatch.setattr(av, "AudioResampler", Holding)
+    data = b"".join(encoded(LOW, "adts", "aac", rate=r) for r in (16000, 22050) * 4)  # 4 s
+    assert len(decode_audio(data, 8000, max_seconds=1.0)) == 8000
+    assert sum(f.samples / f.sample_rate for f in fed) < 2.0
+
+
 def test_other_value_errors_while_decoding_are_an_unreadable_file(monkeypatch):
     """A ValueError from PyAV itself (not one of ours) says the file is unreadable too."""
     import av  # pylint: disable=import-outside-toplevel
