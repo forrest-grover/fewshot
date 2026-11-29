@@ -895,7 +895,7 @@ def test_cli_cache_prune_vacuum_option(run, task, monkeypatch):  # pylint: disab
     """`cache prune --vacuum` asks for a vacuum; plain prune doesn't."""
     calls: list[bool] = []
 
-    def prune(_ws, dry_run, vacuum):  # pylint: disable=unused-argument
+    def prune(_ws, dry_run, vacuum, waiting=None):  # pylint: disable=unused-argument
         """Record whether a vacuum was asked for."""
         calls.append(vacuum)
         return 0, 0

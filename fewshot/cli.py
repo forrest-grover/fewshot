@@ -580,7 +580,8 @@ def cache_prune(
         say(f"No cache at {ws.cache_path}: nothing to prune")
     else:
         try:
-            n, blobs = prune_unused(ws, dry_run=dry_run, vacuum=vacuum)
+            n, blobs = prune_unused(ws, dry_run=dry_run, vacuum=vacuum,
+                                    waiting=lambda: say("Waiting for other changes to finish..."))
         except ValueError as e:
             fail(str(e))
     size = ws.cache_path.stat().st_size if ws.cache_path.is_file() else 0

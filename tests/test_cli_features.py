@@ -202,6 +202,19 @@ def test_cache_prune_removes_unused_images(run, task, root):
     assert "stored images" not in run("cache", "prune", "--dry-run").output
 
 
+@pytest.mark.usefixtures("task")
+def test_cache_prune_says_when_it_waits_for_changes(run, monkeypatch):
+    """cache prune says so when it has to wait for changes under way to finish."""
+    from fewshot import cache  # pylint: disable=import-outside-toplevel
+
+    def prune(*_args, waiting, **_kwargs):
+        waiting()
+        return 0, 0
+
+    monkeypatch.setattr(cache, "prune_unused", prune)
+    assert "Waiting for other changes to finish" in run("cache", "prune").output
+
+
 def test_export_to_a_bad_path(run, task, tmp_path):
     """export to a missing folder fails cleanly, leaving no partial file; onto a folder (``.``
     too, whose name is empty) is a usage error naming a file to give instead."""
