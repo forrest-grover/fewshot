@@ -459,6 +459,18 @@ def test_corrupt_task_is_skipped_and_reported(client, task, tmp_path):
     assert str(tmp_path) not in r.text
 
 
+def test_an_unreadable_tasks_reason_never_names_the_workspace(tmp_path):
+    """Paths in the reason are cut below the task folder or the workspace, wherever they appear."""
+    from fewshot.store import _unreadable  # pylint: disable=import-outside-toplevel
+    folder = tmp_path / "ws" / "tasks" / "t"
+    for e in (OSError(f"bad {folder}"), ValueError(f"see {folder}/history/1.json and {tmp_path}/ws/blobs"),
+              ValueError(f"in {tmp_path / 'ws'}"), OSError(13, "Permission denied", os.fsencode(folder / "task.json"))):
+        msg = str(_unreadable("t", folder, e))
+        assert str(tmp_path) not in msg, msg
+    assert str(_unreadable("t", folder, ValueError(f"see {folder}/history/1.json and {tmp_path}/ws/blobs"))) == (
+        "Task 't' can't be loaded: see history/1.json and blobs")
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
 def test_an_unreadable_task_json_is_named_but_not_where_it_is(client, task, tmp_path):
     """A task.json the server can't read gives the reason without the server's path."""

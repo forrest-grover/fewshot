@@ -230,7 +230,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
               <div className="result-body">
                 <div className="result-head">
                   <strong className={it.pred.rejected ? "unknown" : ""} title={it.pred.rejected ? REJECT_HELP : undefined}>
-                    {it.pred.rejected ? `Unknown, closest ${it.pred.top_label ?? "?"}` : it.pred.label}
+                    {it.pred.rejected ? `Unknown, closest “${it.pred.top_label ?? "?"}”` : it.pred.label}
                   </strong>
                   <span className="muted" title={SIM_HELP}>
                     sim {sim(it.pred.similarity)}

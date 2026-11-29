@@ -302,6 +302,22 @@ def test_folders_that_read_as_the_same_class_are_refused(run, task, tmp_path):
     assert (r.exit_code, "both read as class 'café'" in r.output) == (1, True), repr(r.exception)
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="APFS refuses names that aren't UTF-8")
+def test_a_class_named_before_names_were_read_as_windows_1252_is_renamed_not_duplicated(run, task, tmp_path):
+    """A class imported by an older version from "caf\\xe9" is "caf\\ufffd"; importing the folder
+    again names the `class rename` that matches them (not "rename the folders", which can't)."""
+    assert run("class", "add", task, "caf\ufffd").exit_code == 0
+    folder = tmp_path / "classes"
+    (folder / os.fsdecode(b"caf\xe9")).mkdir(parents=True)
+    (folder / os.fsdecode(b"caf\xe9") / "x.png").write_bytes(png(RED, noise=15, seed=70))
+    r = run("import", task, folder)
+    assert r.exit_code == 1, r.output
+    assert f"`fewshot class rename {task} 'caf\ufffd' 'café'`" in " ".join(r.output.split()), r.output
+    assert run("class", "rename", task, "caf\ufffd", "café").exit_code == 0  # as it says
+    r = run("import", task, folder)
+    assert (r.exit_code, "Imported 1 images" in r.output) == (0, True), r.output
+
+
 def test_names_that_arent_utf8_are_printed_as_their_bytes(monkeypatch):
     """The standard streams pass a file name's bytes through, as the C locale does, rather than
     raising UnicodeEncodeError; a stream without ``reconfigure`` (a test's capture) is left alone."""

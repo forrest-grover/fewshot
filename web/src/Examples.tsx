@@ -368,7 +368,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                 if (n && n !== c.name) void save(api.patchClass(task.name, c.name, { name: n }));
               }}>Rename</button>
               <button className="ghost small danger" disabled={!!up} title={up ? "Wait for the upload to this class, or cancel it" : undefined} onClick={() => {
-                if (confirm(`Delete class ${c.name} and its ${String(c.count)} example${c.count === 1 ? "" : "s"}?`)) void save(api.deleteClass(task.name, c.name));
+                if (confirm(`Delete class “${c.name}” and its ${String(c.count)} example${c.count === 1 ? "" : "s"}?`)) void save(api.deleteClass(task.name, c.name));
               }}>Delete</button>
             </header>
             {!folded.has(c.name) && task.supports_text && (

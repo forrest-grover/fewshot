@@ -105,20 +105,27 @@ describe("useUploads", () => {
     expect(stops).toEqual([]);
   });
 
-  it("skips a batch the server finds too large (413), naming its files, and sends the rest", async () => {
+  it("skips a file the server finds too large (413), sent alone, and sends the rest", async () => {
     const { hook, stops } = setup("pets");
-    let calls = 0;
-    const send = vi.fn<SendBatch>((batch) => {
-      calls += 1;
-      if (calls === 1) return Promise.reject(new HttpError(413, "Request is larger than the 16 MB limit"));
-      return Promise.resolve({ added: batch, errors: [], task: taskDetail() });
-    });
+    const send = vi.fn<SendBatch>((batch) => (batch.length === 1 && batch[0].name === "0.jpg"
+      ? Promise.reject(new HttpError(413, "Request is larger than the 16 MB limit"))
+      : Promise.resolve({ added: batch, errors: [], task: taskDetail() })));
+    const fs = [new File([new Uint8Array(1500)], "0.jpg"), ...files(3).slice(1)]; // over limits.bytes: alone
     let skipped: Awaited<ReturnType<typeof hook.result.current.start>> = null;
-    await act(async () => { skipped = await hook.result.current.start("cat", files(5), send); });
-    expect(send).toHaveBeenCalledTimes(3);
-    expect(skipped).toEqual([{ file: "0.jpg", error: "Request is larger than the 16 MB limit" },
-      { file: "1.jpg", error: "Request is larger than the 16 MB limit" }]);
+    await act(async () => { skipped = await hook.result.current.start("cat", fs, send); });
+    expect(send.mock.calls.map((c) => c[0].map((f) => f.name))).toEqual([["0.jpg"], ["1.jpg"], ["2.jpg"]]);
+    expect(skipped).toEqual([{ file: "0.jpg", error: "Request is larger than the 16 MB limit" }]);
     expect(stops).toEqual([]);
+  });
+
+  it("stops when a batch of several files is too large (413): a proxy's lower limit fails them all", async () => {
+    const { hook, stops } = setup("pets");
+    const send = vi.fn<SendBatch>(() => Promise.reject(new HttpError(413, "413 Request Entity Too Large")));
+    let skipped: Awaited<ReturnType<typeof hook.result.current.start>> = [];
+    await act(async () => { skipped = await hook.result.current.start("cat", files(5), send); });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(skipped).toBeNull();
+    expect(stops).toMatchObject([{ added: 0, total: 5, error: new HttpError(413, "413 Request Entity Too Large") }]);
   });
 
   it("goes on while the task stays open, and stops when another opens, counting the batch in flight", async () => {

@@ -78,12 +78,17 @@ SETTINGS = {"embedder", "classifier", "classifier_params", "text_weight", "rejec
 def _unreadable(name: str, folder: Path, e: Exception) -> exc.TaskUnreadable:
     """Why task ``name`` (in ``folder``) can't be loaded, naming the file but not its folder
     ("task.json: Permission denied"): the message reaches API clients, who mustn't learn where
-    the workspace is on the server. The whole error is logged."""
-    log.info("Task %r can't be loaded: %s", name, os_reason(e))
+    the workspace is on the server: any other path within the workspace is cut to the part
+    below it, and the folder itself named as "the task folder". The whole error is logged."""
+    log.warning("Task %r can't be loaded: %s", name, os_reason(e))
     if isinstance(e, OSError) and e.strerror:
-        reason = f"{Path(e.filename).name}: {e.strerror}" if e.filename else e.strerror
+        reason = f"{Path(os.fsdecode(e.filename)).name}: {e.strerror}" if e.filename else e.strerror
     else:
-        reason = str(e).replace(f"{folder}{os.sep}", "")
+        reason = str(e)
+        for p in dict.fromkeys([folder, folder.resolve()]):
+            root = p.parent.parent  # the workspace: <root>/tasks/<name>
+            reason = reason.replace(f"{p}{os.sep}", "").replace(str(p), "the task folder")
+            reason = reason.replace(f"{root}{os.sep}", "").replace(str(root), "the workspace")
     return exc.TaskUnreadable(f"Task {name!r} can't be loaded: {reason}", task=name)
 
 

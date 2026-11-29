@@ -51,9 +51,8 @@ export const AUTH_EVENT = "fewshot:auth-required";
 /** An error the server answers (application/problem+json; see the README's error codes). */
 export type Problem = S["Problem"];
 
-/** A request the server answered with an error status; ``code`` is the problem's stable code
- * (such as TASK_NOT_FOUND or CLASS_NAME_NEAR_MISS), when the server gave one. */
-/** A failed request: its status, the problem's ``detail`` as the message and its ``code``, and,
+/** A failed request: its status, the problem's ``detail`` as the message and its ``code`` (such as
+ * TASK_NOT_FOUND or CLASS_NAME_NEAR_MISS), when the server gave one, and,
  * for an upload refused as a whole (400 NO_IMAGES_ADDED), why each file was (``fileErrors``). */
 export class HttpError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string,

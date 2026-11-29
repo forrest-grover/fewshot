@@ -86,7 +86,7 @@ export function useUploads(task: string | null, options: UploadOptions) {
 
   /** Upload ``files`` to ``slot`` with ``send``. Resolves to the files skipped, or null if it
    * stopped before the end (cancelled or failed; reported to ``onStop``). A batch the server
-   * refused as a whole (400: no usable image; 413: too large) is skipped, not the end of the upload. */
+   * refused as a whole (400: no usable image; 413: one file too large) is skipped, not the end of the upload. */
   const start = useCallback(async (slot: string, files: File[], send: SendBatch): Promise<Skip[] | null> => {
     const hard = new AbortController(), soft = new AbortController();
     let finished: () => void = () => { /* set below */ };
@@ -113,8 +113,10 @@ export function useUploads(task: string | null, options: UploadOptions) {
     setSlot(r.task, slot, () => ({ skipped: [] }));
     const skipped = (e: unknown, fs: File[]): null => {
       // Refused as a whole: no usable image (400, with each file's reason), or larger than the
-      // server takes (413: a file the browser couldn't shrink, sent alone). Skip it, go on.
-      if (!(e instanceof HttpError && (e.status === 400 || e.status === 413))) throw e;
+      // server takes (413: a file the browser couldn't shrink, sent alone). Skip it, go on. A 413
+      // for several files means the batches are too large for the server (a proxy in front with
+      // a lower limit than the one /api/health gives): every batch would fail, so stop.
+      if (!(e instanceof HttpError && (e.status === 400 || (e.status === 413 && fs.length === 1)))) throw e;
       if (e.fileErrors.length) skips.push(...e.fileErrors);
       else if (e.status === 413) skips.push(...fs.map((f) => ({ file: f.name, error: e.message })));
       else skips.push({ file: null, error: e.message });

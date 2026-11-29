@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import typer
@@ -139,8 +140,21 @@ def _check_folder_names(t: Task, folder: Path, shots: int | None) -> None:
     close = [(f, c) for f in class_folders(folder, shots) if f not in names and (c := near_miss(f, names))]
     if close:
         pairs = ", ".join(f"{f!r} (close to {c!r})" for f, c in close)
+        if old := [(f, c) for f, c in close if _was_read_lossily(f, c)]:
+            f, c = old[0]  # a class imported before non-UTF-8 names were read as Windows-1252
+            fail(f"Nothing imported: {folder} has class folders whose names are close to existing classes of "
+                 f"{t.name}: {pairs}. Class {c!r} has a name that wasn't UTF-8, read as U+FFFD by an older "
+                 f"version; rename the class to match (`fewshot class rename {t.name} {shlex.quote(c)} "
+                 f"{shlex.quote(f)}`), or pass --new-class to create the folders as new classes")
         fail(f"Nothing imported: {folder} has class folders whose names are close to existing classes of {t.name}: "
              f"{pairs}. Rename the folders to match, or pass --new-class to create them as new classes")
+
+
+def _was_read_lossily(folder_name: str, cls: str) -> bool:
+    """Whether class ``cls`` is ``folder_name`` as read before non-UTF-8 names were read as
+    Windows-1252: each character that isn't ASCII became U+FFFD."""
+    return "\ufffd" in cls and len(cls) == len(folder_name) and all(
+        a == b or (b == "\ufffd" and ord(a) > 127) for a, b in zip(folder_name, cls, strict=True))
 
 
 # ---- classes ---------------------------------------------------------------------

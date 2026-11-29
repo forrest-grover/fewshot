@@ -151,7 +151,7 @@ describe("App", () => {
     const input = container.querySelector<HTMLInputElement>("input[type=file]");
     if (!input) throw new Error("no file input");
     fireEvent.change(input, { target: { files: [new File(["x"], "a.png", { type: "image/png" })] } });
-    await screen.findByText(/Unknown, closest cat/);
+    await screen.findByText(/Unknown, closest “cat”/);
     const adds = () => calls.filter((c) => c.method === "POST" && c.url.endsWith("/examples"));
     fireEvent.keyDown(document.body, { key: "Enter" });
     await new Promise((r) => setTimeout(r, 20));

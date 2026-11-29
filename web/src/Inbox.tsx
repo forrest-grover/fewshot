@@ -279,11 +279,11 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
                   <div className="inbox-body">
                     {p ? (
                       <span className={s ? "" : "unknown"}>
-                        {s ?? `Unknown, closest ${p.top_label ?? "?"}`} <span className="muted" title={SCORE_HELP}>{prob(p.confidence)}</span>
+                        {s ?? `Unknown, closest “${p.top_label ?? "?"}”`} <span className="muted" title={SCORE_HELP}>{prob(p.confidence)}</span>
                       </span>
                     ) : <span className="muted">No classes yet</span>}
                     <div className="row">
-                      {s && <button className="small" onClick={(e) => { e.stopPropagation(); label({ [i.id]: s }); }}>Accept</button>}
+                      {s && <button className="small" onClick={(e) => { e.stopPropagation(); label({ [i.id]: s }); }} aria-label={`Accept ${s}`}>Accept</button>}
                       <ClassSelect className="small" classes={classNames} numbered placeholder="Label as…" aria-label="Label as"
                         onPick={(c) => { label({ [i.id]: c }); }} />
                       <button className="ghost small danger" aria-label="Dismiss" title="Dismiss (Delete)"
