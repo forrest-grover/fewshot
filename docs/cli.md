@@ -30,7 +30,9 @@ A command exits 0 on success and 1 on failure, including failure on some of its 
 
 ## Importing a folder
 
-`fewshot import TASK FOLDER` makes a class of each subfolder of FOLDER. An image can be an example of one class only, so a file whose content is also in an earlier class folder (in sorted order) is left out and named with the folder it was imported from, and the command exits 1. Images that are examples of their class already are skipped, so importing the same folder again adds only what is new.
+`fewshot import TASK FOLDER` makes a class of each subfolder of FOLDER. Images that are examples of their class already are skipped, so importing the same folder again adds only what is new.
+
+An image can be an example of one class only, so when the same file content is in two class folders, one copy is imported and the other is left out with a warning that names both files. An image that is already an example stays in its class; a new one goes to the first folder in sorted order. A copy left out doesn't make the command fail (only `--strict` does), and it doesn't use up one of `--shots`: the folder's next image is taken instead. `task.add_examples_from_dir` in Python follows the same rule.
 
 ## Class names that look like typos
 
@@ -46,7 +48,7 @@ find photos -name '*.jpg' | fewshot predict pets --from-file - --jsonl
 
 A file that can't be read gets a row with `error` set, or a line on stderr in text output, and the command exits 1 at the end. Its `top_label`, `confidence` and `similarity` are null in JSON and empty in CSV.
 
-Folders are searched with their subfolders, symlinked ones included, each folder once. A `--from-file` list has one path or URL per line; only the line ending is removed, so a name may start or end with spaces, and blank lines are skipped. With `--csv --evidence N`, an `evidence` column lists the most similar examples as `id:label:similarity`, separated by `;`. In JSON and CSV, a file name that isn't UTF-8 is read as Windows-1252, as the stored `source` of an added file is, so the output is always valid UTF-8; text output prints the name's bytes as they are.
+Folders are searched with their subfolders, symlinked ones included (even ones that point outside the folder), each folder once. A folder reached both directly and through a link is listed at its real path. A `--from-file` list has one path or URL per line; only the line ending is removed, so a name may start or end with spaces, and blank lines are skipped. With `--csv --evidence N`, an `evidence` column holds the most similar examples as a JSON list, the same as `--json` gives, so a class name with `:` or `;` in it stays whole. The `labels` and `scores` columns separate classes with `;` (and `scores` a class from its score with `=`); use `--json` or `--jsonl` if a class name holds either. In JSON and CSV, a file name that isn't UTF-8 is read as Windows-1252, as the stored `source` of an added file is, so the output is always valid UTF-8; text output prints the name's bytes as they are.
 
 ## Sorting files as they arrive
 

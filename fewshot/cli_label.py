@@ -107,8 +107,10 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
     said so), but if a folder's name is close to an existing class's, nothing is imported: it is
     taken for a typo unless --new-class is given. The whole import is one undo step. Images that
     are examples of their class already are skipped, so importing the same folder again adds only
-    what is new. Exits 1 if any image couldn't be read or imported, or with --strict if any was
-    skipped.
+    what is new. An image in two class folders (the same file content) has one class: it stays in
+    its class if it is an example already, and otherwise goes to the first folder in sorted order;
+    the other copy is reported as left out, and the folder's next image is taken instead. Exits 1
+    if any image couldn't be read or imported, or with --strict if any was skipped or left out.
     """
     t = get_task(root, name)
     if folder.is_file() and folder.suffix.lower() == ".zip":
@@ -124,13 +126,14 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
             o = outcome(services.import_folder(t, folder, shots, update))
     except ValueError as e:
         fail_on(e, name)
-    if o.added == 0 and o.failed == 0 and o.skipped == 0:
+    if o.added == 0 and o.failed == 0 and o.skipped == 0 and o.duplicates == 0:
         fail(f"No {things(t.media)} were imported; expected {folder}/<class>/<{things(t.media).split()[-1][:-1]}>")
     if created := [c for c in t.class_names() if c not in classes]:
         shown = ", ".join(created[:10]) + (f" and {len(created) - 10} more" if len(created) > 10 else "")
         say(f"Created {len(created)} {'class' if len(created) == 1 else 'classes'} in {name}: {shown}")
     if o.added:
         skipped = f", skipped {o.skipped} already in the task" if o.skipped else ""
+        skipped += f", left out {o.duplicates} as copies (see above)" if o.duplicates else ""
         say(f"Imported {things(t.media, o.added)} into {name}{moved_text(o.moved)}{skipped}; {name} now has "
             f"{len(t.config.examples)} examples in {len(t.config.classes)} classes")
         if before == 0:

@@ -38,6 +38,7 @@ import re
 import shutil
 import threading
 import uuid
+import warnings
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -50,7 +51,7 @@ from . import preconditions
 from .classifiers import CLASSIFIERS
 from .embedders import check_embedder, loaded_embedders
 from .evaluations import TaskEvaluations
-from .folders import class_folders, read_or_empty, readable_name
+from .folders import Duplicate, import_items
 from .fsutil import FileStamp, create_lock_file, move_back, reclaim, replace_reserved, spelt_as_listed, unreadable_task
 from .fsutil import dir_lock as _dir_lock
 from .fsutil import file_lock as _file_lock
@@ -608,16 +609,19 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
             self.config.classes.append(ClassDef(name=label))
 
     def add_examples_from_dir(self, folder: Path | str, shots: int | None = None) -> int:
-        """Import a folder laid out as ``folder/<class>/<image>`` (at most ``shots`` images per
-        class; hidden and system folders and files are skipped, see ``folders``); returns how many
-        images were added.
+        """Import a folder laid out as ``folder/<class>/<image>`` (at most ``shots`` images per class,
+        hidden and system entries skipped, see ``folders``) as ``fewshot import`` does, warning of each
+        copy of an image left out (see ``folders.import_files``); returns how many images were added.
 
         Raises ``ValueError`` for the first image that can't be read (after adding the others).
         """
-        folder = Path(folder)
-        files = [(f, label) for label, fs in class_folders(folder, shots, self.media).items() for f in fs]
-        results = self.add_examples((read_or_empty(f), label, readable_name(f.name)) for f, label in files)
-        for (f, _), r in zip(files, results, strict=True):
+        files: list[Path] = []
+        duplicates: list[Duplicate] = []
+        was = {e.id: e.label for e in self.config.examples}
+        results = self.add_examples(import_items(Path(folder), shots, self.media, was, files, duplicates))
+        for d in duplicates:
+            warnings.warn(str(d), stacklevel=2)
+        for f, r in zip(files, results, strict=True):
             if isinstance(r, ValueError):
                 raise ValueError(f"{f}: {r}")
         return len(results)

@@ -11,7 +11,6 @@ command line stays quick to start.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import threading
 import time
 import uuid
@@ -25,7 +24,7 @@ from .classifiers import SETTING_MAX
 from .embedders import check_embedder
 from .exceptions import ClassNameNearMiss
 from .fetch import fetch_url
-from .folders import class_folders, read_or_empty, readable_name
+from .folders import Duplicate, import_files, read_or_empty, readable_name
 from .text import check_class_name, near_miss
 
 if TYPE_CHECKING:
@@ -208,7 +207,8 @@ class Added:
     """What adding images did: the examples (or inbox images) stored, each image left out, and
     which of the stored examples were already examples of another class, so adding them moved
     them, or of the same class (or waiting in the inbox already), so adding them changed nothing
-    (``added`` includes both; ``new`` is the rest). ``created`` names the classes made for them."""
+    (``added`` includes both; ``new`` is the rest). ``created`` names the classes made for them,
+    and ``duplicates`` the copies of an image an import left out (see ``import_folder``)."""
 
     added: list[Any] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)  # (name, reason)
@@ -216,6 +216,7 @@ class Added:
     unchanged: list[Any] = field(default_factory=list)  # examples that were there already, in the same class
     new: list[Any] = field(default_factory=list)  # the items stored that weren't there before, in any class
     created: list[str] = field(default_factory=list)  # classes created
+    duplicates: list[tuple[str, str]] = field(default_factory=list)  # (name, why): copies of an image left out
 
 
 def _added(task_call: Callable[[list[Any], str], Sequence[Any]], blobs: Iterable[tuple[Blob, str | None]],
@@ -291,25 +292,25 @@ def import_folder(task: Task, folder: Path, shots: int | None = None,
     class; hidden and system folders and files are skipped, see ``folders``) as examples of their
     folder's class, all in one undo step, however many classes there are. Images that can't be
     added (unreadable, or in a folder whose name can't be a class name) are reported by path, not
-    raised. ``update(done, total)`` is called as images are read. An image that is in two class
-    folders (the same bytes) is added to the first one only, and the later copies are reported
-    as left out, naming the first: an image has one class, and which is meant can't be told."""
-    files = [(f, label) for label, fs in class_folders(folder, shots, task.media).items() for f in fs]
-    first: dict[bytes, tuple[Path, str]] = {}  # digest of an image's bytes -> where it was first, and its class
+    raised. ``update(done, total)`` is called as images are read. An image in several class
+    folders (the same bytes) is added to one class only, as ``folders.import_files`` says, and
+    the other copies are listed in ``duplicates``, not as errors."""
+    with contextlib.suppress(FileNotFoundError):  # deleted: adding raises KeyError
+        task.refresh()
+    was = {e.id: e.label for e in task.config.examples}
+    duplicates: list[Duplicate] = []
 
     def blobs() -> Iterator[tuple[Blob, str | None]]:
-        for i, (f, label) in enumerate(files):
-            if update:
-                update(i, len(files))
-            data = read_or_empty(f)
-            seen = first.setdefault(hashlib.sha256(data).digest(), (f, label)) if data else (f, label)
-            if seen[1] != label:
-                yield Blob(str(f), None, f"the same image as {seen[0]}, imported into class {seen[1]}; "
-                                         "an image has one class, so this copy was left out"), label
+        for x in import_files(folder, shots, task.media, was, update):
+            if isinstance(x, Duplicate):
+                duplicates.append(x)
             else:
+                f, data, label = x
                 yield Blob(str(f), data, source=readable_name(f.name)), label
 
-    return _add_labelled(task, blobs(), undo_group)
+    out = _add_labelled(task, blobs(), undo_group)
+    out.duplicates = [(str(d.path), d.reason) for d in duplicates]
+    return out
 
 
 def add_to_inbox(task: Task, blobs: Iterable[Blob], undo_group: str | None = None) -> Added:

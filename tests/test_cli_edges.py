@@ -5,13 +5,16 @@ import csv
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 from unittest import mock
 
 import pytest
 
 from fewshot import cli, cli_common, cli_eval, services
+from fewshot import exceptions as exc
 from fewshot.classifiers import check_params
 from fewshot.store import Workspace
 from tests.conftest import BLUE, RED, png, write_images
@@ -48,17 +51,19 @@ def test_csv_rows_reach_a_pipe_as_they_are_written(monkeypatch):
 
 def test_predict_csv_leaves_an_unreadable_images_scores_empty_and_lists_evidence(run, task, tmp_path):
     """In CSV an unreadable image's top label, confidence and similarity are empty (null in JSON),
-    and --evidence adds an evidence column of id:label:similarity."""
+    and --evidence adds an evidence column holding the evidence as JSON, which keeps a class name
+    with ':' or ';' in it whole."""
     q = tmp_path / "q.png"
     q.write_bytes(png(RED, seed=9))
     rows = list(csv.DictReader(io.StringIO(run("predict", task, q, tmp_path / "missing.png", "--csv").stdout)))
     assert (rows[1]["top_label"], rows[1]["confidence"], rows[1]["similarity"]) == ("", "", "")
     assert (rows[0]["top_label"], "evidence" in rows[0]) == ("red", False)
+    assert run("class", "rename", task, "red", "r:e;d").exit_code == 0
     r = run("predict", task, q, tmp_path / "missing.png", "--csv", "--evidence", "2")
     rows = list(csv.DictReader(io.StringIO(r.stdout)))
-    evidence = [e.split(":") for e in rows[0]["evidence"].split(";")]
-    assert [(len(i), label) for i, label, _ in evidence] == [(32, "red"), (32, "red")]
-    assert float(evidence[0][2]) > 0.9
+    evidence = json.loads(rows[0]["evidence"])
+    assert [(len(e["id"]), e["label"]) for e in evidence] == [(32, "r:e;d"), (32, "r:e;d")]
+    assert evidence[0]["similarity"] > 0.9
     assert rows[1]["evidence"] == ""
 
 
@@ -129,19 +134,78 @@ def test_inbox_add_counts_an_image_given_twice_once(run, task, tmp_path):
 
 def test_import_leaves_out_an_image_in_two_class_folders(run, task, root, tmp_path):
     """The same image in two class folders goes to the first only; the later copy is named as
-    left out, with the first, and isn't counted as moved or imported twice."""
+    left out, with the first, as a warning: the import succeeds, and importing the same folder
+    again says there is nothing new (and isn't an error)."""
     folder = tmp_path / "more"
     write_images(folder / "red", RED, 1, start=40)
     write_images(folder / "zz", RED, 1, start=40)  # the same bytes as red/40.png
     write_images(folder / "zz", BLUE, 1, start=41)
     r = run("import", task, folder, "--new-class")
-    assert r.exit_code == 1
-    assert (f"skip {folder / 'zz' / '40.png'}: the same image as {folder / 'red' / '40.png'}, imported into "
-            "class red") in r.stderr
-    assert "Imported 2 images into t; " in r.stderr
+    assert r.exit_code == 0, r.output
+    assert (f"left out {folder / 'zz' / '40.png'}: the same image as {folder / 'red' / '40.png'}; an image has "
+            "one class, so this copy was left out of zz, and the image is in red") in r.stderr
+    assert "Imported 2 images into t, left out 1 as copies (see above); " in r.stderr
     assert "moved" not in r.stderr
     examples = Workspace(root).get("t").config.examples
     assert [e.label for e in examples if e.source == "40.png"] == ["red"]
+    again = run("import", task, folder)
+    assert again.exit_code == 0, again.output
+    assert "Nothing new: all 2 images are already in t" in again.stderr
+    assert f"left out {folder / 'zz' / '40.png'}" in again.stderr
+    assert run("import", task, folder, "--strict").exit_code == 1  # --strict: nothing may be left out
+
+
+def test_import_takes_the_next_file_for_a_copy_left_out(run, root, tmp_path):
+    """--shots counts the images taken, not the copies left out: a class whose first file is a
+    copy of another class's still gets its shot, from its next file. --strict fails on the copy."""
+    folder = tmp_path / "d"
+    write_images(folder / "a", RED, 1)
+    write_images(folder / "b", RED, 1)  # b/0.png is a/0.png
+    write_images(folder / "b", BLUE, 1, start=5)
+    assert run("create", "t", "--embedder", "fake:color").exit_code == 0
+    r = run("import", "t", folder, "--shots", "1", "--strict")
+    assert r.exit_code == 1  # with --strict, a copy left out fails the import (after importing the rest)
+    assert "Error: Left out 1 image as copies of one in another class folder (--strict)" in r.stderr
+    examples = Workspace(root).get("t").config.examples
+    assert sorted((e.label, e.source) for e in examples) == [("a", "0.png"), ("b", "5.png")]
+
+
+def test_import_keeps_an_example_in_its_class(run, root, tmp_path):
+    """An image that is an example already isn't moved by a copy of it in another class folder,
+    whichever comes first (as in a task an older version imported such copies into the last
+    folder of); one in a single other folder is moved there, as adding it again would."""
+    folder = tmp_path / "d"
+    for label in ("a", "b", "c"):
+        write_images(folder / label, RED, 1)  # the same image in all three
+    write_images(folder / "a", BLUE, 1, start=5)
+    assert run("create", "t", "--embedder", "fake:color").exit_code == 0
+    t = Workspace(root).get("t")
+    t.add_example((folder / "b" / "0.png").read_bytes(), "b", "0.png")
+    t.add_example((folder / "a" / "5.png").read_bytes(), "z", "5.png")  # only in a/: moves there
+    r = run("import", "t", folder, "--new-class")
+    assert r.exit_code == 0, r.output
+    assert f"left out {folder / 'a' / '0.png'}: the same image as {folder / 'b' / '0.png'}" in r.stderr
+    assert f"left out {folder / 'c' / '0.png'}: the same image as {folder / 'b' / '0.png'}" in r.stderr
+    assert "(1 moved from z)" in r.stderr
+    assert sorted((e.label, e.source) for e in Workspace(root).get("t").config.examples) == [("a", "5.png"),
+                                                                                           ("b", "0.png")]
+
+
+def test_import_leaves_an_example_where_it_is_if_two_other_folders_have_it(run, root, tmp_path):
+    """An example in neither of the class folders that have it stays in its own class, and both
+    copies are named; with nothing else to import, that is "Nothing new", not an error."""
+    folder = tmp_path / "d"
+    write_images(folder / "a", RED, 1)
+    write_images(folder / "b", RED, 1)
+    assert run("create", "t", "--embedder", "fake:color").exit_code == 0
+    Workspace(root).get("t").add_example((folder / "a" / "0.png").read_bytes(), "z", "0.png")
+    r = run("import", "t", folder, "--new-class")
+    assert r.exit_code == 0, r.output
+    assert (f"left out {folder / 'a' / '0.png'}: the same image as {folder / 'b' / '0.png'}; an image has one "
+            "class, so this copy was left out of a, and the image is in z") in r.stderr
+    assert f"left out {folder / 'b' / '0.png'}: the same image as {folder / 'a' / '0.png'}" in r.stderr
+    assert "Nothing new" in r.stderr
+    assert [e.label for e in Workspace(root).get("t").config.examples] == ["z"]
 
 
 # ---- bench -----------------------------------------------------------------------------
@@ -208,6 +272,77 @@ def test_a_stdout_without_a_file_descriptor_is_still_reported(monkeypatch, capsy
     with pytest.raises(SystemExit):
         cli.main()
     assert "Error: stdout: No space left on device" in capsys.readouterr().err
+
+
+def test_a_closed_stdout_is_no_error(tmp_path):
+    """`fewshot models >&-` (stdout closed, so sys.stdout is None) exits 0, output dropped."""
+    p = subprocess.run(["sh", "-c", 'exec "$0" -m fewshot --root "$1" models >&-', sys.executable, str(tmp_path)],
+                       stderr=subprocess.PIPE, text=True, check=False, timeout=120)
+    assert (p.returncode, p.stderr) == (0, "")
+
+
+def test_a_closed_stdout_isnt_flushed(monkeypatch):
+    """With no stdout (closed), a command that succeeds returns normally."""
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(cli, "app", lambda: None)
+    cli.main()
+
+
+def test_an_error_with_stdout_closed_isnt_blamed_on_stdout(monkeypatch, capsys, tmp_path):
+    """With no stdout, a file system error is reported as about its own file."""
+    monkeypatch.setattr(sys, "stdout", None)
+
+    def app():
+        raise PermissionError(13, "Permission denied", str(tmp_path / "ws"))
+
+    monkeypatch.setattr(cli, "app", app)
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert e.value.code == 1
+    assert f"Error: {tmp_path / 'ws'}: Permission denied" in capsys.readouterr().err
+
+
+def test_a_task_deleted_during_a_command_is_an_error_message(monkeypatch, capsys, root, task, tmp_path):
+    """A task renamed or deleted while a command changes it is "Error: No task ...", exit 1, not a
+    traceback (the library raises it from deep inside the change); --debug shows the traceback."""
+    add = services.add_examples
+
+    def deleted_first(t, *args, **kw):
+        shutil.rmtree(t.path)
+        return add(t, *args, **kw)
+
+    monkeypatch.setattr(services, "add_examples", deleted_first)
+    (tmp_path / "x.png").write_bytes(png(RED, seed=77))
+    monkeypatch.setattr(sys, "argv", ["fewshot", "add", task, "red", str(tmp_path / "x.png"), "--root", str(root)])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert e.value.code == 1
+    err = capsys.readouterr().err
+    assert "Error: No task 't'" in err
+    assert "Traceback" not in err
+    monkeypatch.setattr(cli, "app", mock.Mock(side_effect=exc.TaskNotFound("No task 'x'")))
+    monkeypatch.setattr(cli_common.FLAGS, "debug", True)
+    with pytest.raises(exc.TaskNotFound):
+        cli.main()
+
+
+def test_a_reader_that_goes_away_exits_1_quietly(root, task, tmp_path):
+    """`fewshot predict ... | head`: once the reader has gone, the command exits 1 with nothing on
+    stderr, through click's own handling of the broken pipe while the command writes."""
+    write_images(tmp_path / "q", RED, 300)
+    code = ("import sys; sys.path.insert(0, sys.argv.pop(1)); from tests.conftest import ColorEmbedder; "
+            "from fewshot.embedders import register_embedder; register_embedder('fake:color', ColorEmbedder()); "
+            "from fewshot import cli; cli.main()")
+    args = ["--root", str(root), "predict", task, str(tmp_path / "q"), "--jsonl"]
+    read, write = os.pipe()
+    os.close(read)  # a reader that has gone already
+    try:
+        p = subprocess.run([sys.executable, "-c", code, str(Path(__file__).parents[1]), *args], stdout=write,
+                           stderr=subprocess.PIPE, text=True, check=False, timeout=300,
+                           env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    finally:
+        os.close(write)
+    assert (p.returncode, p.stderr) == (1, "")
 
 
 @pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")

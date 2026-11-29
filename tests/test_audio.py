@@ -456,7 +456,7 @@ def test_a_folder_of_audio_classes_is_imported(ws, tmp_path):
     for label, f in (("low", LOW), ("high", HIGH)):
         (tmp_path / "in" / label).mkdir(parents=True)
         (tmp_path / "in" / label / "a.wav").write_bytes(wav(f))
-        (tmp_path / "in" / label / "b.png").write_bytes(png(RED))
+        (tmp_path / "in" / label / "b.png").write_bytes(png(RED, noise=9, seed=f))  # not the same image twice
     t = ws.create("s", embedder="fake:tone")
     assert t.add_examples_from_dir(tmp_path / "in") == 2
     img = ws.create("i", embedder="fake:color")

@@ -515,6 +515,35 @@ def test_add_examples_from_dir_raises_after_adding_the_rest(ws, tmp_path):
     assert [e.source for e in t.config.examples] == ["a.png"]
 
 
+def test_add_examples_from_dir_adds_an_image_in_two_class_folders_once(ws, tmp_path):
+    """The library import follows the CLI's rule for an image in two class folders: a new one goes
+    to the first folder, an example already stays in its class (16-char ids of older tasks too),
+    each copy left out is warned of, naming both files, and the next file takes its shot."""
+    src = tmp_path / "src"
+    for label, names in {"a": ["0.png"], "b": ["0.png", "1.png", "2.png"]}.items():
+        (src / label).mkdir(parents=True)
+        for n in names:
+            (src / label / n).write_bytes(png(RED, noise=9, seed=int(n[0])))  # b/0.png is a/0.png
+    t = ws.create("t")
+    with pytest.warns(UserWarning, match=rf"b{os.sep}0\.png: the same image as .*a{os.sep}0\.png; .*left out of b"):
+        assert t.add_examples_from_dir(src, shots=2) == 3
+    assert sorted((e.label, e.source) for e in t.config.examples) == [("a", "0.png"), ("b", "1.png"), ("b", "2.png")]
+    t2 = ws.create("t2")
+    t2.add_example((src / "b" / "0.png").read_bytes(), "b", "0.png")  # in b, where older versions put it
+
+    def shorten(data):
+        e = data["examples"][0]
+        e["id"] = e["id"][:16]
+        e["file"] = f"images/{e['id']}.png"
+
+    (t2.path / t2.config.examples[0].file).rename(t2.path / f"images/{t2.config.examples[0].id[:16]}.png")
+    _write_task_json(ws, "t2", shorten)
+    t2 = Workspace(ws.root).get("t2")
+    with pytest.warns(UserWarning, match=rf"a{os.sep}0\.png: the same image as .*b{os.sep}0\.png"):
+        t2.add_examples_from_dir(src)
+    assert [e.label for e in t2.config.examples if e.source == "0.png"] == ["b"]
+
+
 # ---- rename --------------------------------------------------------------
 def test_rename_task(ws):
     """Renaming moves the folder and keeps examples, history and links; the old name is gone."""

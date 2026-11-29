@@ -3,7 +3,7 @@
 import pytest
 
 from fewshot import services
-from fewshot.folders import class_folders, image_files, read_or_empty
+from fewshot.folders import class_folders, image_files, import_files, read_or_empty
 from tests.conftest import BLUE, RED, png, two_each, write_images
 
 
@@ -74,3 +74,33 @@ def test_a_folder_gone_while_walking_is_left_out(tmp_path, monkeypatch):
     walked = [(str(tmp_path / "gone"), ["sub"], ["x.png"]), (str(tmp_path / "a"), [], ["0.png"])]
     monkeypatch.setattr("fewshot.folders.os.walk", lambda folder, followlinks: iter(walked))
     assert image_files(tmp_path, recursive=True) == [tmp_path / "a" / "0.png"]
+
+
+def test_import_files_takes_an_image_once_per_folder_and_counts_progress(tmp_path):
+    """The same image twice in one class folder is taken once, without a warning, and the next
+    file takes its shot; an empty file is passed on to be reported; progress counts every file
+    read, even past the total expected."""
+    (tmp_path / "a").mkdir()
+    for name in ("0.png", "1.png"):
+        (tmp_path / "a" / name).write_bytes(png(RED))
+    (tmp_path / "a" / "2.png").write_bytes(b"")
+    write_images(tmp_path / "a", BLUE, 1, start=3)
+    seen = []
+    out = list(import_files(tmp_path, 2, "image", {}, lambda done, total: seen.append((done, total))))
+    assert [(x[0].name, bool(x[1]), x[2]) for x in out] == [("0.png", True, "a"), ("2.png", False, "a")]
+    assert seen == [(0, 2), (1, 2), (2, 3)]
+
+
+def test_a_folder_also_reached_through_a_link_is_found_at_its_real_path(tmp_path):
+    """Real folders are walked before symlinked ones, each in sorted order, so a folder reached
+    both ways is found where it is, not through the link, whichever was made first; one reached
+    through two links only is found through the first in sorted order."""
+    r = tmp_path / "r"
+    write_images(r / "n" / "target", RED, 1)
+    (r / "a").symlink_to(r / "n" / "target")  # sorts before n
+    (r / "m").mkdir()
+    (r / "m" / "l").symlink_to(r / "n" / "target")  # in a real folder walked before n
+    write_images(tmp_path / "outside", BLUE, 1, start=5)
+    (r / "n" / "x").symlink_to(tmp_path / "outside")
+    (r / "n" / "w").symlink_to(tmp_path / "outside")
+    assert image_files(r, recursive=True) == [r / "n" / "target" / "0.png", r / "n" / "w" / "5.png"]

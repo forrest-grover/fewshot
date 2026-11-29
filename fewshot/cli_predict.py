@@ -75,7 +75,7 @@ def predict(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     as_csv: bool = typer.Option(False, "--csv", help="Print CSV: one row per image"),
     top: int = typer.Option(3, min=1, help="Scores to show per image (and to include, with --json/--jsonl)"),
     evidence: int = typer.Option(0, min=0, max=20, help="Also show this many of the most similar labelled examples "
-                                                        "(with --csv, in an evidence column: id:label:similarity;...)"),
+                                                        "(with --csv, in an evidence column, as JSON)"),
     revision: int | None = typer.Option(None, help="Use this earlier version of the task (one kept for undo)"),
     root: Path | None = ROOT_OPT,
 ) -> None:
@@ -168,13 +168,14 @@ def _output_predictions(files: list[Source], preds: list[Prediction], fmt: str, 
 
 def _csv_row(f: Source, p: Prediction, top: int, evidence: bool) -> list[object]:
     """One CSV row. An unreadable image's top label, confidence and similarity are empty, as they
-    are null in JSON; the evidence column has ``id:label:similarity`` per example, ;-separated."""
+    are null in JSON. The evidence column holds the evidence as JSON (as ``--json`` gives it), since
+    a class name may hold any separator."""
     unread = p.error is not None
     row: list[object] = [_shown(f), p.label or "", ";".join(p.labels), "" if unread else p.top_label,
                          "" if unread else f"{p.confidence:.4f}", "" if unread else f"{p.similarity:.4f}",
                          p.rejected, p.error or "", ";".join(f"{c}={v:.4f}" for c, v in list(p.scores.items())[:top])]
     if evidence:
-        row.append(";".join(f"{e['id']}:{e['label']}:{e['similarity']:.4f}" for e in p.evidence))
+        row.append("" if unread else json.dumps(p.evidence, ensure_ascii=False))
     return row
 
 

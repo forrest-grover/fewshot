@@ -432,12 +432,14 @@ def blobs(files: Sequence[Source], update: Update) -> Iterator[Blob]:
 class Outcome:
     """What adding images did, counted: ``added`` (new and moved), how many were ``moved`` from which
     classes, ``skipped`` (there already: an example of the same class, or for the inbox already
-    labelled or waiting) and ``failed`` (unreadable)."""
+    labelled or waiting), ``failed`` (unreadable) and, for an import, the ``duplicates`` left out
+    (copies of an image in another class folder)."""
 
     added: int
     moved: Counter[str]
     skipped: int
     failed: int
+    duplicates: int = 0
 
 
 def report_failed(result: Added) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
@@ -451,11 +453,14 @@ def report_failed(result: Added) -> tuple[list[tuple[str, str]], list[tuple[str,
 
 
 def outcome(result: Added) -> Outcome:
-    """Count what adding examples did (see ``Outcome``), printing each image that failed."""
+    """Count what adding examples did (see ``Outcome``), printing each image that failed and each
+    copy of an image left out."""
     skipped, failed = report_failed(result)
+    for f, why in result.duplicates:
+        typer.secho(f"left out {f}: {why}", fg="yellow", err=True)
     unchanged = {id(e) for e in result.unchanged}
     return Outcome(sum(id(e) not in unchanged for e in result.added), Counter(was for _, was in result.moved),
-                   len(skipped) + len(result.unchanged), len(failed))
+                   len(skipped) + len(result.unchanged), len(failed), len(result.duplicates))
 
 
 def moved_text(moved: Counter[str]) -> str:
@@ -481,8 +486,9 @@ def every(media: str, n: int) -> str:
 
 
 def finish_adding(o: Outcome, strict: bool, nothing: str, verb: str = "added", media: str = "image") -> None:
-    """Exit as adding images should: 1 if any failed, or (with ``strict``) any were skipped; if
-    nothing was added, 0 when all were there already (saying ``nothing``) and 1 otherwise."""
+    """Exit as adding images should: 1 if any failed, or (with ``strict``) any were skipped or left
+    out as copies; if nothing was added, 0 when all were there already (saying ``nothing``) and 1
+    otherwise. Copies of an image left out (reported as they were found) are no failure."""
     if o.added == 0 and o.failed == 0:
         say(nothing)
     if o.failed:
@@ -490,6 +496,8 @@ def finish_adding(o: Outcome, strict: bool, nothing: str, verb: str = "added", m
              f"{things(media, o.added + o.skipped + o.failed)} (see above)")
     if strict and o.skipped:
         fail(f"Skipped {things(media, o.skipped)} that were there already (--strict)")
+    if strict and o.duplicates:
+        fail(f"Left out {things(media, o.duplicates)} as copies of one in another class folder (--strict)")
 
 
 def add_files(task: Task, label: str, files: Sequence[Source]) -> Outcome:

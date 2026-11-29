@@ -18,6 +18,7 @@ from typing import Any
 import typer
 
 from . import cli_common, cli_eval, cli_label, cli_predict, services
+from . import exceptions as exc
 from .classifiers import CLASSIFIERS, SETTING_MAX
 from .cli_common import (
     CLASSIFIER_HELP,
@@ -124,12 +125,20 @@ def main() -> None:
     """Entry point of the ``fewshot`` command: the CLI, with file system errors (an unreadable
     workspace, a full disk) reported as an error message rather than a traceback, and Ctrl-C as
     "Interrupted" with status 130. Output that can't be written (``> /dev/full``) is such an
-    error too, and a reader that went away (``| head``) exits 1 quietly."""
+    error too, and a reader that went away (``| head``) exits 1 quietly. The library's errors
+    that a command doesn't catch itself (a task renamed or deleted while a command changes it)
+    are error messages too."""
     try:
         try:
             app()
         finally:
-            sys.stdout.flush()  # here, not at exit, where a failure is only "Exception ignored"
+            if sys.stdout is not None:  # None when started with stdout closed (`>&-`)
+                sys.stdout.flush()  # here, not at exit, where a failure is only "Exception ignored"
+    except (exc.Missing, exc.Refused) as e:
+        if FLAGS.debug:
+            raise
+        typer.secho(f"Error: {e}", fg="red", err=True)
+        sys.exit(FAILED)
     except OSError as e:
         if FLAGS.debug:
             raise
@@ -148,6 +157,8 @@ def main() -> None:
 def _stdout_works() -> bool:
     """Whether stdout can still be written (what is buffered is flushed). If not, it is pointed
     at the null device, so the buffered output isn't tried again, and failing again, at exit."""
+    if sys.stdout is None:  # closed from the start (`>&-`): output is dropped, and an error is elsewhere
+        return True
     try:
         sys.stdout.flush()
         return True
