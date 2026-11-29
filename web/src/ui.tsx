@@ -1,11 +1,12 @@
 import { memo, useRef, useState, type ReactNode } from "react";
 import type { Job } from "./api";
-import { ACCEPT, filesFromDrop, isMedia, type Media } from "./files";
+import { ACCEPT, dropFailed, filesFromDrop, isMedia, type Media, type Unreadable } from "./files";
 import { prob, SCORE_HELP, things } from "./format";
 import { usePollJob } from "./pollJob";
 
 export function DropZone(props: {
-  onFiles: (files: File[]) => void;
+  /** The files dropped or chosen, and those of a drop that couldn't be read (called if there are any). */
+  onFiles: (files: File[], unreadable: Unreadable[]) => void;
   children?: ReactNode;
   compact?: boolean;
   disabled?: boolean;
@@ -14,9 +15,9 @@ export function DropZone(props: {
   const media = props.media ?? "image";
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const accept = (fs: File[]) => {
+  const accept = (fs: File[], unreadable: Unreadable[] = []) => {
     const imgs = fs.filter((f) => isMedia(f, media));
-    if (imgs.length) props.onFiles(imgs);
+    if (imgs.length || unreadable.length) props.onFiles(imgs, unreadable);
   };
   const hasFiles = (dt: DataTransfer) => dt.types.includes("Files"); // not a dragged thumbnail
   return (
@@ -32,7 +33,9 @@ export function DropZone(props: {
         if (!hasFiles(e.dataTransfer)) return;
         e.preventDefault();
         e.stopPropagation(); // handled here, not again by an enclosing drop target
-        if (!props.disabled) void filesFromDrop(e.dataTransfer).then(accept);
+        if (!props.disabled) {
+          void filesFromDrop(e.dataTransfer).then((d) => { accept(d.files, d.unreadable); }, (err: unknown) => { accept([], dropFailed(err)); });
+        }
       }}
       onClick={() => { if (!props.disabled) input.current?.click(); }}
       role="button"

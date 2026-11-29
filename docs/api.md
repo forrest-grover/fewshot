@@ -74,6 +74,8 @@ A 422 lists every problem in the request at once under `errors`, each with a JSO
 
 Every response that carries a task sends `ETag: "<revision>"`. Send that value back as `If-Match` on a change, and the server makes the change only if the task is still at that revision. If it has moved on, the answer is 412 with the current `revision`, and nothing changes. The check runs under the task's write lock: of several changes sent with the same `If-Match`, exactly one is made.
 
+Revisions start again in a task deleted and re-created under the same name. Each task's `uid`, in `GET /api/tasks` and every task response, tells such a task from the old one: a different `uid` is a different task, whatever its revision. A rename keeps the `uid`; a duplicate or an import gets a new one.
+
 `If-Match` accepts a weak tag such as `W/"12"` as its strong form, which keeps it working behind a proxy that compresses responses and weakens their ETags.
 
 ## Versions and compatibility

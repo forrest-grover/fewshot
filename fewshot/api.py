@@ -235,7 +235,7 @@ async def models() -> dict[str, Any]:
 @router.get("/api/tasks", response_model=list[TaskSummary], tags=["tasks"], summary="List tasks")
 def list_tasks(srv: Srv) -> Response:
     """Summaries of all tasks."""
-    return json_response(list[TaskSummary], [t.summary() for t in srv.ws.list_tasks()])
+    return json_response(list[TaskSummary], [{**t.summary(), "uid": t.config.uid} for t in srv.ws.list_tasks()])
 
 
 def _create_task(srv: Server, body: TaskCreate) -> Response:

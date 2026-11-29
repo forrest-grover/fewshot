@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type InboxEntry, type InboxSort, type TaskDetail } from "./api";
+import { api, SIGNED_IN_EVENT, type InboxEntry, type InboxSort, type TaskDetail } from "./api";
 import { prob, SCORE_HELP, things } from "./format";
 import { fetchInbox, stillGone, type Gone } from "./inboxPages";
 import { useShortcuts } from "./keys";
-import type { Uploads } from "./useUploads";
+import type { Skip, Uploads } from "./useUploads";
 import { THUMB_SIZE } from "./images";
 import Lightbox from "./Lightbox";
 import { AudioClip, ClassSelect, DropZone } from "./ui";
@@ -54,25 +54,37 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
   const cards = useRef(new Map<string, HTMLElement>());
   const classNames = useMemo(() => task.classes.map((c) => c.name), [task.classes]);
 
-  // Suggestions depend on the task's examples and settings: reload whenever it changes.
-  const key = `${task.name}\u0000${String(task.revision)}\u0000${sort}`;
-  const listId = `${task.name}\u0000${sort}`; // the same list, at any revision
+  // Suggestions depend on the task's examples and settings: reload whenever it changes (a task
+  // made again under the same name, elsewhere, has another uid and starts its revisions again).
+  const key = `${task.name}\u0000${task.uid}\u0000${String(task.revision)}\u0000${sort}`;
+  const listId = `${task.name}\u0000${task.uid}\u0000${sort}`; // the same list, at any revision
   // A reload after a change to the task fetches as many images as were loaded (with "Load more"),
   // so they stay, and so does the highlight; another task or order starts from one page.
   const loaded = useRef(items);
   loaded.current = items;
+  // While labelling, each answer brings a new revision: the list is fetched again once every
+  // change sent has been answered (what they took out is hidden meanwhile, see Gone), and a fetch
+  // a newer revision makes stale is aborted.
+  const settled = saving === 0;
+  const [signIns, setSignIns] = useState(0); // a list refused for want of a session is fetched again after signing in
   useEffect(() => {
-    let live = true;
+    const on = () => { setSignIns((n) => n + 1); };
+    window.addEventListener(SIGNED_IN_EVENT, on);
+    return () => { window.removeEventListener(SIGNED_IN_EVENT, on); };
+  }, []);
+  useEffect(() => {
+    if (!settled) return;
+    const ctl = new AbortController();
     const rev = task.revision;
     const want = loaded.current?.of === listId ? loaded.current.list.length : 0;
-    void fetchInbox((offset, limit) => run(api.inbox(task.name, sort, offset, limit)), want, INBOX_PAGE).then((r) => {
-      if (!live || !r) return;
+    void fetchInbox((offset, limit) => run(api.inbox(task.name, sort, offset, limit, ctl.signal)), want, INBOX_PAGE).then((r) => {
+      if (ctl.signal.aborted || !r) return;
       setItems(() => ({ key, of: listId, rev, list: r.items, total: r.total }));
       goneNow.current = stillGone(goneNow.current, rev);
       setGoneState(goneNow.current);
     });
-    return () => { live = false; };
-  }, [key, listId, task.name, task.revision, sort, run]);
+    return () => { ctl.abort(); };
+  }, [key, listId, task.name, task.revision, sort, run, settled, signIns]);
   /** The images to show, without those acted on: as rendered, or (``now``) as the last change left them. */
   const visible = (g: Gone, l = items) => (l?.list ?? []).filter((i) => !g.has(i.id));
   const list = visible(gone);
@@ -132,8 +144,8 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
 
   /** Add images to the inbox in batches (see useUploads), as one undo step; Cancel (or opening
    * another task) stops the rest. Labelling goes on meanwhile. */
-  const upload = async (files: File[]) => {
-    const skips = await uploads.start(INBOX, files, (fs, signal, group, t) => api.addToInbox(t, fs, signal, group));
+  const upload = async (files: File[], unreadable: Skip[] = []) => {
+    const skips = await uploads.start(INBOX, files, (fs, signal, group, t) => api.addToInbox(t, fs, signal, group), unreadable);
     if (skips?.length) {
       void run(Promise.reject(new Error(`Skipped: ${skips.map((e) => (e.file ? `${e.file}: ${e.error}` : e.error)).join("; ")}`)));
     }
@@ -193,7 +205,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
 
   return (
     <div className="inbox">
-      <DropZone disabled={uploading !== null} media={task.media} onFiles={(fs) => { void upload(fs); }}>
+      <DropZone disabled={uploading !== null} media={task.media} onFiles={(fs, unreadable) => { void upload(fs, unreadable); }}>
         {uploading ? `${uploading.stopping ? "Stopping" : "Uploading"} ${progressText(uploading)}…` : saving ? "Saving…"
           : `Drop unlabelled ${things(task.media)}, or click to choose`}
       </DropZone>

@@ -38,6 +38,7 @@ class TaskSummary(TypedDict):
     """One entry of ``tasks()``."""
 
     name: str
+    uid: str  # tells a task from one deleted and re-created under its name
     embedder: str
     media: str  # "image" or "audio": what the task holds
     classifier: str
@@ -85,6 +86,7 @@ class TaskDetail(TypedDict):
     """A task's settings, classes and examples."""
 
     name: str
+    uid: str  # tells a task from one deleted and re-created under its name
     embedder: str
     media: str  # "image" or "audio": what the task holds
     supports_text: bool

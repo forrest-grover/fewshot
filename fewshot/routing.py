@@ -198,6 +198,7 @@ def task_detail(t: Task) -> dict[str, Any]:
     counts = t.summary()["counts"]
     return {
         "name": c.name,
+        "uid": c.uid,
         "embedder": c.embedder,
         "media": t.media,
         "supports_text": spec_supports_text(c.embedder),

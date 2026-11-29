@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import { ClassSelect, DropZone } from "./ui";
@@ -39,5 +39,46 @@ describe("DropZone", () => {
     expect(zone.className).toContain("over");
     leave(document.body); // out of it
     expect(zone.className).not.toContain("over");
+  });
+
+  const entry = (name: string, readable: boolean) => ({
+    isFile: true, isDirectory: false, name, fullPath: `/${name}`,
+    file: (res: (f: File) => void, rej: (e: Error) => void) => {
+      if (readable) res(new File(["x"], name, { type: "image/png" })); else rej(new Error("A requested file or directory could not be found"));
+    },
+  });
+  const dropOn = (items: { webkitGetAsEntry: () => unknown }[]) => {
+    fireEvent.drop(screen.getByRole("button"), { dataTransfer: { types: ["Files"], items, files: [] } });
+  };
+
+  it("keeps the files of a drop it could read, and says which it couldn't", async () => {
+    const onFiles = vi.fn();
+    render(<DropZone onFiles={onFiles} />);
+    dropOn([entry("a.png", true), entry("b.png", false)].map((e) => ({ webkitGetAsEntry: () => e })));
+    await waitFor(() => { expect(onFiles).toHaveBeenCalledTimes(1); });
+    const [files, unreadable] = onFiles.mock.calls[0] as [File[], unknown];
+    expect(files.map((f) => f.name)).toEqual(["a.png"]);
+    expect(unreadable).toEqual([{ file: "b.png", error: "Couldn't read it: A requested file or directory could not be found" }]);
+  });
+
+  it("keeps what it read of a folder it couldn't read to the end", async () => {
+    const onFiles = vi.fn();
+    render(<DropZone onFiles={onFiles} />);
+    let reads = 0;
+    const folder = { isFile: false, isDirectory: true, name: "pics", fullPath: "/pics", createReader: () => ({
+      readEntries: (res: (es: unknown[]) => void, rej: (e: Error) => void) => { if (reads++) rej(new Error("no permission")); else res([entry("pics/a.png", true)]); },
+    }) };
+    dropOn([{ webkitGetAsEntry: () => folder }]);
+    await waitFor(() => { expect(onFiles).toHaveBeenCalledTimes(1); });
+    const [files, unreadable] = onFiles.mock.calls[0] as [File[], unknown];
+    expect(files.map((f) => f.name)).toEqual(["pics/a.png"]);
+    expect(unreadable).toEqual([{ file: "pics/", error: "Couldn't read it: no permission" }]);
+  });
+
+  it("says so when a drop can't be read at all", async () => {
+    const onFiles = vi.fn();
+    render(<DropZone onFiles={onFiles} />);
+    dropOn([{ webkitGetAsEntry: () => { throw new Error("gone"); } }]);
+    await waitFor(() => { expect(onFiles).toHaveBeenCalledWith([], [{ file: null, error: "Couldn't read the drop: gone" }]); });
   });
 });

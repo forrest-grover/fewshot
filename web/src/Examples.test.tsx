@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, type Example, type TaskDetail } from "./api";
+import { api, HttpError, type Example, type TaskDetail } from "./api";
+import { isAbort } from "./upload";
 import Examples from "./Examples";
 import { idleUploads, taskDetail } from "./test-data";
 
@@ -47,6 +48,74 @@ describe("Examples while changing", () => {
     await act(async () => { answer(pets(3)); await Promise.resolve(); });
     fireEvent.keyDown(window, { key: "2" });
     expect(relabel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Examples new classes", () => {
+  const nearMiss = () => new HttpError(422, "No class 'cot' in pets; did you mean 'cat'? Send new_class=true to create it",
+    "CLASS_NAME_NEAR_MISS", [], ["cat"]);
+  const addCot = () => {
+    fireEvent.change(screen.getByPlaceholderText("New class name"), { target: { value: "cot" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add class" }));
+  };
+
+  it("asks before adding one whose name is close to an existing class's, and adds it if told to", async () => {
+    const add = vi.spyOn(api, "addClass").mockRejectedValueOnce(nearMiss()).mockResolvedValueOnce(pets(2));
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const errors: unknown[] = [];
+    const run = <T,>(p: Promise<T>) => p.catch((e: unknown) => { errors.push(e); return undefined; });
+    const setTask = vi.fn();
+    render(<Examples task={pets(1)} setTask={setTask} run={run} uploads={idleUploads()} />);
+    addCot();
+    await waitFor(() => { expect(setTask).toHaveBeenCalledWith(pets(2)); });
+    expect(ask).toHaveBeenCalledWith("Did you mean “cat”? Create “cot” anyway?");
+    expect(add.mock.calls).toEqual([["pets", "cot"], ["pets", "cot", "", true]]);
+    expect(errors).toEqual([]);
+    expect(screen.getByPlaceholderText<HTMLInputElement>("New class name").value).toBe("");
+  });
+
+  it("keeps the name typed, to correct, if the user meant the existing class", async () => {
+    const add = vi.spyOn(api, "addClass").mockRejectedValueOnce(nearMiss());
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    const errors: unknown[] = [];
+    const run = <T,>(p: Promise<T>) => p.catch((e: unknown) => { errors.push(e); return undefined; });
+    render(<Examples task={pets(1)} setTask={vi.fn()} run={run} uploads={idleUploads()} />);
+    addCot();
+    await waitFor(() => { expect(errors).toHaveLength(1); });
+    expect(isAbort(errors[0])).toBe(true); // which the App doesn't show
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(screen.getByPlaceholderText<HTMLInputElement>("New class name").value).toBe("cot");
+  });
+});
+
+describe("Examples drops", () => {
+  it("upload what of a dropped folder could be read, and list what couldn't as skipped", async () => {
+    const uploads = idleUploads();
+    const start = vi.spyOn(uploads, "start");
+    render(<Examples task={pets(1)} setTask={vi.fn()} run={(p) => p} uploads={uploads} />);
+    const ok = { isFile: true, isDirectory: false, name: "a.png", fullPath: "/pics/a.png",
+      file: (res: (f: File) => void) => { res(new File(["x"], "a.png", { type: "image/png" })); } };
+    const bad = { isFile: true, isDirectory: false, name: "b.png", fullPath: "/pics/b.png",
+      file: (_res: unknown, rej: (e: Error) => void) => { rej(new DOMException("Not found", "NotFoundError")); } };
+    let read = 0;
+    const folder = { isFile: false, isDirectory: true, name: "pics", fullPath: "/pics",
+      createReader: () => ({ readEntries: (res: (es: unknown[]) => void) => { res(read++ ? [] : [ok, bad]); } }) };
+    const card = screen.getByRole("heading", { name: "cat" }).closest("section") ?? document.body;
+    fireEvent.drop(card, { dataTransfer: { types: ["Files"], items: [{ webkitGetAsEntry: () => folder }], files: [], getData: () => "" } });
+    await waitFor(() => { expect(start).toHaveBeenCalledTimes(1); });
+    const [slot, files, , unreadable] = start.mock.calls[0];
+    expect([slot, files.map((f) => f.name), unreadable]).toEqual(["cat", ["a.png"], [{ file: "pics/b.png", error: "Couldn't read it: Not found" }]]);
+  });
+
+  it("say so when a drop can't be read at all", async () => {
+    const uploads = idleUploads();
+    const start = vi.spyOn(uploads, "start");
+    render(<Examples task={pets(1)} setTask={vi.fn()} run={(p) => p} uploads={uploads} />);
+    const card = screen.getByRole("heading", { name: "dog" }).closest("section") ?? document.body;
+    const items = [{ webkitGetAsEntry: () => { throw new Error("gone"); } }];
+    fireEvent.drop(card, { dataTransfer: { types: ["Files"], items, files: [], getData: () => "" } });
+    await waitFor(() => { expect(start).toHaveBeenCalledTimes(1); });
+    expect(start.mock.calls[0][3]).toEqual([{ file: null, error: "Couldn't read the drop: gone" }]);
   });
 });
 

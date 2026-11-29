@@ -39,6 +39,36 @@ describe("Predict", () => {
     expect(add).toHaveBeenCalledWith("pets", "cat", ["https://example.com/c.jpg"]);
   });
 
+  it.each([
+    [[], true, "Add a class on the Examples tab first."],
+    [[{ name: "cat", description: "", count: 0, reject_below: null }], true, "Add images or a description to a class on the Examples tab first."],
+    [[{ name: "cat", description: "a cat", count: 0, reject_below: null }], false, "Add images to a class on the Examples tab first."],
+  ])("can't classify while no class has examples (or a description the model reads): %j", (classes, supportsText, hint) => {
+    render(<Host task={taskDetail({ classes, supports_text: supportsText })} errors={[]} />);
+    expect(screen.getByText(hint)).toBeDefined();
+    expect(screen.getByRole("button", { name: /Drop images to classify/ }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("can classify with a class described for a model that reads text, though no class has examples", () => {
+    render(<Host task={taskDetail({ classes: [{ name: "cat", description: "a cat", count: 0, reject_below: null }] })} errors={[]} />);
+    expect(screen.queryByText(/on the Examples tab first/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Drop images to classify/ }).getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("says which files of a drop it couldn't read, and classifies the rest", async () => {
+    const predict = vi.spyOn(api, "predict").mockImplementation((_n, fs) => Promise.resolve(fs.map(() => pred("cat"))));
+    URL.createObjectURL = () => "blob:x";
+    URL.revokeObjectURL = () => { /* nothing to release */ };
+    const errors: string[] = [];
+    render(<Host task={pets} errors={errors} />);
+    const ok = { isFile: true, isDirectory: false, name: "a.png", fullPath: "/a.png", file: (res: (f: File) => void) => { res(new File(["x"], "a.png", { type: "image/png" })); } };
+    const bad = { isFile: true, isDirectory: false, name: "b.png", fullPath: "/b.png", file: (_r: unknown, rej: (e: Error) => void) => { rej(new Error("gone")); } };
+    fireEvent.drop(screen.getByRole("button", { name: /Drop images to classify/ }),
+      { dataTransfer: { types: ["Files"], items: [ok, bad].map((e) => ({ webkitGetAsEntry: () => e })), files: [] } });
+    await waitFor(() => { expect(predict).toHaveBeenCalledTimes(1); });
+    expect(errors).toEqual(["Skipped: b.png: Couldn't read it: gone"]);
+  });
+
   it("sends a classification's later batches to the task's new name after a rename", async () => {
     const releases: (() => void)[] = [];
     const predict = vi.spyOn(api, "predict").mockImplementation((_n, fs) => new Promise((res) => {

@@ -1,6 +1,6 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { api, type Example, type TaskDetail } from "./api";
-import { EXAMPLE_DRAG, filesFromDrop, isMedia, usePasteImages } from "./files";
+import { api, HttpError, type Example, type TaskDetail } from "./api";
+import { dropFailed, EXAMPLE_DRAG, filesFromDrop, isMedia, usePasteImages, type Unreadable } from "./files";
 import { things } from "./format";
 import { useShortcuts } from "./keys";
 import type { Uploads } from "./useUploads";
@@ -35,10 +35,10 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
 
   /** Add images to class ``label``, in batches (see useUploads), as one undo step: each batch
    * shows as it lands, and Cancel (or opening another task) stops the rest. A class takes one
-   * upload at a time. */
-  const upload = async (label: string, files: File[]) => {
+   * upload at a time. Files of a drop that couldn't be read (``unreadable``) show as skipped. */
+  const upload = async (label: string, files: File[], unreadable: Unreadable[] = []) => {
     if (uploads.slots[label]?.progress) { fail(`Still uploading to ${label}.`); return; }
-    await uploads.start(label, files, (fs, signal, group, t) => api.addExamples(t, label, fs, signal, group));
+    await uploads.start(label, files, (fs, signal, group, t) => api.addExamples(t, label, fs, signal, group), unreadable);
   };
   /** Run a mutation and show its result; resolves to whether it succeeded. */
   const save = async (p: Promise<TaskDetail>) => {
@@ -47,6 +47,17 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
     return t !== undefined;
   };
   const fail = (message: string) => { void run(Promise.reject(new Error(message))); };
+  /** Add class ``name``. One whose name is close to an existing class's (``c2`` next to ``c1``),
+   * which the server refuses as a likely typo, is made only once the user says it isn't one;
+   * resolves to whether the class was added. */
+  const addClass = (name: string) => save(api.addClass(task.name, name).catch((e: unknown) => {
+    if (!(e instanceof HttpError && e.code === "CLASS_NAME_NEAR_MISS")) throw e;
+    const close = e.similarTo.length ? e.similarTo[0] : null;
+    if (!confirm(close ? `Did you mean “${close}”? Create “${name}” anyway?` : `${e.message}. Create “${name}” anyway?`)) {
+      throw new DOMException("Not created", "AbortError"); // not an error: the name stays, to be corrected
+    }
+    return api.addClass(task.name, name, "", true);
+  }));
   // Examples a key in the viewer is changing: a second press before the answer (which would
   // still see the old image shown) is ignored, rather than sent again for the same example.
   const changing = useRef(new Set<string>());
@@ -158,10 +169,10 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
         else fail("Only this task's examples can be dropped here.");
       } else if (e.dataTransfer.types.includes("Files")) {
         e.preventDefault(); // files dropped anywhere on the card, not only on its drop zone
-        void filesFromDrop(e.dataTransfer).then((fs) => {
-          const imgs = fs.filter((f) => isMedia(f, task.media));
-          if (imgs.length) void upload(c, imgs);
-        });
+        void filesFromDrop(e.dataTransfer).then(({ files, unreadable }) => {
+          const imgs = files.filter((f) => isMedia(f, task.media));
+          if (imgs.length || unreadable.length) void upload(c, imgs, unreadable);
+        }, (err: unknown) => { void upload(c, [], dropFailed(err)); });
       }
     },
   });
@@ -255,7 +266,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
         className="row add-class"
         onSubmit={(e) => {
           e.preventDefault();
-          if (newClass.trim()) void save(api.addClass(task.name, newClass.trim())).then((ok) => { if (ok) setNewClass(""); });
+          if (newClass.trim()) void addClass(newClass.trim()).then((ok) => { if (ok) setNewClass(""); });
         }}
       >
         <input value={newClass} onChange={(e) => { setNewClass(e.target.value); }} placeholder="New class name" />
@@ -402,7 +413,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                   Show {list.length - limit} more
                 </button>
               )}
-              <DropZone compact disabled={!!up} media={task.media} onFiles={(fs) => { void upload(c.name, fs); }}>
+              <DropZone compact disabled={!!up} media={task.media} onFiles={(fs, unreadable) => { void upload(c.name, fs, unreadable); }}>
                 {up ? `${up.stopping ? "Stopping" : "Uploading"} ${progressText(up)}…` : `Add ${things(task.media)}`}
               </DropZone>
               {up && <button className="ghost small" disabled={up.stopping} onClick={up.cancel}>Cancel upload</button>}

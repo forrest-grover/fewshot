@@ -25,6 +25,17 @@ describe("api errors", () => {
     expect(((await api.tasks().catch((x: unknown) => x)) as HttpError).fileErrors).toEqual([]);
   });
 
+  it("keeps the names a near miss is close to, and sends new_class only to override it", async () => {
+    const problem = { status: 422, code: "CLASS_NAME_NEAR_MISS", detail: "No class 'cot' in pets; did you mean 'cat'?", similar_to: ["cat"] };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify(problem), { status: 422 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 201 }));
+    const e = (await api.addClass("pets", "cot").catch((x: unknown) => x)) as HttpError;
+    expect([e.code, e.similarTo]).toEqual(["CLASS_NAME_NEAR_MISS", ["cat"]]);
+    await api.addClass("pets", "cot", "", true);
+    expect(fetch.mock.calls.map((c) => JSON.parse(c[1]?.body as string) as unknown)).toEqual([
+      { name: "cot", description: "" }, { name: "cot", description: "", new_class: true }]);
+  });
+
   it("falls back to the status line for a body that isn't a problem", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<html>bad gateway</html>", { status: 502, statusText: "Bad Gateway" }));
     const e = (await api.tasks().catch((x: unknown) => x)) as HttpError;

@@ -84,11 +84,17 @@ export function useUploads(task: string | null, options: UploadOptions) {
     setState((s) => (s.task === t ? { ...s, slots: { ...s.slots, [slot]: f(s.slots[slot]) } } : s));
   }, []);
 
-  /** Upload ``files`` to ``slot`` with ``send``. Resolves to the files skipped, or null if it
+  /** Upload ``files`` to ``slot`` with ``send``; ``unreadable`` (files of the drop that couldn't be
+   * read) count as skipped. Resolves to the files skipped, or null if it
    * stopped before the end (cancelled or failed; reported to ``onStop``). A batch the server
    * refused as a whole (400: no usable image; 413: one file too large) is skipped, not the end of the upload;
    * one of several files the server finds too large is sent again in halves. */
-  const start = useCallback(async (slot: string, files: File[], send: SendBatch): Promise<Skip[] | null> => {
+  const start = useCallback(async (slot: string, files: File[], send: SendBatch, unreadable: readonly Skip[] = []): Promise<Skip[] | null> => {
+    if (!files.length) { // nothing to send: only what couldn't be read, to show
+      const skips = [...unreadable];
+      setSlot(current.current, slot, () => ({ skipped: skips }));
+      return skips;
+    }
     const hard = new AbortController(), soft = new AbortController();
     let finished: () => void = () => { /* set below */ };
     const task = current.current;
@@ -109,7 +115,7 @@ export function useUploads(task: string | null, options: UploadOptions) {
     };
     live.current.add(r);
     if (!revisions.current.has(group)) revisions.current.set(group, []);
-    const skips: Skip[] = [];
+    const skips: Skip[] = [...unreadable];
     let moved = 0;
     setSlot(r.task, slot, () => ({ skipped: [] }));
     const skipped = (e: unknown, fs: File[]): null => {

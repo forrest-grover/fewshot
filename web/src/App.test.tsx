@@ -19,7 +19,7 @@ const pets: TaskDetail = taskDetail({
 });
 const birds = taskDetail({ name: "birds", revision: 1 });
 const summary = (t: TaskDetail) => ({
-  name: t.name, classifier: t.classifier, embedder: t.embedder, counts: {}, created: "", last_evaluation: null,
+  name: t.name, uid: t.uid, classifier: t.classifier, embedder: t.embedder, counts: {}, created: "", last_evaluation: null,
   n_classes: t.classes.length, n_examples: t.examples.length, n_inbox: 0, revision: t.revision, warnings: [],
 });
 
@@ -125,6 +125,60 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Delete example" }));
     expect(await screen.findByText(/No such example/)).toBeDefined();
     await waitFor(() => { expect(taskLoads("pets")).toBe(2); });
+  });
+
+  it.each([["EXAMPLE_NOT_FOUND", true], ["TASK_NOT_FOUND", true], ["JOB_NOT_FOUND", false], [undefined, false]])(
+    "says the task changed elsewhere for a 404 with %s only if it is about the task", async (code, said) => {
+      serve((c) => (c.method === "DELETE" ? json({ detail: "Gone", code }, 404) : undefined));
+      render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Delete example" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Gone");
+      expect(alert.textContent?.includes("The task changed elsewhere")).toBe(said);
+    });
+
+  it("shows the task as fetched after a 404, though it is at an older revision", async () => {
+    let gone = false;
+    serve((c) => {
+      if (c.method === "DELETE") { gone = true; return json({ detail: "No example 'e1'", code: "EXAMPLE_NOT_FOUND" }, 404); }
+      if (gone && c.url === "/api/tasks/pets") return json({ ...pets, revision: 1, examples: [], classes: [{ name: "fox", description: "", count: 0, reject_below: null }] });
+      return undefined;
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete example" }));
+    expect(await screen.findByRole("heading", { name: "fox" })).toBeDefined();
+  });
+
+  it("shows a task deleted and made again elsewhere under its name, whose revisions started again", async () => {
+    const again = taskDetail({ uid: "uid-new", revision: 1, classes: [{ name: "fox", description: "", count: 0, reject_below: null }] });
+    let remade = false;
+    serve((c) => {
+      if (!remade) return undefined;
+      if (c.url === "/api/tasks") return json([summary(again), summary(birds)]);
+      if (c.url === "/api/tasks/pets") return json(again);
+      return undefined;
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "cat" });
+    remade = true;
+    act(() => { window.dispatchEvent(new Event("focus")); }); // back from the other window: the list is fetched again
+    expect(await screen.findByRole("heading", { name: "fox" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "cat" })).toBeNull();
+  });
+
+  it("fetches the inbox again after signing in, if it was refused for want of a session", async () => {
+    let refused = false;
+    serve((c) => {
+      if (c.url === "/api/login") return new Response(null, { status: 204 });
+      if (c.url.includes("/inbox?") && !refused) { refused = true; return json({ detail: "Not signed in" }, 401); }
+      return undefined;
+    });
+    location.hash = "#/pets/inbox";
+    render(<App />);
+    const dialog = await screen.findByRole("dialog", { name: "Sign in" });
+    fireEvent.change(within(dialog).getByLabelText("Token"), { target: { value: "secret" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    await waitFor(() => { expect(calls.filter((c) => c.url.includes("/inbox?"))).toHaveLength(2); });
   });
 
   it("doesn't fetch the task again after other errors", async () => {

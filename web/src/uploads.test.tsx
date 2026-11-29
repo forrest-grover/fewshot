@@ -118,6 +118,21 @@ describe("useUploads", () => {
     expect(stops).toEqual([]);
   });
 
+  it("lists the files of a drop that couldn't be read with those the server skipped", async () => {
+    const { hook } = setup("pets");
+    const send = vi.fn<SendBatch>((batch) => Promise.resolve({ added: batch, errors: [{ file: "1.jpg", error: "not an image" }], task: taskDetail() }));
+    const unreadable = [{ file: "pics/b.png", error: "Couldn't read it" }];
+    let skipped: Awaited<ReturnType<typeof hook.result.current.start>> = null;
+    await act(async () => { skipped = await hook.result.current.start("cat", files(2), send, unreadable); });
+    expect(skipped).toEqual([...unreadable, { file: "1.jpg", error: "not an image" }]);
+    expect(hook.result.current.slots.cat?.skipped).toEqual(skipped);
+    send.mockClear();
+    await act(async () => { skipped = await hook.result.current.start("dog", [], send, unreadable); }); // nothing could be read
+    expect(send).not.toHaveBeenCalled();
+    expect(skipped).toEqual(unreadable);
+    expect(hook.result.current.slots.dog).toEqual({ skipped: unreadable });
+  });
+
   it("stops when a batch of several files is too large (413): a proxy's lower limit fails them all", async () => {
     const { hook, stops } = setup("pets");
     const send = vi.fn<SendBatch>(() => Promise.reject(new HttpError(413, "413 Request Entity Too Large")));

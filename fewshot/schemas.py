@@ -62,6 +62,7 @@ class TaskSummary(BaseModel):
     """One entry of GET /api/tasks."""
 
     name: str
+    uid: str  # tells a task from one deleted (or renamed away) and re-created under its name
     embedder: str
     media: Literal["image", "audio"]  # what the task holds: images, or audio files
     classifier: str
@@ -109,6 +110,7 @@ class TaskDetail(BaseModel):
     """A task's settings, classes and examples."""
 
     name: str
+    uid: str  # tells a task from one deleted (or renamed away) and re-created under its name
     embedder: str
     media: Literal["image", "audio"]  # what the task holds: images, or audio files (its embedder's kind)
     supports_text: bool

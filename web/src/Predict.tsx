@@ -145,10 +145,16 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
   };
   const clear = () => { update((r) => ({ ...r, items: [], current: null })); }; // their preview URLs are released
 
-  const ready = task.classes.length >= 1;
+  // The classifier needs a class with examples, or (if the model reads text) a description;
+  // classes without either are left out of it.
+  const fitted = task.classes.some((c) => c.count > 0 || (task.supports_text && c.description.trim() !== ""));
+  const notReady = fitted ? null : !task.classes.length ? "Add a class on the Examples tab first."
+    : task.supports_text ? `Add ${things(task.media)} or a description to a class on the Examples tab first.`
+      : `Add ${things(task.media)} to a class on the Examples tab first.`;
+  const ready = notReady === null;
   const fail = (message: string) => { void run(Promise.reject(new Error(message))); };
   usePasteImages((fs) => {
-    if (!ready) fail("Add a class on the Examples tab first.");
+    if (notReady) fail(notReady);
     else if (busy) fail("Still classifying. Paste again when it finishes.");
     else void classify(fs);
   }, task.media);
@@ -179,8 +185,11 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
 
   return (
     <div>
-      {!ready && <p className="hint">Add a class on the Examples tab first.</p>}
-      <DropZone disabled={!ready || busy} media={task.media} onFiles={(fs) => { void classify(fs); }}>
+      {notReady && <p className="hint">{notReady}</p>}
+      <DropZone disabled={!ready || busy} media={task.media} onFiles={(fs, unreadable) => {
+        if (unreadable.length) fail(`Skipped: ${unreadable.map((u) => (u.file ? `${u.file}: ${u.error}` : u.error)).join("; ")}`);
+        if (fs.length) void classify(fs);
+      }}>
         {busy
           ? `Classifying${results.progress && results.progress.total > 1 ? ` ${progressText(results.progress)}` : ""}…`
           : `Drop ${things(task.media)} to classify, click to choose, or paste`}

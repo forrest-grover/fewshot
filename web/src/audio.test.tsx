@@ -52,7 +52,7 @@ describe("audio files", () => {
     if (!input) throw new Error("no file input");
     expect(input.accept).toContain("audio/*");
     fireEvent.change(input, { target: { files: [png("x.png"), wav("y.wav")] } });
-    expect(onFiles).toHaveBeenCalledWith([expect.objectContaining({ name: "y.wav" })]);
+    expect(onFiles).toHaveBeenCalledWith([expect.objectContaining({ name: "y.wav" })], []);
   });
 });
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, AUTH_EVENT, HttpError, type CompareReport, type EvalReport, type ModelInfo, type TaskDetail, type TaskSummary } from "./api";
+import { api, AUTH_EVENT, HttpError, SIGNED_IN_EVENT, type CompareReport, type EvalReport, type ModelInfo, type TaskDetail, type TaskSummary } from "./api";
 import Evaluate from "./Evaluate";
 import { prepareFor } from "./files";
 import { things } from "./format";
@@ -36,6 +36,12 @@ function parseHash(): { task: string | null; tab: Tab } {
   const [, name = "", tab = ""] = location.hash.slice(1).split("/").map(safeDecode);
   return { task: name || null, tab: (TABS as readonly string[]).includes(tab) ? (tab as Tab) : "examples" };
 }
+/** Whether ``a`` and ``b`` are the same task: by name and uid, since a task deleted and made again
+ * under its name (elsewhere) starts its revisions again. */
+const sameTask = (a: { name: string; uid: string }, b: { name: string; uid: string }) => a.name === b.name && a.uid === b.uid;
+/** 404s saying something of the task is gone (rather than, say, a job lost when the server restarted). */
+const TASK_GONE = new Set(["TASK_NOT_FOUND", "CLASS_NOT_FOUND", "EXAMPLE_NOT_FOUND"]);
+
 const go = (task: string | null, tab: Tab = "examples") => {
   location.hash = task ? `/${encodeURIComponent(task)}/${tab}` : "";
 };
@@ -57,7 +63,7 @@ export default function App() {
   const [limits, setLimits] = useState(BATCH); // upload batch sizes the server takes
   // A message for a few seconds. ``then`` offers the reverse of an undo or redo, while the task is
   // still ``task`` at revision ``rev`` (after another change it would undo something else).
-  const [toast, setToast] = useState<{ text: string; then?: "undo" | "redo" | null; task?: string; rev?: number; key: number } | null>(null);
+  const [toast, setToast] = useState<{ text: string; then?: "undo" | "redo" | null; task?: string; uid?: string; rev?: number; key: number } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false); // the task list, on narrow screens
   const [help, setHelp] = useState(false); // the keyboard shortcuts
   const currentTask = useRef(route.task); // read by responses that arrive after the user moved on
@@ -70,14 +76,15 @@ export default function App() {
 
   const taskLoads = useRef(new Latest()).current;
   /** Fetch the open task again, e.g. after it was changed elsewhere (the CLI, another tab); a
-   * response older than the task shown is ignored. If it is gone, say so. */
-  const reloadTask = useCallback(() => {
+   * response older than the task shown is ignored, unless ``fresh`` (after a 404: what is shown is
+   * gone, whatever the revisions say). If it is gone, say so. */
+  const reloadTask = useCallback((fresh = false) => {
     const name = currentTask.current;
     if (!name) return;
     const latest = taskLoads.begin();
     api.task(name).then((t) => {
       if (!latest() || currentTask.current !== name) return;
-      setTask((cur) => (cur && cur.name === t.name && cur.revision >= t.revision ? cur : t));
+      setTask((cur) => (cur && !fresh && sameTask(cur, t) && cur.revision >= t.revision ? cur : t));
     }, (e: unknown) => {
       if (!latest() || currentTask.current !== name || !(e instanceof HttpError && e.status === 404)) return;
       setTask(null);
@@ -98,8 +105,8 @@ export default function App() {
       setError(e instanceof Error ? e.message : String(e));
       // Refused (say, an example or class that is gone): the task may have changed elsewhere.
       if (e instanceof HttpError && [400, 404, 409, 412].includes(e.status)) {
-        reloadTask();
-        if (e.status === 404) {
+        reloadTask(e.status === 404);
+        if (e.status === 404 && e.code && TASK_GONE.has(e.code)) {
           setError(`${e.message}. The task changed elsewhere and has been reloaded.`);
         }
       }
@@ -177,12 +184,15 @@ export default function App() {
   }, [route.task, taskLoads, attempt]);
 
   // The task list (fetched again whenever the window comes back, and after each change) shows
-  // the open task changed elsewhere, or gone: fetch it again.
+  // the open task changed elsewhere, gone, or made again (another uid): fetch it again.
   const listed = tasks.find((s) => s.name === task?.name);
   const listedRevision = tasks.length && task ? listed?.revision ?? -1 : null; // -1: not listed
+  const listedUid = listed?.uid;
   useEffect(() => {
-    if (task && listedRevision !== null && (listedRevision > task.revision || listedRevision === -1)) reloadTask();
-  }, [listedRevision, task?.revision, reloadTask]); // eslint-disable-line react-hooks/exhaustive-deps -- only on these changes
+    if (!task || listedRevision === null) return;
+    if (listedRevision === -1 || listedRevision > task.revision) reloadTask();
+    else if (listedUid !== undefined && listedUid !== task.uid) reloadTask(true);
+  }, [listedRevision, listedUid, task?.revision, task?.uid, reloadTask]); // eslint-disable-line react-hooks/exhaustive-deps -- only on these changes
 
   /** A background job of task ``name`` failed: say so if that task is open. */
   const jobFailed = (name: string, message: string) => { if (currentTask.current === name) setError(message); };
@@ -190,7 +200,7 @@ export default function App() {
   /** Show a task returned by a mutation, unless it is for another task or older than what is shown. */
   const updateTask = (t: TaskDetail) => {
     if (t.name === currentTask.current) {
-      setTask((cur) => (cur && cur.name === t.name && cur.revision > t.revision ? cur : t));
+      setTask((cur) => (cur && sameTask(cur, t) && cur.revision > t.revision ? cur : t));
     }
     void refreshTasks();
   };
@@ -238,7 +248,7 @@ export default function App() {
     if (!t) return;
     updateTask(t);
     const said = stepToast(which, t, which === "undo" ? shown.undo_label : shown.redo_label);
-    setToast({ ...said, task: t.name, rev: t.revision, key: Date.now() });
+    setToast({ ...said, task: t.name, uid: t.uid, rev: t.revision, key: Date.now() });
   });
   /** Undo the steps on top of ``shown`` that the stopped uploads' ``batches`` made (see ``step``). */
   const undoUploads = async (shown: TaskDetail, batches: Stopped) => {
@@ -257,7 +267,7 @@ export default function App() {
     const under = left > 0 ? ` ${left === steps ? "It is" : "The rest of it is"} under a change made meanwhile${t.undo_label ? ` (${t.undo_label})` : ""}: undo that to reach it.` : "";
     if (undone === 1) {
       const said = stepToast("undo", t, firstLabel);
-      setToast({ ...said, text: `Stopped the upload. ${said.text}${under ? `.${under}` : ""}`, task: t.name, rev: t.revision, key: Date.now() });
+      setToast({ ...said, text: `Stopped the upload. ${said.text}${under ? `.${under}` : ""}`, task: t.name, uid: t.uid, rev: t.revision, key: Date.now() });
     } else {
       // Redo would make only the last of several steps again: not offered.
       setToast({ text: `Stopped the upload.${undone ? ` Undid it (${String(undone)} steps).` : ""}${under}`, key: Date.now() });
@@ -290,6 +300,7 @@ export default function App() {
     loadServer();
     if (task) reloadTask();
     else setAttempt((n) => n + 1);
+    window.dispatchEvent(new Event(SIGNED_IN_EVENT));
     if (missed.length) { setError(`While you were signed out: ${missed.join(". ")}.`); setMissed([]); }
   };
   const logOut = () => {
@@ -343,9 +354,9 @@ export default function App() {
               <span className="spacer" />
               <button className="ghost small" disabled={!task.can_undo && !exampleUploads.busy && !inboxUploads.busy} onClick={() => { void undo(); }}
                 title={exampleUploads.busy || inboxUploads.busy ? "Stop the upload and undo it (Ctrl+Z)" : `Undo ${task.undo_label || "the last change"} (Ctrl+Z)`}
-                onMouseEnter={reloadTask} onFocus={reloadTask}>Undo</button>
+                onMouseEnter={() => { reloadTask(); }} onFocus={() => { reloadTask(); }}>Undo</button>
               <button className="ghost small" disabled={!task.can_redo} onClick={() => { void step("redo"); }}
-                title={`Redo ${task.redo_label || "the last undone change"} (Ctrl+Shift+Z)`} onMouseEnter={reloadTask} onFocus={reloadTask}>Redo</button>
+                title={`Redo ${task.redo_label || "the last undone change"} (Ctrl+Shift+Z)`} onMouseEnter={() => { reloadTask(); }} onFocus={() => { reloadTask(); }}>Redo</button>
             </header>
             <div className="tabs" role="tablist" aria-label="Task views" onKeyDown={(e) => {
               // Arrow keys, Home and End move between tabs (the WAI-ARIA tabs pattern).
@@ -414,7 +425,7 @@ export default function App() {
       {toast && (
         <div className="toast" role="status" key={toast.key}>
           <span>{toast.text}</span>
-          {toast.then && task && task.name === toast.task && task.revision === toast.rev && (
+          {toast.then && task && task.name === toast.task && task.uid === toast.uid && task.revision === toast.rev && (
             <button className="small secondary" onClick={() => { const then = toast.then; setToast(null); if (then) void step(then); }}>
               {toast.then === "redo" ? "Redo" : "Undo"}
             </button>

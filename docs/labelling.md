@@ -10,6 +10,8 @@ The home page lists every task with its size, its inbox, the accuracy of its las
 - Evaluate: accuracy, a confusion matrix, suggested thresholds, near-duplicate examples, and "Compare models".
 - Settings: model, classifier, thresholds, rename, duplicate and export.
 
+Adding a class whose name is close to an existing one (`beagle` next to `Beagle`, or `c2` next to `c1`) asks first whether you meant the existing class; see [the rule](cli.md#class-names-that-look-like-typos).
+
 Press `?` for the keyboard shortcuts. Number keys 1 to 9 move the selected examples to that class, Ctrl+Z undoes and Ctrl+Shift+Z redoes. Large drops upload in batches with a progress bar and a Cancel button.
 
 ## The inbox

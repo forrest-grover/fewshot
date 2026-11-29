@@ -1655,6 +1655,8 @@ export interface components {
             temperature: number | null;
             /** Text Weight */
             text_weight: number;
+            /** Uid */
+            uid: string;
             /** Undo Group */
             undo_group?: string | null;
             /** Undo Label */
@@ -1711,6 +1713,8 @@ export interface components {
             temperature: number | null;
             /** Text Weight */
             text_weight: number;
+            /** Uid */
+            uid: string;
             /** Undo Group */
             undo_group?: string | null;
             /** Undo Label */
@@ -1792,6 +1796,8 @@ export interface components {
             name: string;
             /** Revision */
             revision: number;
+            /** Uid */
+            uid: string;
             /** Warnings */
             warnings: string[];
         };

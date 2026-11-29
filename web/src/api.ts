@@ -47,16 +47,19 @@ export type Job<T> = Omit<S["JobOut"], "status" | "result"> & { status: JobStatu
 
 /** Fired on window when a request is refused for want of the server's token. */
 export const AUTH_EVENT = "fewshot:auth-required";
+/** Fired on window once signed in again, so what such a refusal left unloaded is fetched again. */
+export const SIGNED_IN_EVENT = "fewshot:signed-in";
 
 /** An error the server answers (application/problem+json; see docs/api.md#errors). */
 export type Problem = S["Problem"];
 
 /** A failed request: its status, the problem's ``detail`` as the message and its ``code`` (such as
- * TASK_NOT_FOUND or CLASS_NAME_NEAR_MISS), when the server gave one, and,
- * for an upload refused as a whole (400 NO_IMAGES_ADDED), why each file was (``fileErrors``). */
+ * TASK_NOT_FOUND or CLASS_NAME_NEAR_MISS), when the server gave one,
+ * for an upload refused as a whole (400 NO_IMAGES_ADDED), why each file was (``fileErrors``), and
+ * the closest existing names it gave (``similarTo``, e.g. the class a near-miss name is close to). */
 export class HttpError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string,
-    readonly fileErrors: { file: string | null; error: string }[] = []) { super(message); }
+    readonly fileErrors: { file: string | null; error: string }[] = [], readonly similarTo: string[] = []) { super(message); }
 }
 
 async function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -77,12 +80,14 @@ async function req<T>(method: string, url: string, body?: unknown, signal?: Abor
     let msg = r.statusText ? `${String(r.status)} ${r.statusText}` : `HTTP ${String(r.status)}`;
     let code: string | undefined;
     let fileErrors: { file: string | null; error: string }[] = [];
+    let similarTo: string[] = [];
     try {
       // Error bodies are problems ({code, detail, ...}, detail one line); anything else (a
       // proxy's page) falls back to the status line.
       const body = (await r.json()) as (Partial<Problem> & { errors?: unknown }) | null;
       if (typeof body?.detail === "string") msg = body.detail;
       code = body?.code;
+      if (Array.isArray(body?.similar_to)) similarTo = body.similar_to;
       // An upload's per-file reasons ({file, error}); a 422's ``errors`` are of another shape.
       if (Array.isArray(body?.errors)) {
         fileErrors = (body.errors as { file?: unknown; error?: unknown }[])
@@ -90,7 +95,7 @@ async function req<T>(method: string, url: string, body?: unknown, signal?: Abor
           .map((x) => ({ file: typeof x.file === "string" ? x.file : null, error: x.error as string }));
       }
     } catch { /* not JSON */ }
-    throw new HttpError(r.status, msg, code, fileErrors);
+    throw new HttpError(r.status, msg, code, fileErrors, similarTo);
   }
   // The server's response schemas are mirrored by the interfaces above; this is the one untyped boundary.
   return r.status === 204 ? (undefined as T) : ((await r.json()) as T);
@@ -118,8 +123,9 @@ export const api = {
     req<TaskDetail>("POST", "/api/tasks", { name, embedder, classifier }),
   updateTask: (n: string, s: TaskSettings) => req<TaskDetail>("PATCH", t(n), s),
   deleteTask: (n: string) => req<undefined>("DELETE", t(n)),
-  addClass: (n: string, name: string, description = "") =>
-    req<TaskDetail>("POST", `${t(n)}/classes`, { name, description }),
+  /** Add class ``name``; one close to an existing class's (422 CLASS_NAME_NEAR_MISS) only with ``newClass``. */
+  addClass: (n: string, name: string, description = "", newClass = false) =>
+    req<TaskDetail>("POST", `${t(n)}/classes`, newClass ? { name, description, new_class: true } : { name, description }),
   patchClass: (n: string, c: string, p: { name?: string; description?: string }) =>
     req<TaskDetail>("PATCH", `${t(n)}/classes/${encodeURIComponent(c)}`, p),
   describe: (n: string, template: string, overwrite: boolean) =>
@@ -153,8 +159,8 @@ export const api = {
     return req<TaskDetail>("POST", "/api/tasks/import", fd);
   },
   health: () => req<Health>("GET", "/api/health"),
-  inbox: (n: string, sort: InboxSort, offset = 0, limit = 1000) =>
-    req<InboxPage>("GET", `${t(n)}/inbox?sort=${encodeURIComponent(sort)}&offset=${String(offset)}&limit=${String(limit)}`),
+  inbox: (n: string, sort: InboxSort, offset = 0, limit = 1000, signal?: AbortSignal) =>
+    req<InboxPage>("GET", `${t(n)}/inbox?sort=${encodeURIComponent(sort)}&offset=${String(offset)}&limit=${String(limit)}`, undefined, signal),
   addToInbox: (n: string, fs: File[], signal?: AbortSignal, undoGroup?: string) =>
     req<InboxAdded>("POST", `${t(n)}/inbox`, files(fs, { undo_group: undoGroup } satisfies UploadFields<S["Body_add_to_inbox"]>), signal),
   acceptInbox: (n: string, labels: Record<string, string>) => req<TaskDetail>("POST", `${t(n)}/inbox/accept`, { labels }),

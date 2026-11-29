@@ -179,6 +179,19 @@ def test_delete_missing_task(client):
     assert client.delete("/api/tasks/missing").status_code == 404
 
 
+def test_task_uid_tells_a_recreated_task_from_the_old_one(client):
+    """A task's uid, in the list and in every task response, stays through changes and renames,
+    and differs in a task made again under the same name (whose revisions start again)."""
+    first = client.post("/api/tasks", json={"name": "u", "embedder": "fake:color"}).json()
+    uid = first["uid"]
+    assert client.post("/api/tasks/u/classes", json={"name": "red"}).json()["uid"] == uid
+    assert [t["uid"] for t in client.get("/api/tasks").json() if t["name"] == "u"] == [uid]
+    assert client.post("/api/tasks/u/rename", json={"name": "v"}).json()["uid"] == uid
+    again = client.post("/api/tasks", json={"name": "u", "embedder": "fake:color"}).json()
+    assert again["uid"] != uid
+    assert {t["name"]: t["uid"] for t in client.get("/api/tasks").json()} == {"u": again["uid"], "v": uid}
+
+
 def test_add_class(client, task):
     """Adding a class with a description; blank names are 400."""
     t = client.post(f"/api/tasks/{task}/classes", json={"name": "green", "description": "a green thing"}).json()

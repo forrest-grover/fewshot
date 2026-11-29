@@ -1,13 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, type InboxEntry, type TaskDetail } from "./api";
+import { api, HttpError, SIGNED_IN_EVENT, type InboxEntry, type TaskDetail } from "./api";
 import type { Uploads } from "./useUploads";
 import Inbox from "./Inbox";
 import { fetchInbox, stillGone } from "./inboxPages";
 import { idleUploads, taskDetail } from "./test-data";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const entry = (i: number): InboxEntry => ({
   id: `i${String(i)}`, source: `${String(i)}.jpg`, file: `${String(i)}.jpg`, added: "2026-01-01T00:00:00", margin: null, prediction: null,
@@ -126,5 +126,42 @@ describe("Inbox keys", () => {
     fireEvent.keyDown(document.body, { key: "Enter" });
     await waitFor(() => { expect(accepted).toEqual([{ i0: "cat" }, { i1: "cat" }]); });
     expect(screen.getByText(/Uploading 100 \/ 300/)).toBeDefined();
+  });
+});
+
+describe("Inbox reloads", () => {
+  it("fetch the list again once the labels sent are saved, not after each one", async () => {
+    labelling(12, 20, idleUploads());
+    await screen.findByAltText("0.jpg");
+    const inbox = vi.mocked(api.inbox);
+    inbox.mockClear();
+    for (let k = 0; k < 8; k++) fireEvent.keyDown(document.body, { key: "Enter" });
+    await screen.findByText(/^4 waiting/);
+    await waitFor(() => { expect(document.querySelectorAll(".inbox-card")).toHaveLength(4); });
+    await act(() => later(50));
+    expect(inbox).toHaveBeenCalledTimes(1); // once all eight were answered
+  });
+
+  it("abort a fetch that a newer revision makes stale", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    vi.spyOn(api, "inbox").mockImplementation((_n, _s, _o, _l, signal) => {
+      signals.push(signal);
+      return new Promise(() => { /* never answered */ });
+    });
+    const props = { setTask: vi.fn(), run: <T,>(p: Promise<T>) => p, uploads: idleUploads() };
+    const { rerender } = render(<Inbox task={taskDetail({ inbox_count: 3 })} {...props} />);
+    rerender(<Inbox task={taskDetail({ inbox_count: 4, revision: 4 })} {...props} />); // say, an upload's batch landed
+    await waitFor(() => { expect(signals).toHaveLength(2); });
+    expect(signals.map((s) => s?.aborted)).toEqual([true, false]);
+  });
+
+  it("fetch a list refused for want of a session again after signing in", async () => {
+    const inbox = vi.spyOn(api, "inbox").mockRejectedValueOnce(new HttpError(401, "Not signed in"))
+      .mockResolvedValue({ items: [entry(0)], total: 1, offset: 0 });
+    const run = <T,>(p: Promise<T>) => p.catch(() => undefined);
+    render(<Inbox task={taskDetail({ inbox_count: 1 })} setTask={vi.fn()} run={run} uploads={idleUploads()} />);
+    await waitFor(() => { expect(inbox).toHaveBeenCalledTimes(1); });
+    act(() => { window.dispatchEvent(new Event(SIGNED_IN_EVENT)); });
+    expect(await screen.findByAltText("0.jpg")).toBeDefined();
   });
 });

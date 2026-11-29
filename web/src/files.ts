@@ -51,25 +51,48 @@ export function usePasteImages(onFiles: (files: File[]) => void, media: Media = 
   }, []);
 }
 
-/** Collect image files from a drop, including files inside dropped folders. */
-export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {
+/** A dropped file or folder that couldn't be read (moved or deleted since, no permission) and why;
+ * with no ``file``, the drop as a whole. The shape of an upload's skipped files. */
+export interface Unreadable { file: string | null; error: string }
+
+/** An error's message (a DOMException, which the file system API rejects with, too). */
+const message = (e: unknown) => (e instanceof Error || e instanceof DOMException ? e.message : String(e));
+const why = (e: unknown) => `Couldn't read it: ${message(e)}`;
+
+/** Collect image files from a drop, including files inside dropped folders. A file or folder that
+ * can't be read is left out and listed in ``unreadable`` (by its path in the drop); the rest are kept. */
+export async function filesFromDrop(dt: DataTransfer): Promise<{ files: File[]; unreadable: Unreadable[] }> {
   const entries = Array.from(dt.items)
     .map((i) => i.webkitGetAsEntry())
     .filter((e): e is FileSystemEntry => e !== null);
-  if (!entries.length) return Array.from(dt.files);
-  const out: File[] = [];
+  if (!entries.length) return { files: Array.from(dt.files), unreadable: [] };
+  const files: File[] = [];
+  const unreadable: Unreadable[] = [];
+  const named = (e: FileSystemEntry) => (e.fullPath || e.name).replace(/^\//, "");
   const walk = async (e: FileSystemEntry): Promise<void> => {
     if (e.isFile) {
-      out.push(await new Promise<File>((res, rej) => { (e as FileSystemFileEntry).file(res, rej); }));
+      try {
+        files.push(await new Promise<File>((res, rej) => { (e as FileSystemFileEntry).file(res, rej); }));
+      } catch (err) {
+        unreadable.push({ file: named(e), error: why(err) });
+      }
     } else if (e.isDirectory) {
       const reader = (e as FileSystemDirectoryEntry).createReader();
       let batch: FileSystemEntry[];
       do {
-        batch = await new Promise((res, rej) => { reader.readEntries(res, rej); });
+        try {
+          batch = await new Promise((res, rej) => { reader.readEntries(res, rej); });
+        } catch (err) {
+          unreadable.push({ file: `${named(e)}/`, error: why(err) }); // what was read of it is kept
+          return;
+        }
         for (const c of batch) await walk(c);
       } while (batch.length);
     }
   };
   for (const e of entries) await walk(e);
-  return out;
+  return { files, unreadable };
 }
+
+/** What a drop's ``filesFromDrop`` failing as a whole is reported as. */
+export const dropFailed = (e: unknown): Unreadable[] => [{ file: null, error: `Couldn't read the drop: ${message(e)}` }];
