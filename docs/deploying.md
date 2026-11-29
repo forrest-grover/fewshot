@@ -9,7 +9,15 @@ docker build --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu128 -t f
 docker run --gpus all -p 127.0.0.1:8000:8000 -e FEWSHOT_TOKEN -v fewshot-data:/data -v fewshot-models:/models fewshot:gpu
 ```
 
-Tasks, images and the embedding cache live in the `/data` volume and model weights in `/models`, and both survive rebuilds. Without `FEWSHOT_TOKEN`, `docker compose up` refuses to start and a `docker run` container exits at once, each with a message saying why (see `docker logs`).
+Tasks, images and the embedding cache live in the `/data` volume and model weights in `/models`, and both survive rebuilds. After a `git pull`, `docker compose up -d --build` rebuilds the image; without `--build`, compose keeps running the image it built before.
+
+Without `FEWSHOT_TOKEN`, `docker compose up` refuses to start and says why in the terminal. A `docker run` container without one exits at once, and `docker logs` says why. With a token too weak to pass (see [Tokens](#tokens)) or another unusable setting, the server exits as it starts, and compose's `restart: unless-stopped` starts it again and again; `docker compose logs fewshot` says why.
+
+`docker-compose.yml` passes the [server settings](#server-settings) below on from the shell that runs `docker compose`, or from a file of `NAME=value` lines given with `docker compose --env-file FILE up -d`. A setting that is unset or empty gets the server's default:
+
+```bash
+FEWSHOT_ALLOWED_HOSTS=fewshot.example.com FEWSHOT_ALLOW_URLS=1 docker compose up -d
+```
 
 `docker-compose.yml` publishes the port on 127.0.0.1 for a reverse proxy with HTTPS on the same machine. The container runs as an unprivileged user with all capabilities dropped and `no-new-privileges`, and its file system is read-only apart from the two volumes and a 2 GB `/tmp`.
 
@@ -29,7 +37,7 @@ Each of the main settings has an environment variable, and `fewshot serve -h` li
 |---|---|---|
 | `FEWSHOT_TOKEN` | none | the token the API and UI require |
 | `FEWSHOT_ALLOWED_HOSTS` | localhost, plus this machine's names when not serving locally | other host names clients use; IP addresses always work |
-| `FEWSHOT_FORWARDED_ALLOW_IPS` | 127.0.0.1 (none under compose) | proxies whose `X-Forwarded-For` is trusted |
+| `FEWSHOT_FORWARDED_ALLOW_IPS` | 127.0.0.1 (in a container, that is the container itself, so no proxy) | proxies whose `X-Forwarded-For` is trusted |
 | `FEWSHOT_MAX_UPLOAD_MB` | 50 | largest image per upload |
 | `FEWSHOT_MAX_REQUEST_MB` | 1024 | largest upload request |
 | `FEWSHOT_WORKERS` | 4 | threads for predicting, evaluating and uploads |
@@ -42,7 +50,7 @@ Request bodies other than uploads are limited to 1 MB, or 16 MB for those that l
 
 ## Behind a reverse proxy
 
-The proxy must pass on the browser's `Host` header or send `X-Forwarded-Host`. Otherwise the server refuses writes whose `Origin` doesn't match. nginx's `proxy_pass` sends `Host: 127.0.0.1:8000` unless told otherwise. Add the public name to `FEWSHOT_ALLOWED_HOSTS` as well.
+The proxy must pass on the browser's `Host` header, port included, or send `X-Forwarded-Host`. Otherwise the server refuses writes whose `Origin` doesn't match. nginx's `proxy_pass` sends `Host: 127.0.0.1:8000` unless told otherwise, and its `$host` leaves out a port other than the default, so the sample sends `$http_host`, the browser's own header. Add the public name to `FEWSHOT_ALLOWED_HOSTS` as well.
 
 ```nginx
 server {
@@ -52,9 +60,10 @@ server {
     client_max_body_size 1024m;        # the server enforces its own limits (FEWSHOT_MAX_REQUEST_MB)
     location / {
         proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;        # needed to stream a chunked upload
         proxy_request_buffering off;   # stream uploads instead of spooling them first
         proxy_read_timeout 600s;       # a large upload or evaluation can take minutes
     }

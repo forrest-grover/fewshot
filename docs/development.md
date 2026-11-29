@@ -1,6 +1,6 @@
 # Development
 
-Install the source checkout with the `dev` extra, `pip install -c constraints.txt -e ".[dev]"`, and run `scripts/check.sh` from the repo root. It runs the checks CI runs on Linux:
+Install the source checkout with the `dev` extra, `pip install -c constraints.txt -e ".[dev]"`, and the web UI's packages with `cd web && npm ci`. Then run `scripts/check.sh` from the repo root. It runs the checks CI runs on Linux:
 
 | Check | Passes when |
 |---|---|
@@ -23,7 +23,7 @@ FEWSHOT_TEST_MODELS=1 pytest -m model
 
 CI also runs the tests marked `posix_fs` on macOS. These cover the locking, syncs, renames and hard links that keep a shared workspace consistent. A test module that touches them must carry the marker, and `tests/test_packaging.py` checks that it does. Another CI job builds the Docker image, starts it and checks that `/healthz` answers and `/` serves the UI.
 
-A weekly workflow runs the checks against the newest release of every dependency, and runs the model tests with both the pinned and the newest versions.
+A weekly workflow runs the checks against the newest releases of what `.[dev]` installs (not the `siglip` and `audio` extras), and the web UI's checks without its lock file. It also runs the model tests, extras included, with both the pinned and the newest versions.
 
 ## Web UI
 
@@ -31,7 +31,7 @@ Run `fewshot serve`, then `npm run dev` in `web/`. Vite proxies `/api` to port 8
 
 ## Dependencies
 
-`pyproject.toml` gives loose version ranges, with lower bounds where the code needs them, such as open_clip 3.0 for the PE Core presets. `constraints.txt` pins the exact version of every dependency the checks pass with. CI and the Dockerfile install with `-c constraints.txt`, and a new upstream release can't break them. The weekly workflow shows when one would.
+`pyproject.toml` gives loose version ranges, with lower bounds where the code needs them, such as open_clip 3.0 for the PE Core presets. `constraints.txt` pins the exact version of every dependency the checks pass with. CI and the Dockerfile install with `-c constraints.txt`, so a new release of a dependency doesn't change what they test. Not everything is pinned, though: the Docker base images and Node 22 get the newest release of their tag or major version, the CUDA packages a GPU build of torch pulls in are left out (see below), and pip builds fewshot itself with the newest setuptools. The weekly workflow shows when a new release would break the checks.
 
 torch is pinned without its local version label: `torch==2.11.0` matches `2.11.0+cpu`, `+cu128` and the macOS build. CUDA-only packages that a GPU build of torch pulls in are left out, and the file works with the CPU wheel index too.
 

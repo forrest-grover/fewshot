@@ -65,7 +65,7 @@ def serve(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
     import uvicorn  # pylint: disable=import-outside-toplevel
 
     from .access import exposure_problem  # pylint: disable=import-outside-toplevel
-    from .api import create_app  # pylint: disable=import-outside-toplevel
+    from .api import create_app, ui_dir  # pylint: disable=import-outside-toplevel
     from .embedders import report_loading  # pylint: disable=import-outside-toplevel
     from .server_settings import LOCAL_HOSTS, ServerSettings  # pylint: disable=import-outside-toplevel
 
@@ -96,6 +96,10 @@ def serve(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
         listed = [*(h for h in LOCAL_HOSTS if h in hosts), *sorted(hosts - set(LOCAL_HOSTS))]
         typer.echo(f"Answering requests by IP address or for: {', '.join(listed)}. Reaching it by another name "
                    "needs --allowed-host NAME.", err=True)
+    if not (ui_dir() / "index.html").is_file():
+        typer.secho("No web UI to serve: none is built, so only the API is (docs at /docs). Build the UI in a "
+                    "source checkout with `cd web && npm ci && npm run build`; an editable install serves it from "
+                    "there, and a wheel built after it carries it.", fg="yellow", err=True)
     report_loading(None)  # the server loads models on several threads: no load reporting (see report_loading)
     server = create_app(settings, _ws(root, create=True), allow_no_token=settings.allow_no_token)
     uvicorn.run(server, host=host, port=port, proxy_headers=True, forwarded_allow_ips=settings.forwarded_allow_ips)

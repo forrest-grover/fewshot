@@ -55,7 +55,7 @@ def cross_site(request: Request) -> str | None:
             return None
         names = f"Host {host!r}" + "".join(f" or X-Forwarded-Host {h!r}" for h in forwarded)
         return (f"Cross-site request refused: its Origin {origin!r} doesn't match the {names}. Behind a reverse "
-                "proxy, pass the browser's Host header on (nginx: proxy_set_header Host $host).")
+                "proxy, pass the browser's Host header on (nginx: proxy_set_header Host $http_host).")
     site = request.headers.get("sec-fetch-site", "same-origin")
     if site in {"same-origin", "none"}:
         return None

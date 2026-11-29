@@ -17,17 +17,21 @@ docker compose up -d      # then open http://127.0.0.1:8000
 echo $FEWSHOT_TOKEN       # the token the UI asks for
 ```
 
+After a `git pull`, run `docker compose up -d --build`, so compose rebuilds the image instead of running the old one.
+
 A source install adds the CLI and the Python library. It needs conda and Python 3.12 or later, plus Node 22 if you want to build the web UI:
 
 ```bash
 git clone https://github.com/forrest-grover/fewshot && cd fewshot
 conda create -p ./.env python=3.12 nodejs=22 -c conda-forge
 conda activate ./.env
-# NVIDIA, including RTX 50xx: cu128 as below. CPU only: https://download.pytorch.org/whl/cpu. macOS: leave out --index-url; the PyPI build runs on Apple's GPU.
+# NVIDIA, including RTX 50xx: cu128 as below. CPU only: https://download.pytorch.org/whl/cpu. macOS on Apple silicon (PyPI has no Intel Mac build of this torch): leave out --index-url; that build runs on the GPU.
 pip install --no-deps -c constraints.txt torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -c constraints.txt -e .
-cd web && npm install && npm run build && cd ..    # for the web UI
+cd web && npm ci && npm run build && cd ..    # for the web UI
 ```
+
+The editable install (`-e`) serves the UI from `web/dist`. A plain `pip install .` carries it only if you build the UI first, and `pip install git+https://...` never does; `fewshot serve` warns when it has no UI to serve.
 
 The SigLIP 2 preset needs the `siglip` extra and the audio models need `audio`, installed the same way: `pip install -c constraints.txt -e ".[siglip,audio]"`. The Docker image has both.
 

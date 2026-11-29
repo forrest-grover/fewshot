@@ -4,10 +4,17 @@ import ast
 import importlib.metadata
 import os
 import re
+import shutil
+import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
+
+from fewshot import api
+from fewshot.server_settings import ServerSettings
+from tests.conftest import served
 
 
 def test_rich_is_a_declared_dependency():
@@ -108,3 +115,85 @@ def test_modules_testing_locks_syncs_and_links_run_on_macos():
     assert {"test_locking.py", "test_durability.py", "test_store.py"} <= marked
     ci = (root.parent / ".github" / "workflows" / "ci.yml").read_text()
     assert "pytest -q -m posix_fs" in ci
+
+
+# ---- the web UI in a wheel -------------------------------------------------
+def test_ui_dir_prefers_the_ui_packed_into_a_wheel(tmp_path, monkeypatch):
+    """The server serves fewshot/web when a wheel carries it, else web/dist beside the package."""
+    package = tmp_path / "site" / "fewshot"
+    package.mkdir(parents=True)
+    monkeypatch.setattr(api, "__file__", str(package / "api.py"))
+    assert api.ui_dir() == tmp_path / "site" / "web" / "dist"
+    (package / "web").mkdir()
+    assert api.ui_dir() == tmp_path / "site" / "web" / "dist"  # an empty folder isn't a UI
+    (package / "web" / "index.html").write_text("<html/>")
+    assert api.ui_dir() == package / "web"
+
+
+def test_serve_warns_when_there_is_no_ui(tmp_path, monkeypatch):
+    """`fewshot serve` without a built UI says so, and how to build it; with one, it doesn't."""
+    monkeypatch.setattr(api, "ui_dir", lambda: tmp_path / "dist")
+    r = served(monkeypatch)[0]
+    assert "No web UI to serve: none is built, so only the API is (docs at /docs)" in r.output
+    assert "cd web && npm ci && npm run build" in r.output
+    (tmp_path / "dist" / "assets").mkdir(parents=True)
+    (tmp_path / "dist" / "index.html").write_text("<html/>")
+    assert "web UI" not in served(monkeypatch)[0].output
+
+
+def _wheel_files(src, out):
+    """The names in the wheel ``pip wheel`` builds from the source tree ``src``."""
+    subprocess.run([sys.executable, "-m", "pip", "wheel", "-q", "--no-deps", "--no-build-isolation",
+                    "-w", str(out), str(src)], check=True, capture_output=True)
+    (wheel,) = out.glob("fewshot-*.whl")
+    with zipfile.ZipFile(wheel) as z:
+        names = set(z.namelist())
+    wheel.unlink()
+    return names
+
+
+def test_a_wheel_carries_the_built_ui_and_py_typed(tmp_path):
+    """A wheel built after the UI carries web/dist as fewshot/web, so a non-editable install serves
+    it; built without one (or again after it is gone), it has none. Either way it has py.typed,
+    since the package and its client have type annotations."""
+    root = Path(__file__).resolve().parent.parent
+    src = tmp_path / "src"
+    src.mkdir()
+    for name in ("pyproject.toml", "setup.py", "MANIFEST.in", "README.md"):
+        shutil.copy(root / name, src / name)
+    shutil.copytree(root / "fewshot", src / "fewshot", ignore=shutil.ignore_patterns("__pycache__", "web"))
+    (src / "web" / "dist" / "assets").mkdir(parents=True)
+    (src / "web" / "dist" / "index.html").write_text("<html/>")
+    (src / "web" / "dist" / "assets" / "app.js").write_text("")
+    names = _wheel_files(src, tmp_path / "out")
+    assert {"fewshot/py.typed", "fewshot/api.py", "fewshot/web/index.html", "fewshot/web/assets/app.js"} <= names
+    shutil.rmtree(src / "web")
+    names = _wheel_files(src, tmp_path / "out")  # the same build folder, as setuptools reuses it
+    assert "fewshot/py.typed" in names
+    assert not [n for n in names if n.startswith("fewshot/web/")]
+
+
+# ---- docker-compose and the deployment docs --------------------------------
+def test_compose_passes_on_every_documented_server_setting():
+    """docker-compose.yml passes on each setting docs/deploying.md lists, empty when unset, which
+    the server reads as its default (FEWSHOT_ALLOW_NO_TOKEN aside: compose requires a token)."""
+    root = Path(__file__).resolve().parent.parent
+    documented = re.findall(r"^\| `(FEWSHOT_[A-Z_]+)` \|", (root / "docs" / "deploying.md").read_text(), re.M)
+    assert len(documented) == 10
+    compose = (root / "docker-compose.yml").read_text()
+    for var in set(documented) - {"FEWSHOT_TOKEN", "FEWSHOT_ALLOW_NO_TOKEN"}:
+        assert re.search(rf"^      {var}: \$\{{{var}:-\}}", compose, re.M), var
+    assert "FEWSHOT_TOKEN: ${FEWSHOT_TOKEN:?" in compose
+    assert "      FEWSHOT_HOME" not in compose  # the image sets it to /data
+    assert ServerSettings.from_env(dict.fromkeys(documented, ""), host="0.0.0.0") == ServerSettings.from_env(
+        {}, host="0.0.0.0")
+
+
+def test_nginx_sample_passes_the_port_on():
+    """The nginx sample sends the browser's Host with its port ($http_host; $host drops it), which
+    the cross-site check compares with the Origin, as its refusal says."""
+    root = Path(__file__).resolve().parent.parent
+    sample = (root / "docs" / "deploying.md").read_text().split("```nginx", 1)[1].split("```", 1)[0]
+    assert re.findall(r"proxy_set_header Host (\S+);", sample) == ["$http_host"]
+    assert "proxy_http_version 1.1;" in sample  # else nginx buffers a chunked upload despite request buffering off
+    assert "nginx: proxy_set_header Host $http_host" in (root / "fewshot" / "guard.py").read_text()

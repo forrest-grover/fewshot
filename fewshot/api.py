@@ -3,7 +3,7 @@
 ``create_app(settings)`` builds the server for one ``ServerSettings`` (see
 ``fewshot.server_settings`` for each setting and its environment variable); ``fewshot serve`` uses
 it. ``uvicorn fewshot.api:app`` gets the same server, built from the environment when ``app`` is
-first used. The built web UI (web/dist) is served at / when present.
+first used. The built web UI (see ``ui_dir``) is served at / when present.
 
 Requests are answered from two pools of threads: cheap ones (task details, edits) from
 Starlette's, and heavy ones (predictions, evaluations, uploads, imports, exports, thumbnails,
@@ -156,7 +156,7 @@ def create_app(settings: ServerSettings | None = None, workspace: Workspace | No
     amend_openapi(app)
     # Added last, so it runs first.
     app.add_middleware(LimitBody, limit=functools.partial(body_limit, server.settings.max_request_bytes))
-    mount_ui(app, Path(__file__).resolve().parent.parent / "web" / "dist")
+    mount_ui(app, ui_dir())
     return app
 
 
@@ -929,6 +929,13 @@ def cancel_job(srv: Srv, jid: str) -> Response:
 
 
 # ---- web UI -------------------------------------------------------------
+def ui_dir() -> Path:
+    """Where the built web UI is: fewshot/web in a wheel built after the UI (see setup.py), else
+    web/dist beside the package, as in a source checkout or an editable install. It may not exist."""
+    package = Path(__file__).resolve().parent
+    return package / "web" if (package / "web" / "index.html").is_file() else package.parent / "web" / "dist"
+
+
 def mount_ui(application: FastAPI, dist: Path) -> None:
     """Serve the built single-page app in ``dist`` at / (no-op if it hasn't been built)."""
     if not dist.is_dir():

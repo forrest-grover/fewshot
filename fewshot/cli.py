@@ -64,7 +64,8 @@ Exit status: 0 done; 1 failed, or failed for some inputs (each is reported);
 -q, --debug, --device and --root go before or after the command's name;
 every command takes -h. More: {DOCS}"""
 
-app = command_group("Few-shot image classification from a handful of labelled examples per class.\n\n"
+app = command_group("Few-shot classification of images and sounds from a handful of labelled examples per "
+                    "class.\n\n"
                     "A workspace holds tasks; a task holds classes, labelled example images, an inbox of "
                     "unlabelled ones and its settings. Start with `fewshot create NAME`, then `fewshot import` "
                     "or `fewshot add`, then `fewshot eval` and `fewshot predict`.", epilog=ROOT_EPILOG)

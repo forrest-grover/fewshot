@@ -268,7 +268,7 @@ def test_cross_site_check_behind_a_proxy_that_rewrites_host(tmp_path):
     assert r.status_code == 403
     assert r.json()["detail"] == ("Cross-site request refused: its Origin 'https://fewshot.example.com' doesn't "
                                   "match the Host '127.0.0.1:8000'. Behind a reverse proxy, pass the browser's "
-                                  "Host header on (nginx: proxy_set_header Host $host).")
+                                  "Host header on (nginx: proxy_set_header Host $http_host).")
     forwarded = {**page, "X-Forwarded-Host": "fewshot.example.com"}
     assert c.post("/api/tasks", json=body, headers=forwarded).status_code == 201
     evil = {**forwarded, "Origin": "https://evil.example"}

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fewshot"
 version = "0.1.0"
-description = "Embedding-based few-shot image classification: library, CLI, REST API and web UI"
+description = "Embedding-based few-shot classification of images and sounds: library, CLI, REST API and web UI"
 requires-python = ">=3.12"  # what CI, Docker and constraints.txt use
 dependencies = [
     "torch",
@@ -33,6 +33,9 @@ fewshot = "fewshot.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["fewshot*"]
+
+[tool.setuptools.package-data]
+fewshot = ["py.typed"]  # the package is typed (PEP 561); setup.py adds the built web UI
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,2 @@
+# The built web UI, so that a wheel built from the sdist carries it too (see setup.py).
+graft web/dist
