@@ -296,7 +296,7 @@ def test_same_lazy_pil_image_decoded_more_than_once():
     for _ in range(3):
         im = Image.open(io.BytesIO(buf.getvalue()))
         errors: dict[int, str] = {}
-        out = pipeline._decode([(i, None, im) for i in range(8)], errors)  # pylint: disable=protected-access
+        out = pipeline._decode([(i, None, im) for i in range(8)], errors, ColorEmbedder())  # pylint: disable=protected-access
         assert not errors
         assert all(np.array_equal(np.asarray(r), ref) for _, _, r in out)
 

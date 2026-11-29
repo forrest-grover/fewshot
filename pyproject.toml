@@ -24,8 +24,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "httpx", "pytest-cov", "coverage", "pylint", "ruff", "mypy", "packaging"]  # packaging: scripts/freeze_constraints.py
+dev = ["pytest", "httpx", "pytest-cov", "coverage", "pylint", "ruff", "mypy", "packaging", "av"]  # packaging: scripts/freeze_constraints.py; av: the audio tests
 siglip = ["transformers"]  # tokenizer of the SigLIP 2 preset
+audio = ["transformers", "av"]  # the audio presets (CLAP, Whisper) and decoding audio files
 
 [project.scripts]
 fewshot = "fewshot.__main__:main"

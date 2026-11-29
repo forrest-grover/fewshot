@@ -23,6 +23,7 @@ from .cli_common import (
     command_group,
     echo_json,
     error_text,
+    every,
     examples,
     expand,
     fail,
@@ -33,6 +34,7 @@ from .cli_common import (
     outcome,
     progress,
     say,
+    things,
     usage,
 )
 from .cli_common import FLAGS as _FLAGS
@@ -71,14 +73,15 @@ def add(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # 
     except ValueError as e:
         fail(str(e))
     new = check_new_class(t, label, new_class)
-    o = _add_files(t, label, expand(paths))
+    o = _add_files(t, label, expand(paths, t.media))
     if new and o.added:
         say(f"Created class {label} in {name}")
     if o.added:
         skipped = f", skipped {o.skipped} already in {label}" if o.skipped else ""
         say(f"Added {o.added} to {label}{moved_text(o.moved)}{skipped}; {name} now has "
             f"{len(t.config.examples)} examples")
-    finish_adding(o, strict, f"Nothing new: all {o.skipped} images are already examples of {label} in {name}")
+    finish_adding(o, strict, f"Nothing new: {every(t.media, o.skipped)} already an example of {label} in {name}",
+                  media=t.media)
 
 
 @commands.command("import", rich_help_panel="Labelling", epilog=examples(
@@ -113,7 +116,7 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
     if not folder.is_dir():
         fail(f"Not a directory: {folder}")
     before, classes = len(t.config.examples), t.class_names()
-    _FLAGS.interrupt_note = f"images stored before it are kept (`fewshot undo {name}` takes them back)"
+    _FLAGS.interrupt_note = f"{things(t.media)} stored before it are kept (`fewshot undo {name}` takes them back)"
     try:  # folders whose names read as the same class are refused (see ``class_folders``)
         if not new_class:
             _check_folder_names(t, folder, shots)
@@ -122,24 +125,25 @@ def import_dir(  # pylint: disable=too-many-arguments,too-many-positional-argume
     except ValueError as e:
         fail_on(e, name)
     if o.added == 0 and o.failed == 0 and o.skipped == 0:
-        fail(f"No images were imported; expected {folder}/<class>/<image>")
+        fail(f"No {things(t.media)} were imported; expected {folder}/<class>/<{things(t.media).split()[-1][:-1]}>")
     if created := [c for c in t.class_names() if c not in classes]:
         shown = ", ".join(created[:10]) + (f" and {len(created) - 10} more" if len(created) > 10 else "")
         say(f"Created {len(created)} {'class' if len(created) == 1 else 'classes'} in {name}: {shown}")
     if o.added:
         skipped = f", skipped {o.skipped} already in the task" if o.skipped else ""
-        say(f"Imported {o.added} images into {name}{moved_text(o.moved)}{skipped}; {name} now has "
+        say(f"Imported {things(t.media, o.added)} into {name}{moved_text(o.moved)}{skipped}; {name} now has "
             f"{len(t.config.examples)} examples in {len(t.config.classes)} classes")
         if before == 0:
-            say(f"Next: `fewshot eval {name}` to measure accuracy, or `fewshot predict {name} IMAGE...`")
-    finish_adding(o, strict, f"Nothing new: all {o.skipped} images are already in {name}", "imported")
+            say(f"Next: `fewshot eval {name}` to measure accuracy, or `fewshot predict {name} FILE...`")
+    finish_adding(o, strict, f"Nothing new: {every(t.media, o.skipped)} already in {name}", "imported",
+                  t.media)
 
 
 def _check_folder_names(t: Task, folder: Path, shots: int | None) -> None:
     """Refuse an import whose new classes include names close to an existing class's (likely
     typos), or that an older version read as an existing class (see ``_old_reading``)."""
     names = t.class_names()
-    folders = {f: files[0].parent.name for f, files in class_folders(folder, shots).items() if f not in names}
+    folders = {f: files[0].parent.name for f, files in class_folders(folder, shots, t.media).items() if f not in names}
     if old := [(f, c) for f, d in folders.items() if (c := _old_reading(d)) != f and c in names]:
         pairs = ", ".join(f"{f!r} (read as {c!r} by an older version)" for f, c in old)
         renames = "; ".join(f"`fewshot class rename {shlex.quote(t.name)} {shlex.quote(c)} {shlex.quote(f)}`"

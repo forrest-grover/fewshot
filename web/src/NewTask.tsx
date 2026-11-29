@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { api, type ModelInfo, type TaskDetail } from "./api";
+import { EmbedderOptions } from "./ui";
 
 /** The form for a new task, and importing one from a zip. */
 export default function NewTask({ models, run, onCreated }: {
@@ -31,7 +32,7 @@ export default function NewTask({ models, run, onCreated }: {
       <label>
         <span>Embedder</span>
         <select value={spec} onChange={(e) => { setEmbedder(e.target.value); }}>
-          {models?.embedders.map((m) => <option key={m.spec} value={m.spec}>{m.label}</option>)}
+          <EmbedderOptions presets={models?.embedders ?? []} />
         </select>
         <small className="muted">{models?.embedders.find((m) => m.spec === spec)?.notes}</small>
       </label>

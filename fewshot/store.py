@@ -58,10 +58,11 @@ from .fsutil import fsync_dir as _fsync_dir
 from .fsutil import mkstemp as _mkstemp
 from .fsutil import stamp as _stamp
 from .history import TaskHistory
-from .images import image_ext, image_id
+from .images import image_id
 from .inbox import TaskInbox, chunked, listed, plural
+from .media import media_ext
 from .models import MAX_NOTE, ClassDef, Example, TaskConfig, _copy_config, _now, _read_config
-from .settings import THRESHOLDS, check_settings, for_new_embedder, for_new_scoring
+from .settings import THRESHOLDS, check_media_switch, check_settings, for_new_embedder, for_new_scoring
 from .text import check_class_name, check_description, check_tag, check_template, closest, fill_template, prompts
 
 log = logging.getLogger(__name__)
@@ -113,11 +114,11 @@ class _NewImage(NamedTuple):
     source: str
 
 
-def _check_item(data: bytes, label: str, source: str) -> _NewImage | ValueError:
-    """Validate one image to add (decoding it) and its label; the error instead of raising it."""
+def _check_item(data: bytes, label: str, source: str, media: str) -> _NewImage | ValueError:
+    """Validate one image (or audio file) to add, decoding it, and its label; the error instead of raising it."""
     try:
         label = check_class_name(label)
-        ext = image_ext(data)
+        ext = media_ext(data, media)
     except ValueError as e:
         return e
     return _NewImage(data, image_id(data), ext, label, source)
@@ -413,6 +414,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
             check_settings(new)
             if new.embedder != self.config.embedder:
                 self.embedder_ok(new.embedder)
+                check_media_switch(self.config, new)
             if all(getattr(new, k) == getattr(self.config, k) for k in kw):
                 return []
             cleared = for_new_embedder(self.config, keep=kw) if new.embedder != self.config.embedder else []
@@ -566,7 +568,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
     def _add_batch(self, batch: list[tuple[bytes, str, str]], group: tuple[str, str]) -> list[Example | ValueError]:
         """Add one chunk (saving unless every item failed), in undo group ``group`` (see
         ``_save_in_group``), so one undo takes back the whole call or group."""
-        checked = [_check_item(*item) for item in batch]  # decoding happens here, before locking
+        checked = [_check_item(*item, self.media) for item in batch]  # decoding happens here, before locking
         out: list[Example | ValueError] = []
         created: list[str] = []
         changed: list[str] = []  # the label of each image added or moved (not one there already)
@@ -613,7 +615,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
         Raises ``ValueError`` for the first image that can't be read (after adding the others).
         """
         folder = Path(folder)
-        files = [(f, label) for label, fs in class_folders(folder, shots).items() for f in fs]
+        files = [(f, label) for label, fs in class_folders(folder, shots, self.media).items() for f in fs]
         results = self.add_examples((read_or_empty(f), label, readable_name(f.name)) for f, label in files)
         for (f, _), r in zip(files, results, strict=True):
             if isinstance(r, ValueError):
@@ -769,6 +771,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many
             "warnings": self.warnings(counts),
             "name": self.name,
             "embedder": self.config.embedder,
+            "media": self.media,
             "classifier": self.config.classifier,
             "n_classes": len(self.config.classes),
             "n_examples": len(self.config.examples),

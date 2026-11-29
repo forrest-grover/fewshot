@@ -14,7 +14,8 @@ from typing import IO, Any
 from pydantic import ValidationError
 
 from .embedders import check_embedder
-from .images import image_ext, image_id
+from .images import image_id
+from .media import AUDIO_EXTS, media_ext
 from .models import ClassDef, TaskConfig
 from .settings import check_settings, for_new_embedder
 from .store import Task, Workspace
@@ -184,19 +185,21 @@ def _read_member(z: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int | None = 
 
 
 def _check_member(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
-    """``ValueError`` unless the member is an image whose content hashes to the id in its name and
-    whose extension matches its real format."""
+    """``ValueError`` unless the member is an image (or audio file) whose content hashes to the id
+    in its name and whose extension matches its real format."""
     data = _read_member(z, info)
     filename = info.filename
     name = filename.rsplit("/", 1)[-1]
     if not image_id(data).startswith(name.split(".", 1)[0]):
         raise ValueError(f"Not a valid task export: {filename} doesn't match its id")
+    media = "audio" if "." + name.rsplit(".", 1)[-1].lower() in AUDIO_EXTS else "image"
     try:
-        ext = image_ext(data)
+        ext = media_ext(data, media)
     except ValueError as e:
         raise ValueError(f"Not a valid task export: {filename}: {e}") from None
     if not name.endswith("." + ext):
-        raise ValueError(f"Not a valid task export: {filename} is really a .{ext} image")
+        kind = "file" if media == "audio" else "image"
+        raise ValueError(f"Not a valid task export: {filename} is really a .{ext} {kind}")
 
 
 def _check_unpacked(images: list[zipfile.ZipInfo]) -> None:

@@ -39,6 +39,7 @@ class TaskSummary(TypedDict):
 
     name: str
     embedder: str
+    media: str  # "image" or "audio": what the task holds
     classifier: str
     n_classes: int
     n_examples: int
@@ -85,6 +86,7 @@ class TaskDetail(TypedDict):
 
     name: str
     embedder: str
+    media: str  # "image" or "audio": what the task holds
     supports_text: bool
     classifier: str
     classifier_params: dict[str, Any]

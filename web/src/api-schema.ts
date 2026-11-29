@@ -527,8 +527,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get an example's image or thumbnail
-         * @description Serve an example's image file, or with ``size`` a JPEG scaled down to fit in that many pixels.
+         * Get an example's image or thumbnail, or its audio file
+         * @description Serve an example's image file, or with ``size`` a JPEG scaled down to fit in that many pixels;
+         *     an audio example's file either way.
          */
         get: operations["example_image"];
         put?: never;
@@ -1083,6 +1084,11 @@ export interface components {
         EmbedderOut: {
             /** Label */
             label: string;
+            /**
+             * Media
+             * @enum {string}
+             */
+            media: "image" | "audio";
             /** Notes */
             notes: string;
             /** Spec */
@@ -1626,6 +1632,11 @@ export interface components {
             flip: boolean;
             /** Inbox Count */
             inbox_count: number;
+            /**
+             * Media
+             * @enum {string}
+             */
+            media: "image" | "audio";
             /** Name */
             name: string;
             /** Names As Text */
@@ -1677,6 +1688,11 @@ export interface components {
             flip: boolean;
             /** Inbox Count */
             inbox_count: number;
+            /**
+             * Media
+             * @enum {string}
+             */
+            media: "image" | "audio";
             /** Name */
             name: string;
             /** Names As Text */
@@ -1761,6 +1777,11 @@ export interface components {
             /** Embedder */
             embedder: string;
             last_evaluation: components["schemas"]["LastEvaluation"] | null;
+            /**
+             * Media
+             * @enum {string}
+             */
+            media: "image" | "audio";
             /** N Classes */
             n_classes: number;
             /** N Examples */
@@ -5341,13 +5362,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The image file as stored (image/*, or application/octet-stream for a type not served as an image), or with size a JPEG thumbnail */
+            /** @description The image file as stored (image/*, or application/octet-stream for a type not served as an image), or with size a JPEG thumbnail; for an audio task the audio file as stored (audio/*), with or without size */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/octet-stream": string;
+                    "audio/*": string;
                     "image/*": string;
                 };
             };

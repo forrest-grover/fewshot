@@ -23,11 +23,11 @@ from .classifiers import (
     temper,
     top_k,
 )
-from .embedders import preset_label, spec_supports_text
+from .embedders import preset_label, spec_media, spec_supports_text
 from .exceptions import http_status, message
 from .folders import class_folders
 from .models import TaskConfig, _now, check_evaluable
-from .pipeline import NAME_TEMPLATE, Pipeline, new_classifier
+from .pipeline import Pipeline, name_template, new_classifier
 from .store import Task
 from .text import fill_template
 
@@ -449,12 +449,23 @@ def compare_embedders(pipe: Pipeline, task: Task, embedders: Sequence[str], fold
             if progress:
                 progress(f"{n}/{len(specs)} {stage}", done, total)
 
-        cfg = base.model_copy(update={"embedder": spec, "temperature": None})
-        results.append(_compare_one(partial(evaluate_task, pipe, task, folds, seed, step, cfg=cfg), spec))
+        cfg = base.model_copy(update={"embedder": spec, "temperature": None,
+                                      "flip": base.flip and spec_media(spec) == "image"})  # mirror images: images only
+        results.append(_compare_one(partial(_evaluate_as, pipe, task, folds, seed, step, cfg), spec))
     scored = [r for r in results if r.get("accuracy") is not None]
     best = max(scored, key=lambda r: (r["accuracy"], r["macro_f1"] or 0.0), default=None)
     return {"revision": base.revision, "current": base.embedder, "n_examples": len(base.examples),
             "results": results, "best": best["embedder"] if best else None}
+
+
+def _evaluate_as(pipe: Pipeline, task: Task, folds: int | None, seed: int, step: Callable[[str, int, int], None],  # pylint: disable=too-many-arguments,too-many-positional-arguments
+                 cfg: TaskConfig) -> dict[str, Any]:
+    """``evaluate_task`` with ``cfg``, refused (``ValueError``) for an embedder of the other kind
+    of file, which couldn't read the task's examples."""
+    held, media = spec_media(task.config.embedder), spec_media(cfg.embedder)
+    if media != held:
+        raise ValueError(f"It embeds {media}, and the task holds {'images' if held == 'image' else 'audio files'}")
+    return evaluate_task(pipe, task, folds, seed, step, cfg=cfg)
 
 
 def _compare_one(run: Callable[[], dict[str, Any]], spec: str) -> dict[str, Any]:
@@ -476,10 +487,10 @@ def _compare_one(run: Callable[[], dict[str, Any]], spec: str) -> dict[str, Any]
             "seconds": round(time.perf_counter() - start, 2), "method": r["method"]}
 
 
-def load_folder_dataset(folder: Path) -> dict[str, list[Path]]:
-    """Map each subfolder name of ``folder`` to its sorted image files; empty classes, and hidden
-    or system folders such as ``__MACOSX``, are skipped (as ``fewshot import`` does)."""
-    return class_folders(folder)
+def load_folder_dataset(folder: Path, media: str = "image") -> dict[str, list[Path]]:
+    """Map each subfolder name of ``folder`` to its sorted image (or audio) files; empty classes,
+    and hidden or system folders such as ``__MACOSX``, are skipped (as ``fewshot import`` does)."""
+    return class_folders(folder, media=media)
 
 
 @dataclass
@@ -508,7 +519,7 @@ class _EpisodeSampler:
         if text_template:
             T = pipe.embed_descriptions(embedder, [fill_template(text_template, c) for c in classes])
         if names:
-            N = pipe.embed_descriptions(embedder, [fill_template(NAME_TEMPLATE, c) for c in classes])
+            N = pipe.embed_descriptions(embedder, [fill_template(name_template(embedder), c) for c in classes])
         return cls(classes, [len(ds[c]) for c in classes], E, T, N)
 
     def sample(self, rng: np.random.Generator, way: int, shot: int, query: int
@@ -569,7 +580,7 @@ def benchmark(  # pylint: disable=too-many-arguments,too-many-positional-argumen
         raise ValueError(f"way must be at least 2, or 0 for every class; got {way}")
     if shot == 0 and not text_template:  # checked before embedding the whole dataset
         raise ValueError("shot=0 (zero-shot) needs a text_template such as 'a photo of a {}'")
-    found = load_folder_dataset(folder)
+    found = load_folder_dataset(folder, spec_media(embedder))
     ds = {c: fs for c, fs in found.items() if len(fs) > shot}  # at least one image to classify
     way = way or len(ds)  # 0: every class with enough images
     if len(ds) < max(way, 2):

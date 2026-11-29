@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from fewshot.embedders import DEFAULT_SPEC, PRESETS, EmbedderInfo, get_embedder
-from tests.conftest import BLUE, RED
+from tests.conftest import BLUE, HIGH, LOW, RED, tone
 
 pytestmark = pytest.mark.model
 
@@ -25,7 +25,11 @@ def test_the_default_is_a_preset():
     assert DEFAULT_SPEC in {p.spec for p in PRESETS}
 
 
-@pytest.mark.parametrize("preset", PRESETS, ids=[p.spec for p in PRESETS])
+IMAGE_PRESETS = [p for p in PRESETS if p.media == "image"]
+AUDIO_PRESETS = [p for p in PRESETS if p.media == "audio"]
+
+
+@pytest.mark.parametrize("preset", IMAGE_PRESETS, ids=[p.spec for p in IMAGE_PRESETS])
 def test_every_preset_embeds_images_and_texts(preset: EmbedderInfo):
     """Each preset loads and embeds images (and texts, if it supports them) as unit-length
     float32 rows of its size. Text models put a red image nearer "red" than "blue"; image-only
@@ -42,3 +46,23 @@ def test_every_preset_embeds_images_and_texts(preset: EmbedderInfo):
         sims = images[:2] @ texts.T
         assert sims[0, 0] > sims[0, 1]
         assert sims[1, 1] > sims[1, 0]
+
+
+@pytest.mark.parametrize("preset", AUDIO_PRESETS, ids=[p.spec for p in AUDIO_PRESETS])
+def test_every_audio_preset_embeds_sounds_and_texts(preset: EmbedderInfo):
+    """Each audio preset loads and embeds clips (and texts, if it supports them) as unit-length
+    float32 rows: a low tone is nearer another low tone than a high one, a clip longer than one
+    window embeds too, and a text model puts a tone nearer "a beep" than "a dog barking"."""
+    emb = get_embedder(preset.spec)
+    rate = emb.sample_rate  # type: ignore[attr-defined]
+    clips = [tone(LOW, 2, rate=rate), tone(HIGH, 2, seed=1, rate=rate), tone(LOW, 2, seed=2, rate=rate),
+             tone(LOW, 35, seed=3, rate=rate)]
+    v = emb.embed_audio(clips)  # type: ignore[attr-defined]
+    _unit_rows(v, 4, emb.dim)
+    assert v[0] @ v[2] > v[0] @ v[1]
+    assert emb.supports_text == preset.supports_text
+    if preset.supports_text:
+        texts = emb.embed_texts(["the sound of an electronic beep", "the sound of a dog barking"])
+        _unit_rows(texts, 2, emb.dim)
+        sims = v[:1] @ texts.T
+        assert sims[0, 0] > sims[0, 1]

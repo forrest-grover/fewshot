@@ -6,6 +6,7 @@ from collections.abc import Collection
 from typing import TYPE_CHECKING
 
 from .classifiers import check_params
+from .embedders import spec_media
 
 if TYPE_CHECKING:
     from .models import TaskConfig
@@ -43,8 +44,20 @@ def for_new_scoring(cfg: TaskConfig, new: TaskConfig, keep: Collection[str] = ()
     return ["temperature"]
 
 
+def check_media_switch(cfg: TaskConfig, new: TaskConfig) -> None:
+    """Raise ``ValueError`` if ``new``'s embedder takes other files than ``cfg``'s (audio, not
+    images) while the task has examples or inbox items, which it couldn't embed."""
+    old, media = spec_media(cfg.embedder), spec_media(new.embedder)
+    if old != media and (cfg.examples or cfg.inbox):
+        held = "images" if old == "image" else "audio files"
+        raise ValueError(f"{new.embedder} embeds {media}, and the task holds {held}: "
+                         f"choose an {old} embedder, or make a new task for {media}")
+
+
 def check_settings(cfg: TaskConfig) -> None:
     """Raise ``ValueError`` unless ``cfg``'s classifier settings and thresholds are usable."""
+    if cfg.flip and spec_media(cfg.embedder) == "audio":
+        raise ValueError("flip (averaging each image with its mirror image) is for images, not audio")
     for key in ("reject_below", "reject_below_zero_shot"):
         v = getattr(cfg, key)
         if v is not None and not -1.0 <= v <= 1.0:

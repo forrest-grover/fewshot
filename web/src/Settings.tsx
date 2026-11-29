@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { api, type ModelInfo, type TaskDetail } from "./api";
 import { afterSave, formOf, pickClassifier, settingsPatch, type Edits, type SettingsForm } from "./settingsForm";
+import { things } from "./format";
+import { EmbedderOptions } from "./ui";
 
 interface Props {
   task: TaskDetail; models: ModelInfo | null; setTask: (t: TaskDetail) => void;
@@ -11,7 +13,7 @@ interface Props {
 }
 
 const PARAMS: Record<string, { key: string; label: string; help: string; def: number }[]> = {
-  prototype: [{ key: "scale", label: "Scale", help: "Sharpness of image-similarity scores (default 30)", def: 30 }],
+  prototype: [{ key: "scale", label: "Scale", help: "Sharpness of similarity scores (default 30)", def: 30 }],
   knn: [
     { key: "k", label: "k", help: "Neighbours that vote (default 5)", def: 5 },
     { key: "scale", label: "Scale", help: "Sharpness of neighbour weights (default 30)", def: 30 },
@@ -38,14 +40,20 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
   const edit = (e: Edits) => { setEdits((old) => ({ ...old, ...e })); };
   const { embedder, classifier, params, textWeight, reject, rejectZero, flip, names, temperature } = form;
 
-  const presets = models?.embedders ?? [];
+  // A task holding files keeps to embedders of their kind (the server refuses the other kind).
+  const held = task.examples.length > 0 || task.inbox_count > 0;
+  const presets = (models?.embedders ?? []).filter((p) => !held || p.media === task.media);
   const isPreset = presets.some((p) => p.spec === embedder);
   // The server knows about custom registered embedders; fall back to the spec prefix for a typed-in spec.
   const supportsText = embedder === task.embedder
     ? task.supports_text
-    : presets.find((p) => p.spec === embedder)?.supports_text ?? embedder.startsWith("openclip:");
+    : presets.find((p) => p.spec === embedder)?.supports_text ?? /^(openclip|clap):/.test(embedder);
+  const audio = embedder === task.embedder ? task.media === "audio"
+    : presets.find((p) => p.spec === embedder)?.media === "audio" || /^(clap|ast):/.test(embedder);
 
-  const { patch, problems } = settingsPatch(task, form);
+  const { patch: asked, problems } = settingsPatch(task, form);
+  // Mirror-image averaging is for images: an audio embedder turns it off (its box is hidden).
+  const patch = audio && task.flip ? { ...asked, flip: false } : asked;
   const dirty = Object.keys(patch).length > 0;
 
   const save = async () => {
@@ -64,11 +72,11 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
       <label>
         <span>Embedder</span>
         <select value={isPreset ? embedder : "__custom"} onChange={(e) => { edit({ embedder: e.target.value === "__custom" ? "" : e.target.value }); }}>
-          {presets.map((p) => <option key={p.spec} value={p.spec}>{p.label}</option>)}
+          <EmbedderOptions presets={presets} />
           <option value="__custom">Custom spec…</option>
         </select>
         {!isPreset && <input value={embedder} onChange={(e) => { edit({ embedder: e.target.value }); }} placeholder="openclip:ViT-B-16@laion2b_s34b_b88k or timm:<model>" />}
-        <small className="muted">{presets.find((p) => p.spec === embedder)?.notes ?? "Any open_clip (openclip:<arch>@<pretrained>) or timm (timm:<model>) model."}</small>
+        <small className="muted">{presets.find((p) => p.spec === embedder)?.notes ?? "Any open_clip (openclip:<arch>@<pretrained>) or timm (timm:<model>) model, or for audio a CLAP (clap:<repo>) or AST (ast:<repo>) model."}</small>
       </label>
 
       <label>
@@ -96,7 +104,7 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
         <input type="range" min={0} max={3} step={0.05} value={textWeight} disabled={!supportsText}
           onChange={(e) => { edit({ textWeight: Number(e.target.value) }); }} />
         <small className="muted">{supportsText
-          ? "Weight of class descriptions against example images. 0 ignores them."
+          ? "Weight of class descriptions against the examples. 0 ignores them."
           : "This embedder doesn't read text."}</small>
       </label>
 
@@ -104,7 +112,7 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
         <span>Reject below similarity</span>
         <input type="text" inputMode="decimal" value={reject} placeholder="off" onChange={(e) => { edit({ reject: e.target.value }); }} />
         <small className="muted">
-          Images below this are labelled unknown. Evaluate suggests a value.
+          Anything below this is labelled unknown. Evaluate suggests a value.
           {task.classes.some((c) => c.reject_below !== null) && (
             <> Overridden for {task.classes
               .filter((c) => c.reject_below !== null).map((c) => `${c.name} ${String(c.reject_below)}`).join(", ")}.</>
@@ -116,7 +124,7 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
         <span>Reject below similarity, zero-shot</span>
         <input type="text" inputMode="decimal" value={rejectZero} placeholder="off" disabled={!supportsText}
           onChange={(e) => { edit({ rejectZero: e.target.value }); }} />
-        <small className="muted">For classes with a description and no images. Usually around 0.2.</small>
+        <small className="muted">For classes with a description and no examples. Usually around 0.2.</small>
       </label>
 
       <label>
@@ -125,11 +133,13 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
         <small className="muted">Rescales confidence without changing predictions. Evaluate suggests a value.</small>
       </label>
 
-      <label className="check">
-        <input type="checkbox" checked={flip} onChange={(e) => { edit({ flip: e.target.checked }); }} />
-        <span>Average each image with its mirror image</span>
-        <small className="muted check-help">Slightly more accurate for most photos. Embedding takes twice as long.</small>
-      </label>
+      {!audio && (
+        <label className="check">
+          <input type="checkbox" checked={flip} onChange={(e) => { edit({ flip: e.target.checked }); }} />
+          <span>Average each image with its mirror image</span>
+          <small className="muted check-help">Slightly more accurate for most photos. Embedding takes twice as long.</small>
+        </label>
+      )}
 
       {supportsText && (
         <label className="check">
@@ -183,7 +193,7 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
       <hr />
       <div className="row">
         <button className="danger" onClick={() => {
-          if (confirm(`Delete task "${task.name}" and all ${String(task.examples.length)} images? This cannot be undone.`)) {
+          if (confirm(`Delete task "${task.name}" and all ${things(task.media, task.examples.length)}? This cannot be undone.`)) {
             void run(api.deleteTask(task.name).then(() => true)).then((ok) => { if (ok) onDeleted(); });
           }
         }}>Delete task</button>

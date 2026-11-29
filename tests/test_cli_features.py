@@ -316,7 +316,7 @@ def test_a_class_named_before_names_were_read_as_windows_1252_is_renamed_not_dup
     assert f"`fewshot class rename {task} 'caf\ufffd' 'café'`" in " ".join(r.output.split()), r.output
     assert run("class", "rename", task, "caf\ufffd", "café").exit_code == 0  # as it says
     r = run("import", task, folder)
-    assert (r.exit_code, "Imported 1 images" in r.output) == (0, True), r.output
+    assert (r.exit_code, "Imported 1 image " in r.output) == (0, True), r.output
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="APFS refuses names that aren't UTF-8")

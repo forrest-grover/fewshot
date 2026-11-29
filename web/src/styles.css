@@ -1403,3 +1403,88 @@ label.inline {
 .icon {
   display: block;
 }
+
+/* ---- audio: a play button (and the file's name) where an image would be ---- */
+.audio-clip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.audio-clip .play {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
+}
+
+.audio-clip .play[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.audio-name {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The size of the image tile it stands in for, so a class of sounds lays out like one of images. */
+.audio-tile {
+  width: 120px;
+  height: 120px;
+  border-radius: 6px;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+
+.thumb.wide .audio-tile {
+  width: 200px;
+}
+
+.inbox-audio {
+  width: 100%;
+  aspect-ratio: 2;
+  border-radius: 6px;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+
+.audio-preview {
+  width: 110px;
+  height: 110px;
+  border-radius: 6px;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.evidence .evidence-audio {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+}
+
+.lightbox-audio {
+  width: min(560px, 100%);
+  margin: 24px auto;
+}

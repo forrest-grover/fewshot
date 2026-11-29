@@ -199,6 +199,7 @@ def task_detail(t: Task) -> dict[str, Any]:
     return {
         "name": c.name,
         "embedder": c.embedder,
+        "media": t.media,
         "supports_text": spec_supports_text(c.embedder),
         "classifier": c.classifier,
         "classifier_params": c.classifier_params,

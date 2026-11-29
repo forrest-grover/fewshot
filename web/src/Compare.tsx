@@ -19,7 +19,8 @@ export default function Compare({ task, models, setTask, run, state, setState }:
   const busy = job !== null || starting;
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const label = (spec: string) => models?.embedders.find((e) => e.spec === spec)?.label ?? spec;
-  const others = (models?.embedders ?? []).filter((e) => e.spec !== task.embedder);
+  // Only models that embed what the task holds (audio, or images) can embed its examples.
+  const others = (models?.embedders ?? []).filter((e) => e.spec !== task.embedder && e.media === task.media);
   const chosen = others.map((e) => e.spec).filter((s) => picked.has(s)); // not the current model, if it was picked before
 
   const starts = useRef(new Gate()).current;
@@ -63,7 +64,7 @@ export default function Compare({ task, models, setTask, run, state, setState }:
       {job && (
         <div className="row job">
           <span>
-            {n ? `Model ${n}: ` : ""}{stage === "embedding" ? "embedding images" : stage === "evaluating" ? "cross-validating" : "starting"}
+            {n ? `Model ${n}: ` : ""}{stage === "embedding" ? "embedding" : stage === "evaluating" ? "cross-validating" : "starting"}
             {job.total ? ` ${String(job.done)} / ${String(job.total)}` : "…"}
           </span>
           <progress max={job.total || 1} value={job.total ? job.done : undefined} />

@@ -1,12 +1,13 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { api, type Example, type TaskDetail } from "./api";
-import { EXAMPLE_DRAG, filesFromDrop, isImage, usePasteImages } from "./files";
+import { EXAMPLE_DRAG, filesFromDrop, isMedia, usePasteImages } from "./files";
+import { things } from "./format";
 import { useShortcuts } from "./keys";
 import type { Uploads } from "./useUploads";
 import { THUMB_SIZE } from "./images";
 import Lightbox from "./Lightbox";
 import TagEditor, { type TagEdit } from "./TagEditor";
-import { ClassSelect, DropZone, EditIcon } from "./ui";
+import { AudioClip, ClassSelect, DropZone, EditIcon } from "./ui";
 import { progressText } from "./upload";
 
 interface Props {
@@ -122,7 +123,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
       : task.classes.length === 1 ? task.classes[0].name : null;
     if (target) void upload(target, fs);
     else fail("Point at a class to paste into it.");
-  });
+  }, task.media);
   // With examples ticked: 1-9 move them to that class, Delete removes them, Escape unticks.
   useShortcuts((e) => {
     if (!selection.length) return;
@@ -158,7 +159,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
       } else if (e.dataTransfer.types.includes("Files")) {
         e.preventDefault(); // files dropped anywhere on the card, not only on its drop zone
         void filesFromDrop(e.dataTransfer).then((fs) => {
-          const imgs = fs.filter(isImage);
+          const imgs = fs.filter((f) => isMedia(f, task.media));
           if (imgs.length) void upload(c, imgs);
         });
       }
@@ -209,7 +210,8 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
       {viewer && viewed.length > 0 && (
         <Lightbox
           items={viewed.map((e) => ({
-            url: api.imageUrl(task.name, e.id, 1024), title: `${e.label}: ${e.source || e.id.slice(0, 12)}`,
+            url: api.imageUrl(task.name, e.id, task.media === "audio" ? undefined : 1024), audio: task.media === "audio",
+            title: `${e.label}: ${e.source || e.id.slice(0, 12)}`,
             details: [`Added ${e.added.slice(0, 16).replace("T", " ")}`, e.tags.length ? `Tags: ${e.tags.join(", ")}` : "",
               e.note ? `Note: ${e.note}` : ""].filter(Boolean),
           }))}
@@ -265,7 +267,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
             title="Fill empty descriptions from the class names"
             onClick={() => {
               // Several templates, separated by "|", become several prompts per class.
-              const tpl = prompt("Description template. {} is the class name; | separates prompts.", "a photo of a {} | a close-up photo of a {}")
+              const tpl = prompt("Description template. {} is the class name; | separates prompts.", task.media === "audio" ? "the sound of {}" : "a photo of a {} | a close-up photo of a {}")
                 ?.split("|").map((x) => x.trim()).filter(Boolean).join("\n");
               if (tpl) void save(api.describe(task.name, tpl, false));
             }}
@@ -389,7 +391,8 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
             )}
             {!folded.has(c.name) && <NearViewport initially={near} items={Math.min(list.length, limit) + 2}>{() => <div className="thumbs">
               {list.slice(0, limit).map((ex) => (
-                <Thumb key={ex.id} ex={ex} task={task.name} picked={picked.has(ex.id)} classes={classNames} on={thumbActions} />
+                <Thumb key={ex.id} ex={ex} task={task.name} audio={task.media === "audio"} picked={picked.has(ex.id)}
+                  classes={classNames} on={thumbActions} />
               ))}
               {list.length > limit && (
                 <button
@@ -399,8 +402,8 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                   Show {list.length - limit} more
                 </button>
               )}
-              <DropZone compact disabled={!!up} onFiles={(fs) => { void upload(c.name, fs); }}>
-                {up ? `${up.stopping ? "Stopping" : "Uploading"} ${progressText(up)}…` : "Add images"}
+              <DropZone compact disabled={!!up} media={task.media} onFiles={(fs) => { void upload(c.name, fs); }}>
+                {up ? `${up.stopping ? "Stopping" : "Uploading"} ${progressText(up)}…` : `Add ${things(task.media)}`}
               </DropZone>
               {up && <button className="ghost small" disabled={up.stopping} onClick={up.cancel}>Cancel upload</button>}
               <span className="sr-only" role="status">{up ? `${up.stopping ? "Stopping" : "Uploading"} to ${c.name}: ${progressText(up)}` : ""}</span>
@@ -488,17 +491,25 @@ interface ThumbActions {
   annotate: (ex: Example) => void; remove: (ex: Example) => void;
 }
 
-interface ThumbProps { ex: Example; task: string; picked: boolean; classes: string[]; on: ThumbActions }
+interface ThumbProps { ex: Example; task: string; audio: boolean; picked: boolean; classes: string[]; on: ThumbActions }
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 /** Whether a thumbnail would show the same: every response brings new example objects and class
  * lists, so they are compared by what is shown, not by identity. */
-const sameThumb = (a: ThumbProps, b: ThumbProps) => a.task === b.task && a.picked === b.picked && a.on === b.on
+const sameThumb = (a: ThumbProps, b: ThumbProps) => a.task === b.task && a.audio === b.audio && a.picked === b.picked && a.on === b.on
   && a.ex.id === b.ex.id && a.ex.label === b.ex.label && a.ex.source === b.ex.source && a.ex.note === b.ex.note
   && sameList(a.ex.tags, b.ex.tags) && sameList(a.classes, b.classes);
 
-/** One example's thumbnail: tick box, image (click, Enter or Space opens it), class menu, edit
- * and delete. Memoised (see sameThumb): a class can show hundreds. */
-const Thumb = memo(function Thumb({ ex, task, picked, classes, on }: ThumbProps) {
+/** One example's thumbnail: tick box, image (click, Enter or Space opens it; for audio, a play
+ * button and the file's name), class menu, edit and delete. Memoised (see sameThumb): a class can
+ * show hundreds. */
+const Thumb = memo(function Thumb({ ex, task, audio, picked, classes, on }: ThumbProps) {
+  const name = ex.source || ex.id;
+  const title = [ex.source, ex.note].filter(Boolean).join(" · ") || undefined;
+  const opener = {
+    tabIndex: 0, role: "button", title,
+    onClick: (e: React.MouseEvent) => { on.open(ex, e.shiftKey); },
+    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); on.view(ex); } },
+  } as const;
   return (
     <figure className={`thumb ${picked ? "picked" : ""}`} draggable onDragStart={(e) => { on.dragStart(ex, e); }}>
       <label className="pick" title="Shift+click selects a range">
@@ -515,17 +526,9 @@ const Thumb = memo(function Thumb({ ex, task, picked, classes, on }: ThumbProps)
           {ex.tags.length > 0 ? ex.tags.join(", ") : "note"}
         </span>
       )}
-      <img
-        src={api.imageUrl(task, ex.id, THUMB_SIZE)}
-        title={[ex.source, ex.note].filter(Boolean).join(" · ") || undefined}
-        alt={ex.source || ex.id}
-        loading="lazy"
-        draggable={false}
-        tabIndex={0}
-        role="button"
-        onClick={(e) => { on.open(ex, e.shiftKey); }}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); on.view(ex); } }}
-      />
+      {audio
+        ? <div className="audio-tile" aria-label={name} {...opener}><AudioClip src={api.imageUrl(task, ex.id)} name={name} /></div>
+        : <img src={api.imageUrl(task, ex.id, THUMB_SIZE)} alt={name} loading="lazy" draggable={false} {...opener} />}
       <figcaption>
         <ClassSelect value={ex.label} classes={classes} aria-label="Move to class" onPick={(label) => { on.relabel(ex, label); }} />
         <button className="ghost small" aria-label="Tags and note" title="Tags and note" onClick={() => { on.annotate(ex); }}><EditIcon /></button>

@@ -33,6 +33,7 @@ from .cli_common import (
     one_format,
     progress,
     say,
+    things,
     usage,
     workspace,
     write_csv,
@@ -80,7 +81,7 @@ def predict(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     fmt = one_format(json=as_json, jsonl=as_jsonl, csv=as_csv)
     if not paths and from_file is None:
         usage("Give images to classify, or --from-file")
-    named = _expand(paths) if paths else []
+    named = _expand(paths, t.media) if paths else []
     try:
         cfg = None if revision is None else t.version(revision)
     except KeyError as e:
@@ -90,7 +91,7 @@ def predict(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     files: list[Source] = []  # every file so far (all of them for --json, else the last batch)
     collected: list[Prediction] = []
     done = failed = 0
-    sources = itertools.chain(named, _listed(from_file) if from_file is not None else [])
+    sources = itertools.chain(named, _listed(from_file, t.media) if from_file is not None else [])
     first = list(itertools.islice(sources, 1))  # waits for the first line of a list, before any progress bar
     sources = itertools.chain(first, sources)
     with progress("Classifying") as update:
@@ -109,30 +110,30 @@ def predict(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             done += len(part)
             update(done, len(named) if from_file is None else None)
     if not done:
-        fail("No images to classify")
+        fail(f"No {things(t.media)} to classify")
     if fmt == "json":
         _output_predictions(files, collected, fmt, top)
     if failed:
-        fail(f"{failed} of {done} images could not be read")
+        fail(f"{failed} of {things(t.media, done)} could not be read")
 
 
-def _listed(from_file: Path) -> Iterator[Source]:
+def _listed(from_file: Path, media: str = "image") -> Iterator[Source]:
     """The images a --from-file list names, read line by line as it arrives (``-``: stdin): URLs,
     files (a missing one too, so it gets an error row) and the images in folders."""
     if str(from_file) == "-":
         if cli_common.stdin_is_terminal():
             say("Reading image paths from stdin, one per line; Ctrl-D to finish")
-        yield from _named_in(sys.stdin)
+        yield from _named_in(sys.stdin, media)
         return
     try:
         f = from_file.open(encoding="utf-8", errors="surrogateescape")  # names that aren't UTF-8 as on disk
     except OSError as e:
         fail(f"Can't read {from_file}: {e.strerror or e}")
     with f:
-        yield from _named_in(f)
+        yield from _named_in(f, media)
 
 
-def _named_in(lines: Iterable[str]) -> Iterator[Source]:
+def _named_in(lines: Iterable[str], media: str = "image") -> Iterator[Source]:
     for raw in lines:
         line = raw.strip()
         if not line:
@@ -140,7 +141,7 @@ def _named_in(lines: Iterable[str]) -> Iterator[Source]:
         if is_url(line):
             yield line
         elif Path(line).is_dir():
-            yield from images_in(Path(line))
+            yield from images_in(Path(line), media=media)
         else:
             yield Path(line)
 
@@ -217,14 +218,14 @@ def watch(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
     if not folder.is_dir():
         fail(f"Not a directory: {folder}")
     ws = workspace(root)
-    get_task(root, name)
+    media = get_task(root, name).media
     pipe = make_pipeline(ws)
     last: dict[Path, int] = {}  # files seen in the last look, and their sizes
     done: set[Path] = set()  # with --copy, files already copied
     retry = Backoff(interval)
     try:
         while True:
-            sizes = _sizes(folder)
+            sizes = _sizes(folder, media)
             ready = [f for f, n in sizes.items() if f not in done and n > 0 and (once or last.get(f) == n)
                      and not retry.waiting(f)]
             last, done = sizes, done & sizes.keys()  # forget files that went away
@@ -274,10 +275,10 @@ class Backoff:
         self._failed = {f: v for f, v in self._failed.items() if f in present}
 
 
-def _sizes(folder: Path) -> dict[Path, int]:
-    """The images in ``folder`` and their sizes, skipping any gone since they were listed."""
+def _sizes(folder: Path, media: str = "image") -> dict[Path, int]:
+    """The images (or audio files) in ``folder`` and their sizes, skipping any gone since they were listed."""
     out = {}
-    for f in images_in(folder, recursive=False):
+    for f in images_in(folder, recursive=False, media=media):
         try:
             out[f] = f.stat().st_size
         except OSError:

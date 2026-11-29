@@ -246,10 +246,10 @@ def explained(e: Exception, task: str = "TASK") -> str:
     """The message of ``e`` with the next step to take, for the errors that have one."""
     msg = error_text(e)
     if isinstance(e, NotReady):
-        return (f"{msg}; add examples with `fewshot add {task} CLASS IMAGE...` or describe classes with "
+        return (f"{msg}; add examples with `fewshot add {task} CLASS FILE...` or describe classes with "
                 f"`fewshot class add {task} CLASS --desc ...`")
     if msg.startswith("Task has no examples"):
-        return f"{msg}; add some with `fewshot add {task} CLASS IMAGE...` or `fewshot import {task} FOLDER`"
+        return f"{msg}; add some with `fewshot add {task} CLASS FILE...` or `fewshot import {task} FOLDER`"
     if msg.startswith(MODEL_ERRORS) and "HF_HUB_OFFLINE" not in msg:
         return f"{msg}; see `fewshot models`"
     return msg
@@ -348,21 +348,22 @@ def make_pipeline(ws: Workspace) -> Pipeline:
 Source = Path | str  # an image file, or an http(s) URL
 
 
-def images_in(folder: Path, recursive: bool = True) -> list[Path]:
-    """Image files under ``folder``, sorted; hidden and system files and folders, folders and broken
-    links with image names are left out."""
-    return image_files(folder, recursive)
+def images_in(folder: Path, recursive: bool = True, media: str = "image") -> list[Path]:
+    """Image (or with ``media`` "audio", audio) files under ``folder``, sorted; hidden and system
+    files and folders, folders and broken links with such names are left out."""
+    return image_files(folder, recursive, media)
 
 
-def expand(paths: list[str]) -> list[Source]:
-    """URLs and files named on the command line plus the images inside named folders; a path that
-    doesn't exist is kept, to fail as an unreadable image does. Fails if there are no images."""
+def expand(paths: list[str], media: str = "image") -> list[Source]:
+    """URLs and files named on the command line plus the images (or audio files) inside named
+    folders; a path that doesn't exist is kept, to fail as an unreadable file does. Fails if
+    there are none."""
     out: list[Source] = []
     for arg in paths:
         p = Path(arg)
-        out += [arg] if is_url(arg) else images_in(p) if p.is_dir() else [p]
+        out += [arg] if is_url(arg) else images_in(p, media=media) if p.is_dir() else [p]
     if not out:
-        fail("No images found in " + ", ".join(paths))
+        fail(f"No {'images' if media == 'image' else 'audio files'} found in " + ", ".join(paths))
     return out
 
 
@@ -467,22 +468,35 @@ def moved_text(moved: Counter[str]) -> str:
     return f" ({moved.total()} moved: " + ", ".join(f"{n} from {c}" for c, n in sorted(moved.items())) + ")"
 
 
-def finish_adding(o: Outcome, strict: bool, nothing: str, verb: str = "added") -> None:
+def things(media: str, n: int | None = None) -> str:
+    """What a task of ``media`` holds, for messages: "images" or "audio files", or with ``n``
+    counted ("1 image", "3 audio files")."""
+    one = "image" if media == "image" else "audio file"
+    return f"{one}s" if n is None else f"{n} {one}{'' if n == 1 else 's'}"
+
+
+def every(media: str, n: int) -> str:
+    """ "the image is" or "all 3 images are" (or audio files), for "Nothing new" messages."""
+    return f"the {things(media)[:-1]} is" if n == 1 else f"all {things(media, n)} are"
+
+
+def finish_adding(o: Outcome, strict: bool, nothing: str, verb: str = "added", media: str = "image") -> None:
     """Exit as adding images should: 1 if any failed, or (with ``strict``) any were skipped; if
     nothing was added, 0 when all were there already (saying ``nothing``) and 1 otherwise."""
     if o.added == 0 and o.failed == 0:
         say(nothing)
     if o.failed:
-        fail(f"No images were {verb}" if o.added == 0 else f"Not {verb}: {o.failed} of "
-             f"{o.added + o.skipped + o.failed} images (see above)")
+        fail(f"No {things(media)} were {verb}" if o.added == 0 else f"Not {verb}: {o.failed} of "
+             f"{things(media, o.added + o.skipped + o.failed)} (see above)")
     if strict and o.skipped:
-        fail(f"Skipped {o.skipped} images that were there already (--strict)")
+        fail(f"Skipped {things(media, o.skipped)} that were there already (--strict)")
 
 
 def add_files(task: Task, label: str, files: Sequence[Source]) -> Outcome:
     """Add ``files`` (paths or URLs) as examples of ``label``, skipping unreadable images and
     printing each; returns what was done."""
-    FLAGS.interrupt_note = f"images stored before it are kept (`fewshot undo {task.name}` takes them back)"
+    undo = f"`fewshot undo {task.name}` takes them back"
+    FLAGS.interrupt_note = f"{things(task.media)} stored before it are kept ({undo})"
     with progress(f"Adding to {label}") as update:
         result = services.add_examples(task, label, blobs(files, update), new_class=True)  # callers check the name
     return outcome(result)

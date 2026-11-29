@@ -217,7 +217,7 @@ def test_watch_survives_files_that_vanish(run, task, tmp_path, monkeypatch):
     (inbox / "b.png").write_bytes(png(BLUE, seed=9))
     real_move = shutil.move
     monkeypatch.setattr("fewshot.cli_predict.images_in",
-                        lambda folder, recursive: [folder / "gone.png", *images_in(folder, recursive)])
+                        lambda folder, recursive, media="image": [folder / "gone.png", *images_in(folder, recursive)])
 
     def move(src, dest):
         if src.endswith("b.png"):
@@ -296,8 +296,8 @@ def test_from_file_is_read_as_it_arrives(run, tmp_path, monkeypatch):
     order = []
     real = cli_predict._named_in  # pylint: disable=protected-access
 
-    def lines(src):
-        for x in real(src):
+    def lines(src, media="image"):
+        for x in real(src, media):
             order.append(("read", str(x).rsplit("/", 1)[-1]))
             yield x
 

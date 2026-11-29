@@ -374,7 +374,7 @@ def test_adding_again_changes_nothing(run, task, root, photos):
     r = run("import", task, photos)
     assert (r.exit_code, "Nothing new: all 6 images are already in t" in r.stderr) == (0, True)
     r = run("add", task, "red", photos / "red")
-    assert (r.exit_code, "Nothing new: all 3 images are already examples of red in t" in r.stderr) == (0, True)
+    assert (r.exit_code, "Nothing new: all 3 images are already an example of red in t" in r.stderr) == (0, True)
     assert load(root).config.revision == rev
     assert run("add", task, "red", photos / "red", "--strict").exit_code == 1
     r = run("import", task, photos, "--strict")
@@ -435,8 +435,8 @@ def test_errors_say_what_to_do(run, task, root, tmp_path):
     run("create", "empty", "--embedder", "fake:color")
     q = tmp_path / "q.png"
     q.write_bytes(png(RED, seed=9))
-    assert "add examples with `fewshot add empty CLASS IMAGE...`" in run("predict", "empty", q).output
-    assert "add some with `fewshot add empty CLASS IMAGE...`" in run("eval", "empty").output
+    assert "add examples with `fewshot add empty CLASS FILE...`" in run("predict", "empty", q).output
+    assert "add some with `fewshot add empty CLASS FILE...`" in run("eval", "empty").output
     assert "see `fewshot models`" in run("config", task, "--embedder", "timm:").output
     out = tmp_path / "t.zip"
     run("export", task, out)

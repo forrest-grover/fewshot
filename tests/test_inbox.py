@@ -164,27 +164,27 @@ def test_cli(tmp_path):
     assert (r.exit_code, "Error: Not added: 1 of 4 images" in r.output) == (1, True)
     assert run("inbox", "add", "t", d / "bad.png").exit_code == 1
     r = run("inbox", "add", "t", d / "0.png")  # waiting already: skipped, which is no failure
-    assert (r.exit_code, "Nothing new: all 1 images are labelled or in the inbox already" in r.output) == (0, True)
+    assert (r.exit_code, "Nothing new: the image is labelled or in the inbox already" in r.output) == (0, True)
     assert run("inbox", "add", "t", d / "0.png", "--strict").exit_code == 1
     lines = run("inbox", "ls", "t", "--sort", "confident").stdout.splitlines()
     assert len(lines) == 3
     assert "red" in lines[0]
     items = json.loads(run("inbox", "ls", "t", "--json").output)
     first = items[0]["id"][:8]
-    assert run("inbox", "accept", "t", first, "--label", "blue").output.strip() == "Labelled 1 inbox images; 2 left"
+    assert run("inbox", "accept", "t", first, "--label", "blue").output.strip() == "Labelled 1 image; 2 left"
     assert run("inbox", "accept", "t").exit_code == 2  # neither --label nor --min-confidence
     assert run("inbox", "accept", "t", "zzzz", "--label", "x").exit_code == 1
     assert run("inbox", "accept", "t", "--min-confidence", "1.0").output.strip() == "Nothing to accept"
     second = items[1]["id"][:8]  # with ids, only those are accepted
-    assert "Labelled 1 inbox images; 1 left" in run("inbox", "accept", "t", second, "--min-confidence", "0.5").output
+    assert "Labelled 1 image; 1 left" in run("inbox", "accept", "t", second, "--min-confidence", "0.5").output
     assert second not in {x.id[:8] for x in Workspace(root).get("t").config.inbox}
-    assert "Labelled 1 inbox images; 0 left" in run("inbox", "accept", "t", "--min-confidence", "0.5").output
+    assert "Labelled 1 image; 0 left" in run("inbox", "accept", "t", "--min-confidence", "0.5").output
     run("inbox", "add", "t", tmp_path / "new" / "0.png")  # labelled already: refused
     run("inbox", "add", "t", tmp_path / "x.png")
     (tmp_path / "y.png").write_bytes(png(BLUE, noise=10, seed=3))
     run("inbox", "add", "t", tmp_path / "y.png")
     item = Workspace(root).get("t").config.inbox[0].id
-    assert run("inbox", "dismiss", "t", item[:6]).output.strip() == "Dismissed 1 images; 0 left"
+    assert run("inbox", "dismiss", "t", item[:6]).output.strip() == "Dismissed 1 image; 0 left"
     r = run("inbox", "ls", "t", "--sort", "nope")
     assert r.exit_code == 2  # a usage error, like any other bad option value
     assert "'nope' is not one of 'uncertain', 'confident', 'novel', 'added'" in r.output

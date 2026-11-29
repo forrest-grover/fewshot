@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, AUTH_EVENT, HttpError, type CompareReport, type EvalReport, type ModelInfo, type TaskDetail, type TaskSummary } from "./api";
 import Evaluate from "./Evaluate";
+import { prepareFor } from "./files";
+import { things } from "./format";
 import Dashboard from "./Dashboard";
 import Examples from "./Examples";
 import Inbox from "./Inbox";
@@ -201,8 +203,10 @@ export default function App() {
     else setToast({ text, key: Date.now() });
   };
   // Uploads live here so they go on while tabs are switched; opening another task stops them.
-  const exampleUploads = useUploads(route.task, { onTask: updateTask, onStop: uploadStopped, limits });
-  const inboxUploads = useUploads(route.task, { onTask: updateTask, onStop: uploadStopped, limits });
+  // Images are scaled down before upload; audio goes as it is.
+  const prepare = prepareFor(task?.media ?? "image");
+  const exampleUploads = useUploads(route.task, { onTask: updateTask, onStop: uploadStopped, limits, prepare });
+  const inboxUploads = useUploads(route.task, { onTask: updateTask, onStop: uploadStopped, limits, prepare });
 
   /** Undo or redo the task's last change, and say what it was in a toast that offers the reverse.
    * One step at a time: presses while one is in flight are ignored, so a double press or a held
@@ -313,7 +317,7 @@ export default function App() {
           {tasks.map((t) => (
             <a key={t.name} href={`#/${encodeURIComponent(t.name)}/examples`} className={route.task === t.name ? "active" : ""}>
               <span>{t.name}</span>
-              <small>{t.n_classes} classes · {t.n_examples} images</small>
+              <small>{t.n_classes} classes · {things(t.media, t.n_examples)}</small>
             </a>
           ))}
         </nav>

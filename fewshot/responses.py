@@ -123,7 +123,9 @@ UPLOAD: dict[int | str, dict[str, Any]] = {415: _problem("Not a multipart/form-d
 
 # The built UI loads only its own scripts and styles (no inline ones; React sets styles through
 # the DOM, which style-src allows), shows thumbnails from the API, and previews files picked for
-# prediction as blob: URLs. No other site may frame it (clickjacking).
+# prediction as blob: URLs, and plays audio examples and files the same way. No other site may
+# frame it (clickjacking).
 UI_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
-          "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+          "media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
+          "frame-ancestors 'none'")
 UI_HEADERS = {"Content-Security-Policy": UI_CSP, "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff"}

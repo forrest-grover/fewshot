@@ -166,7 +166,7 @@ def create(
     except ValueError as e:
         fail(explained(e))
     say(f"Created task {t.name} at {t.path}")
-    say(f"Next: `fewshot import {t.name} FOLDER` (FOLDER/<class>/<image>) or `fewshot add {t.name} CLASS IMAGE...`")
+    say(f"Next: `fewshot import {t.name} FOLDER` (FOLDER/<class>/<file>) or `fewshot add {t.name} CLASS FILE...`")
 
 
 @app.command("list", rich_help_panel="Tasks", epilog=examples("fewshot list", "fewshot list --json"))

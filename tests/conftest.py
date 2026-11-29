@@ -24,6 +24,7 @@ from typer.testing import CliRunner  # pylint: disable=wrong-import-position
 
 from fewshot import Workspace, cli  # pylint: disable=wrong-import-position
 from fewshot.api import create_app  # pylint: disable=wrong-import-position
+from fewshot.audio import AudioEmbedder  # pylint: disable=wrong-import-position
 from fewshot.embedders import Embedder, register_embedder, unregister_embedder  # pylint: disable=wrong-import-position
 from fewshot.server_settings import ServerSettings  # pylint: disable=wrong-import-position
 
@@ -55,6 +56,86 @@ class TextColor(ColorEmbedder):
         words = {"red": RED, "green": GREEN, "blue": BLUE}
         v = np.array([[float(c) + 1.0 for c in next(rgb for w, rgb in words.items() if w in t)] for t in texts])
         return (v / np.linalg.norm(v, axis=1, keepdims=True)).astype(np.float32)
+
+
+LOW, MID, HIGH = 400, 1500, 3000  # tone frequencies (Hz) ToneEmbedder tells apart
+TONE_RATE = 8000
+
+
+class ToneEmbedder(AudioEmbedder):
+    """Embeds a sound as the normalised energy in three frequency bands (around LOW, MID and
+    HIGH): deterministic and model-free. Windows of 1 s at 8 kHz."""
+
+    spec = "fake:tone"
+    cache_version: str | None = "test"
+    sample_rate = TONE_RATE
+    window_seconds = 1.0
+
+    @property
+    def dim(self):
+        return 3
+
+    def _embed_audio_batch(self, clips):
+        out = []
+        for c in clips:
+            f = np.abs(np.fft.rfft(c, TONE_RATE))  # 1 Hz bins
+            out.append([f[200:900].sum(), f[1000:2200].sum(), f[2500:3800].sum()])
+        v = np.asarray(out, np.float32) + 1e-3
+        return (v / np.linalg.norm(v, axis=1, keepdims=True)).astype(np.float32)
+
+
+class TextTone(ToneEmbedder):
+    """Tone embedder that also embeds texts naming a pitch (low, mid or high)."""
+
+    supports_text = True
+
+    def _embed_text_batch(self, texts):
+        words = {"low": [1, 0.05, 0.05], "mid": [0.05, 1, 0.05], "high": [0.05, 0.05, 1]}
+        v = np.array([next(b for w, b in words.items() if w in t) for t in texts], np.float32)
+        return (v / np.linalg.norm(v, axis=1, keepdims=True)).astype(np.float32)
+
+
+def tone(freq, seconds=0.5, seed=0, rate=TONE_RATE, channels=1):
+    """Samples of a sine at ``freq`` Hz with a little noise (``seed``), in [-1, 1]; shape
+    ``(n,)``, or ``(channels, n)``."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(seconds * rate)) / rate
+    x = 0.5 * np.sin(2 * np.pi * freq * t + seed) + 0.02 * rng.normal(size=len(t))
+    return np.tile(x, (channels, 1)).astype(np.float32) if channels > 1 else x.astype(np.float32)
+
+
+def wav(freq, seconds=0.5, seed=0, rate=TONE_RATE, channels=1):
+    """WAV bytes (16-bit PCM) of ``tone(freq, ...)``."""
+    import wave  # pylint: disable=import-outside-toplevel
+
+    x = tone(freq, seconds, seed, rate, channels)
+    pcm = (np.clip(x.T if channels > 1 else x, -1, 1) * 32767).astype("<i2")
+    buf = io.BytesIO()
+    w = wave.Wave_write(buf)
+    w.setnchannels(channels)
+    w.setsampwidth(2)
+    w.setframerate(rate)
+    w.writeframes(pcm.tobytes())
+    w.close()
+    return buf.getvalue()
+
+
+def encoded(freq, fmt, codec, rate=16000):
+    """Half a second of ``tone(freq)`` at ``rate`` Hz encoded with PyAV in container ``fmt``
+    ("mp3", "ogg", "flac", "ipod" for M4A, "webm") with ``codec``."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    x = tone(freq, 0.5, 0, rate)
+    buf = io.BytesIO()
+    with av.open(buf, "w", format=fmt) as c:
+        s = c.add_stream(codec, rate=rate, layout="mono")
+        frame = av.AudioFrame.from_ndarray(x.reshape(1, -1), format="flt", layout="mono")
+        frame.sample_rate = rate
+        for pkt in s.encode(frame):
+            c.mux(pkt)
+        for pkt in s.encode(None):
+            c.mux(pkt)
+    return buf.getvalue()
 
 
 def png(rgb, size=8, noise=0, seed=0):
@@ -124,8 +205,10 @@ def restore_environment():
 def fake_embedder():
     """Register the "fake:color" spec so no real model is ever loaded."""
     register_embedder("fake:color", ColorEmbedder())
+    register_embedder("fake:tone", ToneEmbedder())
     yield
     unregister_embedder("fake:color")
+    unregister_embedder("fake:tone")
 
 
 @pytest.fixture(name="ws")

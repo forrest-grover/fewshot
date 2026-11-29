@@ -2,8 +2,9 @@ import { useEffect, useId, useRef } from "react";
 import { topModal, useFocusTrap } from "./keys";
 
 export interface LightboxItem {
-  url: string; // the image (large)
+  url: string; // the image (large), or the audio file
   title: string;
+  audio?: boolean; // played, not shown
   details?: string[]; // lines under the title: source, date, tags, note...
 }
 
@@ -17,10 +18,12 @@ interface Props {
   footer?: React.ReactNode;
 }
 
-/** A full-size image viewer: ←/→ step through ``items``, Esc closes. */
+/** A full-size image viewer (or player, for audio): ←/→ step through ``items``, Space plays or
+ * pauses audio, Esc closes. */
 export default function Lightbox({ items, index, onIndex, onClose, onKey, footer }: Props) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
+  const player = useRef<HTMLAudioElement>(null);
   useFocusTrap(box);
   const item = items[index] as LightboxItem | undefined;
   const latest = useRef({ index, items, onIndex, onClose, onKey });
@@ -42,6 +45,10 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
       if (e.key === "Escape") latest.current.onClose();
       else if (e.key === "ArrowRight" || e.key === "j") latest.current.onIndex(Math.min(list.length - 1, i + 1));
       else if (e.key === "ArrowLeft" || e.key === "k") latest.current.onIndex(Math.max(0, i - 1));
+      else if (e.key === " " && list[i]?.audio && player.current) {
+        if (player.current.paused) void player.current.play().catch(() => { /* blocked or unreadable: the controls show it */ });
+        else player.current.pause();
+      }
       else handled = latest.current.onKey?.(e, i) ?? false;
       if (handled) { e.preventDefault(); e.stopPropagation(); }
     };
@@ -65,7 +72,9 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
           <button className="ghost small" aria-label="Next" disabled={index === items.length - 1} onClick={() => { onIndex(index + 1); }}>→</button>
           <button className="ghost small" aria-label="Close" onClick={onClose}>×</button>
         </div>
-        <img className="lightbox-img" src={item.url} alt={item.title} />
+        {item.audio
+          ? <audio ref={player} key={item.url} className="lightbox-audio" src={item.url} controls autoPlay aria-label={item.title} />
+          : <img className="lightbox-img" src={item.url} alt={item.title} />}
         {item.details && item.details.length > 0 && (
           <div className="muted lightbox-details">{item.details.map((d, i) => <div key={i}>{d}</div>)}</div>
         )}

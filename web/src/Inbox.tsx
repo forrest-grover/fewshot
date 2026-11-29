@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type InboxEntry, type InboxSort, type TaskDetail } from "./api";
-import { prob, SCORE_HELP } from "./format";
+import { prob, SCORE_HELP, things } from "./format";
 import { fetchInbox, stillGone, type Gone } from "./inboxPages";
 import { useShortcuts } from "./keys";
 import type { Uploads } from "./useUploads";
 import { THUMB_SIZE } from "./images";
 import Lightbox from "./Lightbox";
-import { ClassSelect, DropZone } from "./ui";
+import { AudioClip, ClassSelect, DropZone } from "./ui";
 import { progressText } from "./upload";
 
 interface Props {
@@ -193,15 +193,17 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
 
   return (
     <div className="inbox">
-      <DropZone disabled={uploading !== null} onFiles={(fs) => { void upload(fs); }}>
-        {uploading ? `${uploading.stopping ? "Stopping" : "Uploading"} ${progressText(uploading)}…` : saving ? "Saving…" : "Drop unlabelled images, or click to choose"}
+      <DropZone disabled={uploading !== null} media={task.media} onFiles={(fs) => { void upload(fs); }}>
+        {uploading ? `${uploading.stopping ? "Stopping" : "Uploading"} ${progressText(uploading)}…` : saving ? "Saving…"
+          : `Drop unlabelled ${things(task.media)}, or click to choose`}
       </DropZone>
       <span className="sr-only" role="status">{uploading ? `${uploading.stopping ? "Stopping" : "Uploading"} to the inbox: ${progressText(uploading)}` : ""}</span>
       {uploading && <div className="row"><button className="ghost small" disabled={uploading.stopping} onClick={uploading.cancel}>Cancel upload</button></div>}
       {viewing !== null && list.length > 0 && (
         <Lightbox
           items={list.map((i) => ({
-            url: api.imageUrl(task.name, i.id, 1024), title: i.source || i.id.slice(0, 12),
+            url: api.imageUrl(task.name, i.id, task.media === "audio" ? undefined : 1024), audio: task.media === "audio",
+            title: i.source || i.id.slice(0, 12),
             details: [i.prediction ? `Suggestion: ${suggested(i) ?? `unknown (closest ${i.prediction.top_label ?? "?"})`}, ${prob(i.prediction.confidence)}` : ""].filter(Boolean),
           }))}
           index={Math.min(viewing, list.length - 1)} onIndex={setViewing} onClose={() => { setViewing(null); }}
@@ -238,7 +240,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
             {task.inbox_count} waiting{unloaded ? `, ${String(list.length)} loaded` : ""}
           </p>
           {selection.length > 0 && (
-            <div className="bulk-bar" role="toolbar" aria-label="Selected inbox images">
+            <div className="bulk-bar" role="toolbar" aria-label={`Selected inbox ${things(task.media)}`}>
               <strong>{selection.length} selected</strong>
               <button className="small" disabled={!selection.some(suggested)}
                 onClick={() => { label(Object.fromEntries(selection.filter(suggested).map((i) => [i.id, suggested(i) ?? ""]))); }}>
@@ -274,8 +276,12 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
                         });
                       }} />
                   </label>
-                  <img className="inbox-img zoomable" src={api.imageUrl(task.name, i.id, THUMB_SIZE)} alt={i.source || i.id}
-                    loading={n < 12 ? "eager" : "lazy"} onDoubleClick={() => { setViewing(n); }} />
+                  {task.media === "audio"
+                    ? <div className="inbox-audio" onDoubleClick={() => { setViewing(n); }}>
+                      <AudioClip src={api.imageUrl(task.name, i.id)} name={i.source || i.id} />
+                    </div>
+                    : <img className="inbox-img zoomable" src={api.imageUrl(task.name, i.id, THUMB_SIZE)} alt={i.source || i.id}
+                      loading={n < 12 ? "eager" : "lazy"} onDoubleClick={() => { setViewing(n); }} />}
                   <div className="inbox-body">
                     {p ? (
                       <span className={s ? "" : "unknown"}>

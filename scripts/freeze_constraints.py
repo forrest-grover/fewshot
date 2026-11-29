@@ -1,4 +1,4 @@
-"""Print constraints.txt: exact versions of fewshot's dependencies (with the dev and siglip extras),
+"""Print constraints.txt: exact versions of fewshot's dependencies (with the dev, siglip and audio extras),
 and theirs, as installed in this environment. Usage, from the repo root, in an environment where
 the checks pass: python scripts/freeze_constraints.py > constraints.txt
 
@@ -17,7 +17,7 @@ import sys
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-ROOT, EXTRAS = "fewshot", ("dev", "siglip")
+ROOT, EXTRAS = "fewshot", ("dev", "siglip", "audio")
 CUDA_ONLY = re.compile(r"nvidia-.*|cuda-.*|triton")
 # Installed packages only: a stale fewshot.egg-info in the working directory isn't what is installed.
 SITE = [p for p in sys.path if p and os.path.abspath(p) != os.getcwd()]

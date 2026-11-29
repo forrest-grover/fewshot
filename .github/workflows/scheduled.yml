@@ -82,7 +82,7 @@ jobs:
       - name: Install (CPU-only torch; the SigLIP preset needs transformers)
         run: |
           pip install --no-deps $CONSTRAINTS torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          pip install $CONSTRAINTS -e ".[dev,siglip]"
+          pip install $CONSTRAINTS -e ".[dev,siglip,audio]"
           pip list
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
         with:

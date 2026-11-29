@@ -1,12 +1,11 @@
 import { useMemo, useRef, useState } from "react";
 import { api, type Prediction, type TaskDetail } from "./api";
 import { downloadCsv } from "./csv";
-import { usePasteImages } from "./files";
-import { REJECT_HELP, sim, SIM_HELP } from "./format";
+import { prepareFor, usePasteImages } from "./files";
+import { REJECT_HELP, sim, SIM_HELP, things } from "./format";
 import { useShortcuts } from "./keys";
 import { usePredictResults, type Item, type Results } from "./predictResults";
-import { shrinkImages } from "./images";
-import { Bar, ClassSelect, DropZone } from "./ui";
+import { AudioClip, Bar, ClassSelect, DropZone } from "./ui";
 import { BATCH, progressText, sendInBatches, type BatchLimits } from "./upload";
 
 type ResultsState = ReturnType<typeof usePredictResults>;
@@ -21,14 +20,18 @@ let nextKey = 0;
 /** The http(s) URLs in text separated by whitespace. */
 const urlsIn = (text: string) => text.split(/\s+/).filter((u) => /^https?:\/\/\S+/i.test(u));
 
-/** A result's image. One classified from a URL has no local copy, and the page's content policy
- * keeps it from loading images from other sites (which would also tell them who looks), so it
- * shows the URL's host instead. */
-function Preview({ it }: { it: Item }) {
-  if (it.file) return <img src={it.url} alt={it.name} />;
+/** A result's image (or for audio, a play button). One classified from a URL has no local copy,
+ * and the page's content policy keeps it from loading files from other sites (which would also
+ * tell them who looks), so it shows the URL's host instead. */
+function Preview({ it, audio }: { it: Item; audio: boolean }) {
+  if (it.file) return audio ? <div className="audio-preview"><AudioClip src={it.url} name={it.name} compact /></div> : <img src={it.url} alt={it.name} />;
   let host = it.url;
   try { host = new URL(it.url).host; } catch { /* shown as given */ }
-  return <div className="url-preview" title={it.url} role="img" aria-label={it.name}><span>Linked image</span><span>{host}</span></div>;
+  return (
+    <div className="url-preview" title={it.url} role="img" aria-label={it.name}>
+      <span>{audio ? "Linked audio" : "Linked image"}</span><span>{host}</span>
+    </div>
+  );
 }
 
 export default function Predict({ task, setTask, run, state, urlFetch, limits = BATCH }: Props) {
@@ -84,7 +87,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
     try {
       // To the task's name at each batch: it may be renamed meanwhile (Settings), and the rest go on.
       await run(sendInBatches(originals, (fs, signal) => api.predict(state.taskName.current, fs, signal), {
-        signal: req.signal, prepare: shrinkImages, limits,
+        signal: req.signal, prepare: prepareFor(task.media), limits,
         onProgress: (done, total) => { finish(batch, (r) => ({ ...r, progress: { done, total } })); },
         onBatch: (preds, files) => {
           const added = files.map((f, i) => ({
@@ -148,7 +151,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
     if (!ready) fail("Add a class on the Examples tab first.");
     else if (busy) fail("Still classifying. Paste again when it finishes.");
     else void classify(fs);
-  });
+  }, task.media);
 
   // 1-9: add the highlighted result as that class. Enter: as its prediction. Up/Down (or k/j): move.
   useShortcuts((e) => {
@@ -177,16 +180,17 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
   return (
     <div>
       {!ready && <p className="hint">Add a class on the Examples tab first.</p>}
-      <DropZone disabled={!ready || busy} onFiles={(fs) => { void classify(fs); }}>
+      <DropZone disabled={!ready || busy} media={task.media} onFiles={(fs) => { void classify(fs); }}>
         {busy
           ? `Classifying${results.progress && results.progress.total > 1 ? ` ${progressText(results.progress)}` : ""}…`
-          : "Drop images to classify, click to choose, or paste"}
+          : `Drop ${things(task.media)} to classify, click to choose, or paste`}
       </DropZone>
       {busy && <div className="row"><button className="ghost small" onClick={state.cancel}>Cancel</button></div>}
       {urlFetch && (
         <form className="row url-form" onSubmit={(e) => { e.preventDefault(); void classifyUrls(); }}>
-          <input value={urlText} onChange={(e) => { setUrlText(e.target.value); }} className="url-input" placeholder="Image URLs"
-            aria-label="Image URLs to classify" disabled={!ready || busy} />
+          <input value={urlText} onChange={(e) => { setUrlText(e.target.value); }} className="url-input"
+            placeholder={task.media === "audio" ? "Audio URLs" : "Image URLs"}
+            aria-label={`${task.media === "audio" ? "Audio" : "Image"} URLs to classify`} disabled={!ready || busy} />
           <button type="submit" className="secondary" disabled={!ready || busy || urlsIn(urlText).length === 0}>Classify URLs</button>
         </form>
       )}
@@ -206,9 +210,9 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
           if (it.pred.error) {
             return (
               <article key={it.key} className="result">
-                <Preview it={it} />
+                <Preview it={it} audio={task.media === "audio"} />
                 <div className="result-body">
-                  <strong className="unknown">Could not read image</strong>
+                  <strong className="unknown">Could not read {task.media === "audio" ? "audio file" : "image"}</strong>
                   <div className="muted file">{it.name}</div>
                   <div className="muted">{it.pred.error}</div>
                 </div>
@@ -226,7 +230,7 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
               onFocus={() => { if (actionable(it) && it !== current) update((r) => ({ ...r, current: it.key })); }}
               onClick={() => { if (actionable(it)) update((r) => ({ ...r, current: it.key })); }}
             >
-              <Preview it={it} />
+              <Preview it={it} audio={task.media === "audio"} />
               <div className="result-body">
                 <div className="result-head">
                   <strong className={it.pred.rejected ? "unknown" : ""} title={it.pred.rejected ? REJECT_HELP : undefined}>
@@ -248,7 +252,9 @@ export default function Predict({ task, setTask, run, state, urlFetch, limits = 
                     <span className="muted">Most like</span>
                     {it.pred.evidence.map((e) => (
                       <figure key={e.id} title={`${e.label}, similarity ${sim(e.similarity)}`}>
-                        <img className="evidence-img" src={api.imageUrl(task.name, e.id, 96)} alt={`${e.label} example`} loading="lazy" />
+                        {task.media === "audio"
+                          ? <span className="evidence-img evidence-audio"><AudioClip src={api.imageUrl(task.name, e.id)} name={`${e.label} example`} compact /></span>
+                          : <img className="evidence-img" src={api.imageUrl(task.name, e.id, 96)} alt={`${e.label} example`} loading="lazy" />}
                         <figcaption className="evidence-caption"><span className="evidence-line">{e.label}</span><span className="evidence-line muted">{sim(e.similarity)}</span></figcaption>
                       </figure>
                     ))}

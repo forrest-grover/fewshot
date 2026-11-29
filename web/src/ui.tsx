@@ -1,7 +1,7 @@
 import { memo, useRef, useState, type ReactNode } from "react";
 import type { Job } from "./api";
-import { filesFromDrop, isImage } from "./files";
-import { prob, SCORE_HELP } from "./format";
+import { ACCEPT, filesFromDrop, isMedia, type Media } from "./files";
+import { prob, SCORE_HELP, things } from "./format";
 import { usePollJob } from "./pollJob";
 
 export function DropZone(props: {
@@ -9,11 +9,13 @@ export function DropZone(props: {
   children?: ReactNode;
   compact?: boolean;
   disabled?: boolean;
+  media?: Media; // what it takes (default images)
 }) {
+  const media = props.media ?? "image";
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const accept = (fs: File[]) => {
-    const imgs = fs.filter(isImage);
+    const imgs = fs.filter((f) => isMedia(f, media));
     if (imgs.length) props.onFiles(imgs);
   };
   const hasFiles = (dt: DataTransfer) => dt.types.includes("Files"); // not a dragged thumbnail
@@ -45,12 +47,12 @@ export function DropZone(props: {
       <input
         ref={input}
         type="file"
-        accept="image/*"
+        accept={ACCEPT[media]}
         multiple
         hidden
         onChange={(e) => { accept(Array.from(e.target.files ?? [])); e.target.value = ""; }}
       />
-      {props.children ?? "Drop images or folders here, or click to choose"}
+      {props.children ?? `Drop ${things(media)} or folders here, or click to choose`}
     </div>
   );
 }
@@ -108,4 +110,42 @@ export function EditIcon() {
       <path d="M8.5 1.5l2 2L4 10H2V8z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
     </svg>
   );
+}
+
+/** A play/pause button for the audio at ``src`` (an example's file, or a blob: URL), with its
+ * ``name`` unless ``compact``. Starting one pauses any other clip playing on the page. The file is
+ * fetched only when played. */
+export const AudioClip = memo(function AudioClip({ src, name, compact }: { src: string; name: string; compact?: boolean }) {
+  const ref = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const toggle = (e: React.SyntheticEvent) => {
+    e.stopPropagation(); // not also a click on the tile around it
+    const a = ref.current;
+    if (!a) return;
+    if (!a.paused) { a.pause(); return; }
+    document.querySelectorAll("audio").forEach((x) => { if (x !== a) x.pause(); });
+    void a.play().catch(() => { setPlaying(false); });
+  };
+  return (
+    <span className={`audio-clip${compact ? " compact" : ""}`}>
+      <button type="button" className="ghost small play" onClick={toggle} onKeyDown={(e) => { e.stopPropagation(); }}
+        aria-label={`${playing ? "Pause" : "Play"} ${name}`} aria-pressed={playing}>
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          {playing ? <path d="M4 3h3v10H4zM9 3h3v10H9z" fill="currentColor" /> : <path d="M4 2.5v11l9-5.5z" fill="currentColor" />}
+        </svg>
+      </button>
+      {!compact && <span className="audio-name" title={name}>{name}</span>}
+      <audio ref={ref} src={src} preload="none" onPlay={() => { setPlaying(true); }}
+        onPause={() => { setPlaying(false); }} onEnded={() => { setPlaying(false); }} />
+    </span>
+  );
+});
+
+/** ``<option>``s for embedder ``presets``, grouped into those for images and those for audio. */
+export function EmbedderOptions({ presets }: { presets: readonly { spec: string; label: string; media: Media }[] }) {
+  return (["image", "audio"] as const).map((m) => presets.some((p) => p.media === m) && (
+    <optgroup key={m} label={m === "audio" ? "Audio" : "Images"}>
+      {presets.filter((p) => p.media === m).map((p) => <option key={p.spec} value={p.spec}>{p.label}</option>)}
+    </optgroup>
+  ));
 }

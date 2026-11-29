@@ -1,0 +1,464 @@
+"""Audio tasks: decoding and formats, windowed embedding, the CLAP and Whisper embedders (with tiny
+fake models), and audio files through the store, the pipeline, import/export, the API and the CLI."""
+
+import io
+import sys
+import types
+import zipfile
+from typing import Any
+
+import numpy as np
+import pytest
+import torch
+from PIL import Image
+
+from fewshot import embedders
+from fewshot.audio import ClapEmbedder, WhisperEmbedder, audio_ext, decode_audio, probe_audio, windows
+from fewshot.embedders import register_embedder, spec_media, spec_supports_text, unregister_embedder
+from fewshot.media import media_ext
+from fewshot.pipeline import Pipeline, name_template
+from tests.conftest import HIGH, LOW, MID, RED, TONE_RATE, TextTone, ToneEmbedder, encoded, png, tone, wav
+
+
+def tone_task(ws, name="s", n=3):
+    """Audio task ``name`` with ``n`` low, mid and high tones."""
+    t = ws.create(name, embedder="fake:tone")
+    t.add_examples([(wav(f, seed=i), label, f"{label}{i}.wav")
+                    for label, f in (("low", LOW), ("mid", MID), ("high", HIGH)) for i in range(n)])
+    return t
+
+
+# ---- decoding and formats ------------------------------------------------------------------------
+def test_decoding_gives_mono_samples_at_the_rate_asked(tmp_path):
+    """A stereo WAV at 8 kHz is read as mono at 16 kHz, from bytes or a path; the start of a long
+    clip only, when ``max_seconds`` cuts it."""
+    data = wav(LOW, seconds=0.5, channels=2)
+    x = decode_audio(data, 16000)
+    assert (x.dtype == np.float32, x.ndim, abs(len(x) - 8000) < 200) == (True, 1, True)
+    (tmp_path / "a.wav").write_bytes(data)
+    assert len(decode_audio(tmp_path / "a.wav", 8000)) == 4000
+    assert len(decode_audio(wav(LOW, seconds=2), 8000, max_seconds=0.5)) == 4000
+
+
+@pytest.mark.parametrize(("fmt", "codec", "ext"), [
+    ("mp3", "libmp3lame", "mp3"), ("ogg", "libopus", "ogg"), ("flac", "flac", "flac"),
+    ("ipod", "aac", "m4a"), ("webm", "libopus", "webm"), ("adts", "aac", "aac"), ("aiff", "pcm_s16be", "aiff")])
+def test_each_common_format_is_read_and_named(fmt, codec, ext):
+    """MP3, Ogg Opus, FLAC, M4A, WebM, AAC and AIFF are stored under their container's extension."""
+    data = encoded(LOW, fmt, codec, rate=48000 if "opus" in codec else 16000)
+    assert (audio_ext(data), media_ext(data, "audio")) == (ext, ext)
+    assert len(decode_audio(data, 8000)) > 2000
+
+
+def test_files_that_arent_audio_are_refused():
+    """An image, junk, a container without sound, or one FFmpeg reads but isn't served, each
+    raise ValueError saying why."""
+    with pytest.raises(ValueError, match="unrecognised file format"):
+        audio_ext(b"junk" * 10)
+    with pytest.raises(ValueError, match="Not a readable audio file: unrecognised file format"):
+        audio_ext(png(RED))  # FFmpeg reads PNGs, but with no sound in them
+    with pytest.raises(ValueError, match="Not a readable audio file: au files aren't supported"):
+        audio_ext(encoded(LOW, "au", "pcm_s16be"))
+    with pytest.raises(ValueError, match="Not a readable audio file"):
+        decode_audio(b"junk" * 10, 8000)
+    with pytest.raises(ValueError, match="holds no sound"):
+        decode_audio(wav(LOW, seconds=0), 8000)
+    with pytest.raises(ValueError, match="has no audio stream"):
+        decode_audio(_video_only(), 8000)
+    with pytest.raises(ValueError, match="Not a readable image"):
+        media_ext(wav(LOW))  # an image task: audio isn't an image
+
+
+def _video_only():
+    """A WebM file holding one video frame and no sound."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    buf = io.BytesIO()
+    with av.open(buf, "w", format="webm") as c:
+        s = c.add_stream("libvpx", rate=1)
+        s.width = s.height = 16
+        s.pix_fmt = "yuv420p"
+        frame = av.VideoFrame.from_ndarray(np.zeros((16, 16, 3), np.uint8), format="rgb24")
+        for pkt in [*s.encode(frame), *s.encode(None)]:
+            c.mux(pkt)
+    return buf.getvalue()
+
+
+def test_any_failure_while_decoding_is_an_unreadable_file(monkeypatch):
+    """An error FFmpeg doesn't report as its own (a damaged file can raise others) is still one
+    unreadable file."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    def broken(*_a, **_k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(av, "open", broken)
+    with pytest.raises(ValueError, match="Not a readable audio file: boom"):
+        decode_audio(wav(LOW), 8000)
+
+
+def test_pyav_missing_is_explained(monkeypatch):
+    """Without PyAV, reading audio says how to install it."""
+    monkeypatch.setitem(sys.modules, "av", None)
+    with pytest.raises(ValueError, match=r"pip install 'fewshot\[audio\]'"):
+        decode_audio(wav(LOW), 8000)
+
+
+def test_windows_cover_the_clip_and_drop_a_short_tail():
+    """A clip no longer than a window is one window; a last window under a quarter long is dropped."""
+    x = np.arange(10, dtype=np.float32)
+    assert [len(w) for w in windows(x, 10)] == [10]
+    assert [len(w) for w in windows(x[:4], 10)] == [4]
+    assert [len(w) for w in windows(np.arange(21, dtype=np.float32), 10)] == [10, 10]
+    assert [len(w) for w in windows(np.arange(25, dtype=np.float32), 10)] == [10, 10, 5]
+
+
+# ---- embedders ------------------------------------------------------------------------------------
+def test_an_audio_embedder_averages_its_windows():
+    """A clip of a low then a high tone embeds as the normalised mean of its two windows; no clips
+    give an empty array, and images can't be embedded."""
+    emb = ToneEmbedder()
+    low, high = tone(LOW, 1.0), tone(HIGH, 1.0)
+    both = emb.embed_audio([np.concatenate([low, high]), low])
+    parts = emb.embed_audio([low, high])
+    mean = parts.mean(0) / np.linalg.norm(parts.mean(0))
+    assert np.allclose(both[0], mean, atol=1e-5)
+    assert np.allclose(both[1], parts[0])
+    assert emb.embed_audio([]).shape == (0, 3)
+    with pytest.raises(NotImplementedError, match="embeds audio, not images"):
+        emb.embed_images([Image.new("RGB", (4, 4))])
+
+
+def test_media_comes_from_the_spec_or_the_embedder():
+    """clap: and whisper: specs are audio before loading; a registered embedder says through
+    ``media``; clap: has text, whisper: doesn't."""
+    assert [spec_media(s) for s in ("clap:x", "whisper:x", "openclip:x@y", "timm:x", "fake:tone", "fake:color")] == [
+        "audio", "audio", "image", "image", "audio", "image"]
+    assert (spec_supports_text("clap:x"), spec_supports_text("whisper:x")) == (True, False)
+    assert name_template("fake:tone") == "the sound of {}."
+    assert name_template("fake:color") == "a photo of a {}."
+
+
+def test_a_registered_audio_embedder_is_fingerprinted_with_a_sound():
+    """Without a ``cache_version``, an audio embedder's cache namespace comes from its output on a
+    fixed sound, not on an image."""
+    emb = ToneEmbedder()
+    emb.cache_version = None
+    register_embedder("fake:tone2", emb)
+    try:
+        ns = embedders.cache_namespace("fake:tone2")
+        assert ns.startswith("fake:tone2#")
+        assert ns == embedders.cache_namespace("fake:tone2")
+    finally:
+        unregister_embedder("fake:tone2")
+    assert len(probe_audio(8000)) == 8000
+
+
+class _Out:  # pylint: disable=too-few-public-methods
+    """A model output with ``pooler_output``, as transformers returns."""
+
+    def __init__(self, pooled):
+        self.pooler_output = pooled
+
+
+class _FakeClap:
+    """Tiny stand-in for transformers' ClapModel: 4-d vectors from the mean of the input."""
+
+    config = types.SimpleNamespace(projection_dim=4)
+
+    @classmethod
+    def from_pretrained(cls, repo):
+        """The model, from the only repo the tests name."""
+        assert repo == "org/tiny"
+        return cls()
+
+    def to(self, _device):
+        """On any device: itself."""
+        return self
+
+    def eval(self):
+        """In eval mode: itself."""
+        return self
+
+    @staticmethod
+    def get_audio_features(input_features):
+        """One 4-d vector per window, from the mean of its features."""
+        m = input_features.float().mean(dim=tuple(range(1, input_features.dim())))
+        return _Out(torch.stack([m, m + 1, m - 1, torch.ones_like(m)], 1))
+
+    @staticmethod
+    def get_text_features(input_ids):
+        """One 4-d vector per text, from its length."""
+        return torch.stack([input_ids[:, 0].float(), torch.ones(len(input_ids)), torch.zeros(len(input_ids)),
+                            torch.ones(len(input_ids))], 1)
+
+
+
+class _FakeWhisperEncoder(torch.nn.Module):
+    """Tiny stand-in for a Whisper encoder: 10 frames per input (one per 3 s of the 30 s it
+    takes), each of 4 dimensions, frame ``j`` holding ``j`` in its first one."""
+
+    config = types.SimpleNamespace(d_model=4)
+
+    def forward(self, input_features):
+        """Ten frames per input (see the class)."""
+        n = len(input_features)
+        frames = torch.arange(10, dtype=torch.float32).view(1, 10, 1).expand(n, 10, 1)
+        return types.SimpleNamespace(last_hidden_state=torch.cat([frames, torch.ones(n, 10, 3)], 2))
+
+
+class _FakeWhisper:  # pylint: disable=too-few-public-methods
+    """Stand-in for WhisperModel: only its encoder is used."""
+
+    @classmethod
+    def from_pretrained(cls, repo):
+        """A model whose encoder is the fake above."""
+        assert repo == "org/tiny"
+        return types.SimpleNamespace(encoder=_FakeWhisperEncoder())
+
+
+class _FakeProcessor:
+    """Stand-in for ClapProcessor and WhisperFeatureExtractor: one feature per window."""
+
+    @classmethod
+    def from_pretrained(cls, repo):
+        """The processor, from the only repo the tests name."""
+        assert repo == "org/tiny"
+        return cls()
+
+    def __call__(self, clips=None, audio=None, text=None, sampling_rate=None, return_tensors=None, padding=None):  # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
+        if text is not None:
+            return {"input_ids": torch.tensor([[len(t), 1] for t in text])}
+        clips = audio if audio is not None else clips
+        feats = torch.tensor([[[float(np.abs(c).mean())]] for c in clips])
+        return {"input_features": feats}
+
+
+@pytest.fixture(name="fake_transformers")
+def fake_transformers_fixture(monkeypatch):
+    """A ``transformers`` module whose CLAP and Whisper classes are the tiny fakes above."""
+    mod: Any = types.ModuleType("transformers")
+    mod.ClapModel, mod.WhisperModel = _FakeClap, _FakeWhisper
+    mod.ClapProcessor = mod.WhisperFeatureExtractor = _FakeProcessor
+    monkeypatch.setitem(sys.modules, "transformers", mod)
+    monkeypatch.setenv("FEWSHOT_DEVICE", "cpu")
+
+
+def test_clap_embeds_audio_and_text_into_one_space(fake_transformers):  # pylint: disable=unused-argument
+    """ClapEmbedder runs the model at 48 kHz on each window and the text tower on texts."""
+    emb = ClapEmbedder("clap:org/tiny", "org/tiny")
+    assert (emb.dim, emb.sample_rate, emb.supports_text, emb.media) == (4, 48000, True, "audio")
+    v = emb.embed_audio([tone(LOW, 0.1, rate=48000), tone(LOW, 25, rate=48000)])
+    assert v.shape == (2, 4)
+    assert np.allclose(np.linalg.norm(v, axis=1), 1)
+    assert emb.embed_texts(["the sound of rain"]).shape == (1, 4)
+
+
+def test_whisper_averages_the_frames_that_hold_the_clip(fake_transformers):  # pylint: disable=unused-argument
+    """WhisperEmbedder runs the encoder at 16 kHz in windows of 30 s and averages only the frames
+    covering the clip, not the padding; no text."""
+    emb = WhisperEmbedder("whisper:org/tiny", "org/tiny")
+    assert (emb.dim, emb.sample_rate, emb.window_seconds, emb.supports_text) == (4, 16000, 30.0, False)
+    short, full = emb.embed_audio([tone(MID, 6, rate=16000), tone(MID, 30, rate=16000)])
+    # 6 s are frames 0-1 (mean 0.5), 30 s all ten (mean 4.5), each with three ones after it.
+    assert np.allclose(short, np.array([0.5, 1, 1, 1]) / np.linalg.norm([0.5, 1, 1, 1]), atol=1e-5)
+    assert np.allclose(full, np.array([4.5, 1, 1, 1]) / np.linalg.norm([4.5, 1, 1, 1]), atol=1e-5)
+    with pytest.raises(NotImplementedError):
+        emb.embed_texts(["x"])
+
+
+def test_audio_specs_build_their_backend(fake_transformers, monkeypatch):  # pylint: disable=unused-argument
+    """``clap:`` and ``whisper:`` specs load through get_embedder like any other."""
+    monkeypatch.setattr(embedders, "_loaded", {})
+    assert isinstance(embedders.get_embedder("clap:org/tiny"), ClapEmbedder)
+    assert isinstance(embedders.get_embedder("whisper:org/tiny"), WhisperEmbedder)
+    assert spec_media("clap:org/tiny") == "audio"
+    with pytest.raises(ValueError, match="'clap' or 'whisper' for audio"):
+        embedders.get_embedder("wav2vec:x")
+
+
+# ---- tasks ----------------------------------------------------------------------------------------
+def test_an_audio_task_stores_predicts_and_evaluates(ws):
+    """Examples are stored as their audio files; tones are told apart; images are refused."""
+    t = tone_task(ws)
+    assert (t.media, t.summary()["media"]) == ("audio", "audio")
+    assert sorted({e.file.rsplit(".", 1)[1] for e in t.config.examples}) == ["wav"]
+    pipe = Pipeline(ws)
+    preds = pipe.predict(t, [wav(LOW, seed=9), wav(HIGH, seed=9), encoded(MID, "mp3", "libmp3lame", rate=8000)])
+    assert [p.label for p in preds] == ["low", "high", "mid"]
+    bad = t.add_examples([(png(RED), "low", "red.png")])
+    assert isinstance(bad[0], ValueError)
+    assert "Not a readable audio file" in str(bad[0])
+    assert (pipe.predict(t, [png(RED)])[0].error or "").startswith("Not a readable audio file")
+    with pytest.raises(ValueError, match="Not a readable audio file: an image"):
+        pipe.embed_images("fake:tone", [(None, Image.new("RGB", (4, 4)))])
+
+
+def test_audio_names_go_to_a_text_model_as_sounds(ws, monkeypatch):
+    """With a text-capable audio embedder, a class's name is embedded as "the sound of <name>."."""
+    register_embedder("clap:fake-text", TextTone())
+    seen = []
+    real = TextTone.embed_texts
+
+    def spy(self, texts):
+        seen.extend(texts)
+        return real(self, texts)
+    monkeypatch.setattr(TextTone, "embed_texts", spy)
+    try:
+        t = ws.create("s", embedder="clap:fake-text")
+        t.add_examples([(wav(LOW, seed=i), "low", f"l{i}.wav") for i in range(2)]
+                       + [(wav(HIGH, seed=i), "high", f"h{i}.wav") for i in range(2)])
+        assert Pipeline(ws).predict(t, [wav(LOW, seed=7)])[0].label == "low"
+        assert "the sound of low." in seen
+    finally:
+        unregister_embedder("clap:fake-text")
+
+
+def test_the_inbox_takes_audio(ws):
+    """Unlabelled audio goes to the inbox of an audio task; an image doesn't."""
+    t = tone_task(ws)
+    added = t.add_to_inbox([(wav(MID, seed=5), "m.wav"), (png(RED), "r.png")])
+    assert isinstance(added[1], ValueError)
+    assert len(t.config.inbox) == 1
+    assert t.config.inbox[0].file.endswith(".wav")
+
+
+def test_a_folder_of_audio_classes_is_imported(ws, tmp_path):
+    """Import reads audio files in an audio task (and leaves images out), images in an image task."""
+    for label, f in (("low", LOW), ("high", HIGH)):
+        (tmp_path / "in" / label).mkdir(parents=True)
+        (tmp_path / "in" / label / "a.wav").write_bytes(wav(f))
+        (tmp_path / "in" / label / "b.png").write_bytes(png(RED))
+    t = ws.create("s", embedder="fake:tone")
+    assert t.add_examples_from_dir(tmp_path / "in") == 2
+    img = ws.create("i", embedder="fake:color")
+    assert img.add_examples_from_dir(tmp_path / "in") == 2
+    assert {e.file.rsplit(".", 1)[1] for e in img.config.examples} == {"png"}
+
+
+def test_an_audio_task_exports_and_imports(ws, tmp_path):
+    """An export holds the audio files, checked again when imported: one stored under another
+    format's extension is refused."""
+    from fewshot.archive import export_task, import_task  # pylint: disable=import-outside-toplevel
+
+    tone_task(ws, n=1)
+    buf = io.BytesIO()
+    export_task(ws, "s", buf)
+    buf.seek(0)
+    assert import_task(ws, buf, name="copy").media == "audio"
+    renamed = tmp_path / "renamed.zip"
+    with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as z, zipfile.ZipFile(renamed, "w") as w:
+        member = next(n for n in z.namelist() if n.endswith(".wav"))
+        file = member.rsplit("/", 1)[1]
+        for n in z.namelist():
+            data = z.read(n)
+            if n.endswith("task.json"):
+                data = data.replace(file.encode(), file.replace(".wav", ".mp3").encode())
+            w.writestr(n.replace(".wav", ".mp3") if n == member else n, data)
+    with pytest.raises(ValueError, match=r"is really a \.wav file"):
+        import_task(ws, renamed, name="renamed")
+
+
+def test_settings_keep_a_task_to_one_kind_of_file(ws):
+    """flip is refused for audio; an embedder of the other kind is refused while the task holds
+    files, and allowed while it is empty."""
+    t = tone_task(ws, n=1)
+    with pytest.raises(ValueError, match=r"flip .* is for images, not audio"):
+        t.update_settings(flip=True)
+    with pytest.raises(ValueError, match="fake:color embeds image, and the task holds audio files"):
+        t.update_settings(embedder="fake:color")
+    img = ws.create("i", embedder="fake:color")
+    img.add_example(png(RED), "red")
+    with pytest.raises(ValueError, match="fake:tone embeds audio, and the task holds images"):
+        img.update_settings(embedder="fake:tone")
+    empty = ws.create("e", embedder="fake:color")
+    empty.update_settings(embedder="fake:tone")
+    assert empty.media == "audio"
+
+
+def test_comparing_with_an_image_model_says_it_cant(ws):
+    """An image embedder in a comparison of an audio task is reported as unusable, not run."""
+    from fewshot.evaluate import compare_embedders  # pylint: disable=import-outside-toplevel
+
+    t = tone_task(ws, n=3)
+    r = compare_embedders(Pipeline(ws), t, ["fake:tone", "fake:color"], folds=3)
+    assert r["results"][0]["accuracy"] == 1.0
+    assert r["results"][1] == {"embedder": "fake:color", "error": "It embeds image, and the task holds audio files"}
+
+
+def test_bench_reads_audio_folders(ws, tmp_path):
+    """bench runs an audio embedder on a folder of audio class folders."""
+    from fewshot.evaluate import benchmark  # pylint: disable=import-outside-toplevel
+
+    for label, f in (("low", LOW), ("mid", MID), ("high", HIGH)):
+        (tmp_path / "ds" / label).mkdir(parents=True)
+        for i in range(4):
+            (tmp_path / "ds" / label / f"{i}.wav").write_bytes(wav(f, seed=i))
+    r = benchmark(Pipeline(ws), tmp_path / "ds", "fake:tone", way=0, shot=2, query=2, episodes=2)
+    assert r["accuracy"] == 1.0
+
+
+def test_decoding_audio_uses_the_embedders_rate(ws, monkeypatch):
+    """Files are decoded at the embedder's sample rate, a few clips at a time."""
+    rates = []
+    real = decode_audio
+
+    def spy(src, rate):
+        rates.append(rate)
+        return real(src, rate)
+    monkeypatch.setattr("fewshot.pipeline.decode_audio", spy)
+    monkeypatch.setattr("fewshot.pipeline.AUDIO_CHUNK", 2)
+    t = tone_task(ws, n=1)
+    Pipeline(ws).predict(t, [wav(LOW, seed=11), wav(MID, seed=11), wav(HIGH, seed=11)])
+    assert set(rates) == {TONE_RATE}
+    assert len(rates) >= 3
+
+
+# ---- API and CLI ----------------------------------------------------------------------------------
+def test_the_api_says_what_a_task_holds_and_serves_its_audio(client):
+    """Task details, summaries and presets carry ``media``; an audio example is served as its file,
+    even when a thumbnail size is asked for; the UI may play audio."""
+    assert client.post("/api/tasks", json={"name": "s", "embedder": "fake:tone"}).status_code == 201
+    files = [("files", (f"l{i}.wav", wav(LOW, seed=i), "audio/wav")) for i in range(2)]
+    r = client.post("/api/tasks/s/examples", data={"label": "low"}, files=files)
+    assert r.status_code == 201
+    assert r.json()["task"]["media"] == "audio"
+    assert [t["media"] for t in client.get("/api/tasks").json()] == ["audio"]
+    eid = r.json()["added"][0]["id"]
+    for url in (f"/api/tasks/s/examples/{eid}/image", f"/api/tasks/s/examples/{eid}/image?size=96"):
+        got = client.get(url)
+        assert (got.status_code, got.headers["content-type"], got.content[:4]) == (200, "audio/wav", b"RIFF")
+    assert {p["media"] for p in client.get("/api/models").json()["embedders"]} >= {"image", "audio"}
+    assert "media-src 'self' blob:" in client.get("/").headers.get("content-security-policy", "media-src 'self' blob:")
+    r = client.post("/api/tasks/s/examples", data={"label": "low"}, files=[("files", ("r.png", png(RED), "image/png"))])
+    assert r.status_code == 400
+    assert "Not a readable audio file" in r.text
+
+
+def test_the_cli_talks_about_audio_files(run, tmp_path, monkeypatch):
+    """add, import, predict and the inbox count audio files in an audio task, and folders give their audio."""
+    assert run("create", "s", "--embedder", "fake:tone").exit_code == 0
+    d = tmp_path / "in" / "low"
+    d.mkdir(parents=True)
+    (d / "a.wav").write_bytes(wav(LOW))
+    (d / "x.png").write_bytes(png(RED))
+    r = run("import", "s", tmp_path / "in")
+    assert (r.exit_code, "Imported 1 audio file into s" in r.output) == (0, True), r.output
+    (tmp_path / "high.wav").write_bytes(wav(HIGH))
+    assert "Added 1 audio file to the inbox" in run("inbox", "add", "s", tmp_path / "high.wav").output
+    r = run("add", "s", "low", d)
+    assert "Nothing new: the audio file is already an example of low in s" in r.output, r.output
+    r = run("predict", "s", d)
+    assert (r.exit_code, "a.wav: low" in r.output) == (0, True), r.output
+    from fewshot import cli_eval  # pylint: disable=import-outside-toplevel
+    from fewshot.embedders import EmbedderInfo  # pylint: disable=import-outside-toplevel
+
+    monkeypatch.setattr(cli_eval, "PRESETS", [EmbedderInfo("fake:color", "c", False, ""),
+                                              EmbedderInfo("clap:fake-text", "t", True, "", "audio")])
+    register_embedder("clap:fake-text", TextTone())
+    try:
+        r = run("compare", "s", "--presets", "--json")
+    finally:
+        unregister_embedder("clap:fake-text")
+    assert ("clap:fake-text" in r.output, "fake:color" in r.output) == (True, False), r.output  # audio presets only
+    (tmp_path / "empty").mkdir()
+    assert "No audio files found in" in run("predict", "s", tmp_path / "empty").output

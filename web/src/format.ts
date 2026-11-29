@@ -19,7 +19,14 @@ export const sim = (v: number | null | undefined) => (v == null ? "–" : v.toFi
 /** A threshold value, with three decimals. */
 export const thr = (v: number) => v.toFixed(3);
 
+/** What a task of ``media`` holds, for text: "images" or "audio files", or counted with ``n``
+ * ("1 image", "3 audio files"). */
+export function things(media: "image" | "audio", n?: number): string {
+  const one = media === "audio" ? "audio file" : "image";
+  return n === undefined ? `${one}s` : `${String(n)} ${one}${n === 1 ? "" : "s"}`;
+}
+
 /** What the similarity and the relative score mean, for tooltips. */
-export const SIM_HELP = "Similarity to the closest class. Low means the image fits no class well.";
-export const SCORE_HELP = "Score relative to the other classes. High even for an image that fits none of them.";
-export const REJECT_HELP = "Images below the reject threshold for every class are labelled unknown.";
+export const SIM_HELP = "Similarity to the closest class. Low means it fits no class well.";
+export const SCORE_HELP = "Score relative to the other classes. High even for one that fits none of them.";
+export const REJECT_HELP = "Below the reject threshold for every class means unknown.";

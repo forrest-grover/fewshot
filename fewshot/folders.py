@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from .images import IMAGE_EXTS
+from .media import MEDIA_EXTS
 
 # Folders made by operating systems, NAS boxes and archivers, never by a person sorting images.
 SYSTEM_NAMES = {"__MACOSX", "@eaDir", "$RECYCLE.BIN", "System Volume Information", "lost+found", "Thumbs.db",
@@ -46,17 +46,19 @@ def skipped(path: Path) -> bool:
     return path.name.startswith(".") or path.name in SYSTEM_NAMES
 
 
-def image_files(folder: Path, recursive: bool = False) -> list[Path]:
-    """Image files in ``folder`` (and with ``recursive`` its subfolders), sorted; hidden and system
-    entries, and anything that isn't a file with an image extension, are left out."""
+def image_files(folder: Path, recursive: bool = False, media: str = "image") -> list[Path]:
+    """Image files (or with ``media`` "audio", audio files) in ``folder`` (and with ``recursive``
+    its subfolders), sorted; hidden and system entries, and anything that isn't a file with an
+    extension of that kind, are left out."""
     if not recursive:
         found = list(folder.iterdir())
     else:
         found = [p for p in folder.rglob("*") if not any(skipped(Path(part)) for part in p.relative_to(folder).parts)]
-    return sorted(f for f in found if f.suffix.lower() in IMAGE_EXTS and not skipped(f) and f.is_file())
+    exts = MEDIA_EXTS[media]
+    return sorted(f for f in found if f.suffix.lower() in exts and not skipped(f) and f.is_file())
 
 
-def class_folders(folder: Path, shots: int | None = None) -> dict[str, list[Path]]:
+def class_folders(folder: Path, shots: int | None = None, media: str = "image") -> dict[str, list[Path]]:
     """Each class folder of ``folder`` (``<folder>/<class>/<image>``) mapped to its sorted image
     files, at most ``shots`` of them; classes without images are left out. A folder name that
     isn't UTF-8 is read as by ``readable_name``; if two folders then have the same name (one in a
@@ -64,7 +66,7 @@ def class_folders(folder: Path, shots: int | None = None) -> dict[str, list[Path
     out: dict[str, list[Path]] = {}
     seen: dict[str, Path] = {}
     for d in sorted(p for p in folder.iterdir() if p.is_dir() and not skipped(p)):
-        files = image_files(d)[:shots]
+        files = image_files(d, media=media)[:shots]
         if not files:
             continue
         name = readable_name(d.name)

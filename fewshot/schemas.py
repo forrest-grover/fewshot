@@ -36,6 +36,7 @@ class EmbedderOut(BaseModel):
     label: str
     supports_text: bool
     notes: str
+    media: Literal["image", "audio"]  # what a task with this embedder holds
 
 
 class ModelsOut(BaseModel):
@@ -62,6 +63,7 @@ class TaskSummary(BaseModel):
 
     name: str
     embedder: str
+    media: Literal["image", "audio"]  # what the task holds: images, or audio files
     classifier: str
     n_classes: int
     n_examples: int
@@ -108,6 +110,7 @@ class TaskDetail(BaseModel):
 
     name: str
     embedder: str
+    media: Literal["image", "audio"]  # what the task holds: images, or audio files (its embedder's kind)
     supports_text: bool
     classifier: str
     classifier_params: dict[str, Any]

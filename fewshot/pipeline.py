@@ -14,9 +14,10 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageOps
 
+from .audio import AudioEmbedder, decode_audio
 from .cache import FLIP_KEY, EmbeddingCache
 from .classifiers import ClassData, Classifier, make_classifier
-from .embedders import Embedder, Vectors, cache_namespace, get_embedder, hold, spec_supports_text
+from .embedders import Embedder, Vectors, cache_namespace, get_embedder, hold, spec_media, spec_supports_text
 from .images import conversion_key, image_id, load_image, to_rgb, white_level
 from .models import TaskConfig
 from .store import Task, Workspace
@@ -106,7 +107,8 @@ class Pipeline:
         """``embed_images`` with the model held."""
         ns = cache_namespace(spec)
         # How the image is converted to RGB is part of the key, so a change to it re-embeds it.
-        items = [(k + conversion_key(im) + (FLIP_KEY if flip else "") if k else None, im) for k, im in items]
+        if spec_media(spec) == "image":
+            items = [(k + conversion_key(im) + (FLIP_KEY if flip else "") if k else None, im) for k, im in items]
         emb, hit = self._cached(spec, ns, [k for k, _ in items])
         out = {i: hit[k] for i, (k, _) in enumerate(items) if k and k in hit}  # row index -> vector
         if emb is not None:
@@ -142,10 +144,10 @@ class Pipeline:
             errors: dict[int, str] | None, progress: Progress | None, flip: bool = False) -> dict[int, Vectors]:
         """Decode, embed and cache ``todo`` one batch at a time; returns row index -> vector."""
         out: dict[int, Vectors] = {}
-        step = emb.batch_size
+        step = emb.batch_size if emb.media == "image" else AUDIO_CHUNK
         for start in range(0, len(todo), step):
             chunk = todo[start : start + step]
-            decoded = _decode(chunk, errors)
+            decoded = _decode(chunk, errors, emb)
             if errors:  # unreadable rows are zeros
                 out.update({i: np.zeros(emb.dim, np.float32) for i, _, _ in chunk if i in errors})
             vecs = _embed_decoded(emb, [im for _, _, im in decoded], flip)
@@ -252,7 +254,8 @@ class Pipeline:
                                                   if prompts(c.description)})
         if not (text or cfg.names_as_text):
             return text, {}
-        return text, self._indexed_texts(cfg.embedder, {i: fill_template(NAME_TEMPLATE, cfg.classes[i].name)
+        template = name_template(cfg.embedder)
+        return text, self._indexed_texts(cfg.embedder, {i: fill_template(template, cfg.classes[i].name)
                                                         for i in sorted(labelled - set(text))})
 
     def _indexed_texts(self, spec: str, texts: dict[int, str]) -> dict[int, Vectors]:
@@ -435,6 +438,12 @@ def threshold_for(cfg: TaskConfig, clf: Classifier) -> np.ndarray | None:
 
 READ_CHUNK = 256  # image files read into memory at once by predict
 NAME_TEMPLATE = "a photo of a {}."  # text for a class described only by its name
+AUDIO_NAME_TEMPLATE = "the sound of {}."  # the same for an audio embedder
+
+
+def name_template(spec: str) -> str:
+    """The text a class described only by its name is embedded as, for embedder ``spec``."""
+    return AUDIO_NAME_TEMPLATE if spec_media(spec) == "audio" else NAME_TEMPLATE
 
 
 def _deduplicated(progress: Progress) -> Progress:
@@ -504,8 +513,10 @@ def _to_pred(clf: Classifier, thr: np.ndarray | None, row: tuple[np.ndarray, flo
     )
 
 
-def _embed_decoded(emb: Embedder, images: list[Image.Image], flip: bool) -> Vectors:
-    """Embed decoded images; with ``flip``, average each with its mirror image."""
+def _embed_decoded(emb: Embedder, images: list[Any], flip: bool) -> Vectors:
+    """Embed decoded images (or audio clips); with ``flip``, average each image with its mirror image."""
+    if isinstance(emb, AudioEmbedder):
+        return emb.embed_audio(images)
     if not flip:
         return emb.embed_images(images)
     v = emb.embed_images(images + [ImageOps.mirror(im) for im in images])
@@ -514,17 +525,23 @@ def _embed_decoded(emb: Embedder, images: list[Image.Image], flip: bool) -> Vect
     return out
 
 
-def _decode(todo: list[tuple[int, str | None, ImageInput]], errors: dict[int, str] | None
-            ) -> list[tuple[int, str | None, Image.Image]]:
-    """Decode each ``(index, key, image)``; failures raise, or go to ``errors`` when it is given.
+def _decode(todo: list[tuple[int, str | None, ImageInput]], errors: dict[int, str] | None, emb: Embedder
+            ) -> list[tuple[int, str | None, Any]]:
+    """Decode each ``(index, key, image)`` for ``emb``: to an RGB image, or for an audio embedder
+    to samples at its rate. Failures raise, or go to ``errors`` when it is given.
 
-    Items already in ``errors`` are skipped. Images are decoded on ``DECODE_THREADS`` threads
-    (Pillow releases the GIL while decoding), so the model isn't left waiting on one CPU core.
+    Items already in ``errors`` are skipped. Files are decoded on ``DECODE_THREADS`` threads
+    (Pillow and FFmpeg release the GIL while decoding), so the model isn't left waiting on one CPU core.
     """
     todo = [t for t in todo if errors is None or t[0] not in errors]
+    what = "image" if emb.media == "image" else "audio file"
 
-    def one(im: ImageInput) -> Image.Image | Exception:
+    def one(im: ImageInput) -> Any:
         try:
+            if emb.media == "audio":
+                if isinstance(im, Image.Image):
+                    raise ValueError("Not a readable audio file: an image")
+                return decode_audio(im if isinstance(im, bytes) else Path(im), emb.sample_rate)  # type: ignore[attr-defined]
             return _to_pil(im)
         except (ValueError, OSError) as e:
             return e
@@ -538,16 +555,17 @@ def _decode(todo: list[tuple[int, str | None, ImageInput]], errors: dict[int, st
     decoded = []
     for j, (i, k, _) in enumerate(todo):
         r = done[j]
-        if isinstance(r, Image.Image):
+        if not isinstance(r, Exception):
             decoded.append((i, k, r))
             continue
         if errors is None:
             raise r
-        errors[i] = str(r) if isinstance(r, ValueError) else f"Not a readable image: {r}"
+        errors[i] = str(r) if isinstance(r, ValueError) else f"Not a readable {what}: {r}"
     return decoded
 
 
 DECODE_THREADS = min(8, os.cpu_count() or 1)
+AUDIO_CHUNK = 8  # audio clips decoded at a time: up to MAX_SECONDS each, so a batch stays small in memory
 
 
 EMBED_MAX_SIDE = 2048  # images are shrunk to this before embedding, so a batch stays small in memory

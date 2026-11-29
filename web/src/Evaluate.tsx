@@ -2,7 +2,8 @@ import { useMemo, useRef, useState } from "react";
 import { api, type DuplicatePair, type ModelInfo, type TaskDetail } from "./api";
 import Compare from "./Compare";
 import { downloadCsv } from "./csv";
-import { pct, prob, sim, thr } from "./format";
+import { pct, prob, sim, thr, things } from "./format";
+import { AudioClip } from "./ui";
 import { Gate, type SetFor } from "./state";
 import Lightbox from "./Lightbox";
 import { NO_EVAL, type CompareRun, type EvalRun } from "./runs";
@@ -19,7 +20,7 @@ interface Props {
  * have thousands. */
 const LISTED = 60;
 
-const STAGES: Record<string, string> = { starting: "Starting", embedding: "Embedding images", evaluating: "Cross-validating" };
+const STAGES: Record<string, string> = { starting: "Starting", embedding: "Embedding", evaluating: "Cross-validating" };
 
 export default function Evaluate({ task, setTask, run, state, setState, models, compare, setCompare }: Props) {
   const report = state?.report ?? null;
@@ -135,7 +136,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
           )}
 
           <h3>Reject threshold</h3>
-          <p className="muted">Similarity of each held-out image to its best match. The suggestion keeps 95% of correct predictions.</p>
+          <p className="muted">Similarity of each held-out example to its best match. The suggestion keeps 95% of correct predictions.</p>
           <Threshold key={`${task.name}\u0000${String(rev)}`} predictions={report.predictions} current={task.reject_below} suggested={report.suggested_reject_below}
             onSet={(v) => { void setThreshold(api.updateTask(task.name, { reject_below: v })); }} />
 
@@ -182,7 +183,7 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
           )}
 
           <h3>Confusion matrix</h3>
-          <p className="muted">Rows are true classes, columns predictions. Click a cell to list its images.</p>
+          <p className="muted">Rows are true classes, columns predictions. Click a cell to list its {things(task.media)}.</p>
           <div className="scroll-x">
             <table className="confusion">
               <thead><tr><th />{report.classes.map((c) => <th key={c} title={c}><span>{c}</span></th>)}<th className="total">Total</th></tr></thead>
@@ -219,9 +220,11 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
                   return (
                     <figure key={m.id} className="thumb wide">
                       {/* 400 px: 2x the 200 px tile */}
-                      <img src={api.imageUrl(task.name, m.id, 400)} alt={`${m.true} example${m.correct ? "" : `, predicted ${m.pred}`}`} loading="lazy" tabIndex={0} className="zoomable"
-                        onClick={() => { setViewing(i); }}
-                        role="button" onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setViewing(i); } }} />
+                      {task.media === "audio"
+                        ? <div className="audio-tile"><AudioClip src={api.imageUrl(task.name, m.id)} name={exists?.source ? exists.source : m.id} /></div>
+                        : <img src={api.imageUrl(task.name, m.id, 400)} alt={`${m.true} example${m.correct ? "" : `, predicted ${m.pred}`}`} loading="lazy" tabIndex={0} className="zoomable"
+                          onClick={() => { setViewing(i); }}
+                          role="button" onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setViewing(i); } }} />}
                       <figcaption className="col">
                         <span><b>{m.true}</b>{m.correct ? "" : `, predicted ${m.pred}`} {prob(m.confidence)}</span>
                         {exists && exists.label === m.true ? (
@@ -248,7 +251,8 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
       {viewing !== null && listed.length > 0 && (
         <Lightbox
           items={listed.map((m) => ({
-            url: api.imageUrl(task.name, m.id, 1024), title: m.correct ? m.true : `${m.true}, predicted ${m.pred}`,
+            url: api.imageUrl(task.name, m.id, task.media === "audio" ? undefined : 1024), audio: task.media === "audio",
+            title: m.correct ? m.true : `${m.true}, predicted ${m.pred}`,
             details: [`Confidence ${prob(m.confidence)}, similarity ${sim(m.similarity)}`],
           }))}
           index={Math.min(viewing, listed.length - 1)} onIndex={setViewing} onClose={() => { setViewing(null); }} />
@@ -276,7 +280,9 @@ export default function Evaluate({ task, setTask, run, state, setState, models, 
               <div key={`${d.a}-${d.b}`} className={`dupe ${same ? "" : "conflict"}`}>
                 {[d.a, d.b].map((id, i) => (
                   <figure key={id} className="thumb">
-                    <img src={api.imageUrl(task.name, id, 240)} alt={`${i === 0 ? la : lb} example`} loading="lazy" />
+                    {task.media === "audio"
+                      ? <div className="audio-tile"><AudioClip src={api.imageUrl(task.name, id)} name={`${i === 0 ? la : lb} example`} /></div>
+                      : <img src={api.imageUrl(task.name, id, 240)} alt={`${i === 0 ? la : lb} example`} loading="lazy" />}
                     <figcaption className="col">
                       <span>{i === 0 ? la : lb}</span>
                       {exists(id)

@@ -131,7 +131,8 @@ def compare(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     name: str = TASK_ARG,
     embedder: list[str] = typer.Option([], "--embedder", "-e", help="An embedder to try (repeatable); the task's "
                                                                    "own is always included"),
-    presets: bool = typer.Option(False, "--presets", help="Also try every preset (see `fewshot models`)"),
+    presets: bool = typer.Option(False, "--presets", help="Also try every preset for the task's kind of file, images "
+                                                                   "or audio (see `fewshot models`)"),
     folds: int | None = typer.Option(None, min=2, help="Number of folds [default: as for eval]"),
     as_json: bool = JSON_OPT,
     root: Path | None = ROOT_OPT,
@@ -143,7 +144,8 @@ def compare(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     failed (the others are still reported).
     """
     t = get_task(root, name)
-    specs = services.check_specs([t.config.embedder, *embedder, *([p.spec for p in PRESETS] if presets else [])])
+    same = [p.spec for p in PRESETS if p.media == t.media]  # those that can read the task's files
+    specs = services.check_specs([t.config.embedder, *embedder, *(same if presets else [])])
     if len(specs) < 2:
         usage("Give another --embedder to compare with, or --presets")
     _FLAGS.interrupt_note = "no task was changed"

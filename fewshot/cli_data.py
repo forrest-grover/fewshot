@@ -27,6 +27,7 @@ from .cli_common import (
     command_group,
     echo_json,
     error_text,
+    every,
     examples,
     expand,
     fail,
@@ -37,6 +38,7 @@ from .cli_common import (
     progress,
     report_failed,
     say,
+    things,
     usage,
     workspace,
 )
@@ -161,9 +163,9 @@ def inbox_add(name: str = TASK_ARG, paths: list[str] = IMAGES_ARG, strict: bool 
     if any was skipped.
     """
     t = get_task(root, name)
-    files = expand(paths)
+    files = expand(paths, t.media)
     waiting = {x.id for x in t.config.inbox}
-    FLAGS.interrupt_note = f"images stored before it are kept (`fewshot undo {name}` takes them back)"
+    FLAGS.interrupt_note = f"{things(t.media)} stored before it are kept (`fewshot undo {name}` takes them back)"
     with progress("Adding to the inbox") as update:
         result = services.add_to_inbox(t, blobs(files, update))
     skipped, failed = report_failed(result)
@@ -171,8 +173,9 @@ def inbox_add(name: str = TASK_ARG, paths: list[str] = IMAGES_ARG, strict: bool 
     o = Outcome(new, Counter(), len(skipped) + len(result.added) - new, len(failed))
     if new:
         there = f", skipped {o.skipped} labelled or waiting already" if o.skipped else ""
-        say(f"Added {new} images to the inbox of {name}{there}; {len(t.config.inbox)} waiting")
-    finish_adding(o, strict, f"Nothing new: all {o.skipped} images are labelled or in the inbox already")
+        say(f"Added {things(t.media, new)} to the inbox of {name}{there}; {len(t.config.inbox)} waiting")
+    finish_adding(o, strict, f"Nothing new: {every(t.media, o.skipped)} labelled or in the inbox already",
+                  media=t.media)
 
 
 @inbox_app.command("ls", epilog=examples("fewshot inbox ls pets", "fewshot inbox ls pets --sort confident --json"))
@@ -198,7 +201,7 @@ def inbox_ls(
         hint = "" if p is None else (f"unknown (closest: {p['top_label']})" if p["rejected"] else p["label"])
         stats = "" if p is None else f"conf={p['confidence']:.2f} margin={i['margin']:.2f} sim={p['similarity']:.3f}"
         typer.echo(f"{i['id'][:ID_LEN]}  {hint:24} {stats}  {i['source']}")
-    say(f"{len(t.config.inbox)} images in the inbox")
+    say(f"{things(t.media, len(t.config.inbox))} in the inbox")
 
 
 inbox_app.command("list", hidden=True)(inbox_ls)
@@ -245,7 +248,7 @@ def inbox_accept(  # pylint: disable=too-many-arguments,too-many-positional-argu
         fail(error_text(e))
     if new:
         say(f"Created class {(label or '').strip()} in {name}")
-    say(f"Labelled {n} inbox images; {len(t.config.inbox)} left")
+    say(f"Labelled {things(t.media, n)}; {len(t.config.inbox)} left")
 
 
 @inbox_app.command("dismiss", epilog=examples("fewshot inbox dismiss pets 3f2a9c01"))
@@ -256,4 +259,4 @@ def inbox_dismiss(name: str = TASK_ARG, ids: list[str] = INBOX_IDS_ARG, root: Pa
         n = t.dismiss(_ids(t, ids, inbox=True))
     except KeyError as e:  # the task was deleted meanwhile
         fail(error_text(e))
-    say(f"Dismissed {n} images; {len(t.config.inbox)} left")
+    say(f"Dismissed {things(t.media, n)}; {len(t.config.inbox)} left")

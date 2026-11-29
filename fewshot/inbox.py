@@ -13,8 +13,10 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING
 
+from .embedders import spec_media
 from .exceptions import ExampleNotFound
-from .images import image_ext, image_id
+from .images import image_id
+from .media import media_ext
 from .models import Example, InboxItem
 from .text import check_class_name
 
@@ -50,10 +52,10 @@ def plural(count: int, what: str = "image") -> str:
     return f"{count} {what}{'' if count == 1 else 's'}"
 
 
-def _decoded(data: bytes, source: str) -> tuple[bytes, str, str, str] | ValueError:
-    """``(data, id, extension, source)`` for a readable image, else the error."""
+def _decoded(data: bytes, source: str, media: str) -> tuple[bytes, str, str, str] | ValueError:
+    """``(data, id, extension, source)`` for a readable image (or audio file), else the error."""
     try:
-        return data, image_id(data), image_ext(data), source
+        return data, image_id(data), media_ext(data, media), source
     except ValueError as e:
         return e
 
@@ -62,6 +64,11 @@ class TaskInbox:
     """The inbox half of ``store.Task``, which provides the attributes and methods declared here."""
 
     config: TaskConfig
+
+    @property
+    def media(self) -> str:
+        """What the task holds, "image" or "audio": what its embedder embeds."""
+        return spec_media(self.config.embedder)
 
     def _writing(self) -> contextlib.AbstractContextManager[None]:  # pragma: no cover  # Task's
         raise NotImplementedError
@@ -100,7 +107,7 @@ class TaskInbox:
 
     def _inbox_batch(self, batch: list[tuple[bytes, str]], group: tuple[str, str]) -> list[InboxItem | ValueError]:
         """Add one chunk, in undo group ``group``."""
-        checked = [_decoded(data, source) for data, source in batch]  # before locking, like examples
+        checked = [_decoded(data, source, self.media) for data, source in batch]  # before locking, like examples
         out: list[InboxItem | ValueError] = []
         created: list[str] = []  # files this call wrote (an image kept for undo may be there already)
         new = 0

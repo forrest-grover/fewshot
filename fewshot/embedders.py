@@ -1,4 +1,4 @@
-"""Image (and optionally text) embedders.
+"""Image or audio (and optionally text) embedders.
 
 Every embedder returns L2-normalised float32 vectors so downstream classifiers
 can use dot products as cosine similarity. Embedders are identified by a spec
@@ -6,12 +6,14 @@ string of the form ``<backend>:<model>[@<pretrained>]``:
 
     openclip:PE-Core-B-16@meta
     timm:vit_small_patch14_dinov2.lvd142m
+    clap:laion/larger_clap_general  (audio; see fewshot.audio)
 """
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib
 import os
 import threading
 from abc import ABC, abstractmethod
@@ -41,6 +43,7 @@ class EmbedderInfo:
     label: str
     supports_text: bool
     notes: str
+    media: str = "image"  # what a task with this embedder holds: "image" or "audio"
 
 
 # Presets shown in the UI/CLI. Any valid spec string also works. Accuracy notes come from the
@@ -81,6 +84,20 @@ PRESETS: list[EmbedderInfo] = [
         "DINOv2 ViT-L/14",
         False,
         "Image-only, large.",
+    ),
+    EmbedderInfo(
+        "clap:laion/larger_clap_general",
+        "CLAP (LAION, general audio)",
+        True,
+        "Audio: sounds, animals, machines, music. Supports text descriptions.",
+        "audio",
+    ),
+    EmbedderInfo(
+        "whisper:openai/whisper-small",
+        "Whisper small encoder (OpenAI)",
+        False,
+        "Audio: spoken words and voices. No text descriptions. Weak on other sounds.",
+        "audio",
     ),
 ]
 
@@ -152,6 +169,7 @@ class Embedder(ABC):
     """Base class: batches images/texts and returns L2-normalised float32 rows."""
 
     spec: str
+    media: str = "image"  # what it embeds: "image", or "audio" (``fewshot.audio.AudioEmbedder``)
     supports_text: bool = False
     # Text hook: embedders that set ``supports_text`` provide this; ``embed_texts`` checks the flag first.
     _embed_text_batch: Callable[[list[str]], Vectors]
@@ -271,6 +289,11 @@ class Embedder(ABC):
                 i += len(batch)
         return np.concatenate(out)
 
+    def probe(self) -> Vectors:
+        """The embedding of a fixed input (an image here; a sound for an audio embedder), which
+        fingerprints the model (see ``cache_namespace``)."""
+        return self.embed_images([_probe_image()])
+
     def _checked(self, vecs: Any, n: int) -> Vectors:
         """``vecs`` as ``(n, dim)`` float32 unit rows; ``ValueError`` names the embedder if it can't be."""
         v = np.asarray(vecs, dtype=np.float32)
@@ -387,7 +410,7 @@ def _probe_image() -> Image.Image:
 
 
 def _fingerprint(emb: Embedder) -> str:
-    v = emb.embed_images([_probe_image()])
+    v = emb.probe()
     return hashlib.sha256(np.round(v, 4).astype(np.float32).tobytes()).hexdigest()[:12]
 
 
@@ -487,7 +510,12 @@ def _build(spec: str) -> Embedder:
         return _reported(spec, lambda: OpenCLIPEmbedder(spec, model, pretrained))
     if backend == "timm":
         return _reported(spec, lambda: TimmEmbedder(spec, rest))
-    raise ValueError(f"Unknown embedder backend {backend!r} (use 'openclip' or 'timm')")
+    if backend in AUDIO_BACKENDS:
+        audio = importlib.import_module("fewshot.audio")  # by name: it imports this module, and loads PyAV
+        kind = {"clap": audio.ClapEmbedder, "whisper": audio.WhisperEmbedder}[backend]
+        return _reported(spec, lambda: kind(spec, rest))
+    raise ValueError(f"Unknown embedder backend {backend!r} "
+                     "(use 'openclip' or 'timm', or 'clap' or 'whisper' for audio)")
 
 
 def report_loading(reporter: Callable[[str], None] | None) -> None:
@@ -612,4 +640,17 @@ def spec_supports_text(spec: str) -> bool:
     """
     with _load_lock:
         emb = _loaded.get(spec)
-    return emb.supports_text if emb is not None else spec.startswith("openclip:")
+    return emb.supports_text if emb is not None else spec.startswith(("openclip:", "clap:"))
+
+
+AUDIO_BACKENDS = ("clap", "whisper")
+
+
+def spec_media(spec: str) -> str:
+    """What the embedder for ``spec`` embeds, "image" or "audio": a registered or loaded embedder
+    says through its ``media``; for any other spec, the ``clap`` and ``whisper`` backends are audio."""
+    with _load_lock:
+        emb = _loaded.get(spec)
+    if emb is not None:
+        return emb.media
+    return "audio" if spec.partition(":")[0] in AUDIO_BACKENDS else "image"

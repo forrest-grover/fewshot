@@ -22,7 +22,7 @@ COPY pyproject.toml README.md ./
 COPY fewshot/ fewshot/
 COPY --from=web /src/web/dist web/dist
 # Editable, so the server finds the built UI next to the package (web/dist).
-RUN pip install -c constraints.txt -e ".[siglip]" \
+RUN pip install -c constraints.txt -e ".[siglip,audio]" \
     && useradd --uid 1000 --create-home fewshot \
     && mkdir -p /data /models && chown fewshot /data /models
 USER fewshot

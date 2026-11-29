@@ -590,10 +590,11 @@ IMAGE_HEADERS = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy":
 def _image(srv: Server, name: str, eid: str, size: int | None) -> FileResponse | Response:
     with refusals():
         path = srv.task(name).image_path(eid)
-    if size is None:
-        # Only ever served as an image (never e.g. HTML from a crafted import), and never sniffed.
+    audio = AUDIO_TYPES.get(path.suffix.lower())
+    if size is None or audio:  # audio has no thumbnail: the file itself
+        # Only ever served as an image or audio (never e.g. HTML from a crafted import), and never sniffed.
         kind = mimetypes.guess_type(path.name)[0] or ""
-        safe = kind if kind.startswith("image/") and kind != "image/svg+xml" else "application/octet-stream"
+        safe = audio or (kind if kind.startswith("image/") and kind != "image/svg+xml" else "application/octet-stream")
         return FileResponse(path, media_type=safe, headers={**CACHE_FOREVER, **IMAGE_HEADERS})
     try:
         data = thumbnail(path.read_bytes(), size)
@@ -605,16 +606,22 @@ def _image(srv: Server, name: str, eid: str, size: int | None) -> FileResponse |
 
 
 IMAGE_BYTES = {"schema": {"type": "string", "format": "binary"}}
+# How each audio extension a task stores is served (an audio-only WebM is not video/webm).
+AUDIO_TYPES = {".wav": "audio/wav", ".flac": "audio/flac", ".mp3": "audio/mpeg", ".ogg": "audio/ogg",
+               ".aac": "audio/aac", ".m4a": "audio/mp4", ".webm": "audio/webm", ".aiff": "audio/aiff"}
 
 
 @router.get("/api/tasks/{name}/examples/{eid}/image", response_model=None, response_class=Response, tags=["examples"],
-            summary="Get an example's image or thumbnail", responses={200: {
+            summary="Get an example's image or thumbnail, or its audio file", responses={200: {
                 "description": "The image file as stored (image/*, or application/octet-stream for a type not "
-                               "served as an image), or with size a JPEG thumbnail",
-                "content": {"image/*": IMAGE_BYTES, "application/octet-stream": IMAGE_BYTES}}})
+                               "served as an image), or with size a JPEG thumbnail; for an audio task the audio "
+                               "file as stored (audio/*), with or without size",
+                "content": {"image/*": IMAGE_BYTES, "audio/*": IMAGE_BYTES,
+                            "application/octet-stream": IMAGE_BYTES}}})
 async def example_image(srv: Srv, name: str, eid: str,
                         size: int | None = Query(None, ge=16, le=2048)) -> FileResponse | Response:
-    """Serve an example's image file, or with ``size`` a JPEG scaled down to fit in that many pixels."""
+    """Serve an example's image file, or with ``size`` a JPEG scaled down to fit in that many pixels;
+    an audio example's file either way."""
     return await srv.run(_image, srv, name, eid, size)
 
 
