@@ -33,6 +33,8 @@ log = logging.getLogger(__name__)
 
 _held = threading.local()  # ``count``: the file and workspace locks this thread holds (see ``workspace_lock``)
 WAIT_NOTICE_SECONDS = 1.0  # how long an exclusive ``workspace_lock`` waits before saying so
+TURNSTILE_SECONDS = 2.0  # the longest an exclusive ``workspace_lock`` keeps new changes waiting at a time
+_TURNSTILE_GAP = 0.05  # how long it then lets them through before closing the turnstile again
 
 
 @contextlib.contextmanager
@@ -135,9 +137,13 @@ def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None
     could keep a prune waiting for ever. The workspace folder (``tasks/``'s parent) is a
     turnstile: the exclusive lock is waited for holding it exclusively, and a shared one is only
     taken after passing it (taking it shared, and letting go at once), so changes that come after
-    a prune started wait for it. A thread already holding a task's lock or the workspace lock
-    doesn't wait at the turnstile: the prune may be waiting for a change that waits for that lock.
-    ``waiting`` is called once if the exclusive lock isn't had within ``WAIT_NOTICE_SECONDS``.
+    a prune started wait for it, while the changes in progress finish. Not for long, though: a
+    slow change in progress would hold up every other change in every process, so after
+    ``TURNSTILE_SECONDS`` the prune opens the turnstile briefly, lets the changes waiting there
+    through, and closes it again to wait for them. A thread already holding a task's lock or the
+    workspace lock doesn't wait at the turnstile: the prune may be waiting for a change that waits
+    for that lock. ``waiting`` is called once if the exclusive lock isn't had within
+    ``WAIT_NOTICE_SECONDS``.
 
     No-op without ``fcntl`` (Windows, whose locks are only exclusive: there a prune doesn't hold
     the tasks still)."""
@@ -158,8 +164,7 @@ def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None
         if shared:
             fcntl.flock(fd, fcntl.LOCK_SH)
         else:
-            with _turnstile(tasks.parent):
-                _wait_exclusive(fd, waiting)
+            _wait_exclusive(fd, tasks.parent, waiting)
         with _holding():
             yield
     finally:
@@ -181,18 +186,27 @@ def _turnstile(folder: Path, shared: bool = False) -> Iterator[None]:
         os.close(fd)
 
 
-def _wait_exclusive(fd: int, waiting: Callable[[], None] | None) -> None:
-    """Take an exclusive ``flock`` on ``fd``, calling ``waiting`` once it has waited ``WAIT_NOTICE_SECONDS``."""
-    deadline = time.monotonic() + WAIT_NOTICE_SECONDS
-    while waiting is not None and time.monotonic() < deadline:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return
-        except BlockingIOError:
-            time.sleep(0.02)
-    if waiting is not None:
-        waiting()
-    fcntl.flock(fd, fcntl.LOCK_EX)
+def _wait_exclusive(fd: int, turnstile: Path, waiting: Callable[[], None] | None) -> None:
+    """Take an exclusive ``flock`` on ``fd``, holding the ``turnstile`` for ``TURNSTILE_SECONDS``
+    at a time, and calling ``waiting`` once it has waited ``WAIT_NOTICE_SECONDS``."""
+    notice = time.monotonic() + WAIT_NOTICE_SECONDS
+    while True:
+        with _turnstile(turnstile):
+            until = time.monotonic() + TURNSTILE_SECONDS
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    pass
+                now = time.monotonic()
+                if waiting is not None and now >= notice:
+                    waiting()
+                    waiting = None
+                if now >= until:
+                    break
+                time.sleep(0.02)
+        time.sleep(_TURNSTILE_GAP)  # the changes waiting at the turnstile go through
 
 
 @contextlib.contextmanager

@@ -252,6 +252,7 @@ def test_prune_is_not_starved_by_a_stream_of_changes(ws, monkeypatch):
     t = two_each(ws)
     other = Workspace(ws.root)  # stands in for another process
     monkeypatch.setattr(fsutil, "WAIT_NOTICE_SECONDS", 0.1)
+    monkeypatch.setattr(fsutil, "TURNSTILE_SECONDS", 30)
     order: list[str] = []
     waited = threading.Event()
     with fsutil.workspace_lock(ws.root / "tasks", shared=True):  # a change in progress
@@ -274,6 +275,32 @@ def test_prune_is_not_starved_by_a_stream_of_changes(ws, monkeypatch):
     pruning.join(5)
     later.join(5)
     assert order == ["nested", "pruned (0, 0)", "x"]
+
+
+def test_a_slow_change_holds_up_other_changes_only_briefly(ws, monkeypatch):
+    """A prune waiting for a slow change keeps the changes that come after it waiting for no
+    longer than ``TURNSTILE_SECONDS`` at a time, then lets them through and waits again: it
+    says once that it is waiting, and prunes when the slow change is done."""
+    two_each(ws)
+    ws.create("u", embedder="fake:color")
+    other = Workspace(ws.root)  # stands in for another process
+    monkeypatch.setattr(fsutil, "WAIT_NOTICE_SECONDS", 0.1)
+    monkeypatch.setattr(fsutil, "TURNSTILE_SECONDS", 0.2)
+    order: list[str] = []
+    waited: list[bool] = []
+    with fsutil.workspace_lock(ws.root / "tasks", shared=True):  # a slow change in progress
+        pruning = threading.Thread(target=lambda: order.append(f"pruned {prune_unused(ws, waiting=lambda: waited.append(True))}"))
+        pruning.start()
+        time.sleep(0.15)
+        for i, name in enumerate("tut"):  # each gets through within the bound
+            later = threading.Thread(target=lambda n=name, c=f"c{i}": order.append(other.get(n).upsert_class(c).name))
+            later.start()
+            later.join(5)
+            assert not later.is_alive()
+        assert pruning.is_alive()
+    pruning.join(5)
+    assert order == ["c0", "c1", "c2", "pruned (0, 0)"]
+    assert waited == [True]
 
 
 def test_prune_needs_no_turnstile_it_cannot_open(ws, monkeypatch):
