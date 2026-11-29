@@ -278,9 +278,10 @@ def test_prune_is_not_starved_by_a_stream_of_changes(ws, monkeypatch):
 
 
 def test_a_slow_change_holds_up_other_changes_only_briefly(ws, monkeypatch):
-    """A prune waiting for a slow change keeps the changes that come after it waiting for no
-    longer than ``TURNSTILE_SECONDS`` at a time, then lets them through and waits again: it
-    says once that it is waiting, and prunes when the slow change is done."""
+    """A prune waiting for a slow change keeps each change that comes after it waiting for no
+    longer than ``TURNSTILE_SECONDS``, then lets it through and waits again, for as long as
+    ``TURNSTILE_PATIENCE_SECONDS``: it says once that it is waiting, and prunes when the slow
+    change is done."""
     two_each(ws)
     ws.create("u", embedder="fake:color")
     other = Workspace(ws.root)  # stands in for another process
@@ -288,6 +289,7 @@ def test_a_slow_change_holds_up_other_changes_only_briefly(ws, monkeypatch):
     monkeypatch.setattr(fsutil, "TURNSTILE_SECONDS", 0.2)
     order: list[str] = []
     waited: list[bool] = []
+    waits: list[float] = []
 
     def prune():
         order.append(f"pruned {prune_unused(ws, waiting=lambda: waited.append(True))}")
@@ -296,15 +298,19 @@ def test_a_slow_change_holds_up_other_changes_only_briefly(ws, monkeypatch):
         pruning = threading.Thread(target=prune)
         pruning.start()
         time.sleep(0.15)
-        for i, name in enumerate("tut"):  # each gets through within the bound
+        for i, name in enumerate("tuttut"):  # each gets through within the bound
+            start = time.monotonic()
             later = threading.Thread(target=lambda n=name, c=f"c{i}": order.append(other.get(n).upsert_class(c).name))
             later.start()
             later.join(5)
+            waits.append(time.monotonic() - start)
             assert not later.is_alive()
+            time.sleep(0.1)  # the next comes in a later wait
         assert pruning.is_alive()
     pruning.join(5)
-    assert order == ["c0", "c1", "c2", "pruned (0, 0)"]
+    assert order == [f"c{i}" for i in range(6)] + ["pruned (0, 0)"]
     assert waited == [True]
+    assert max(waits) < 0.2 + 0.25  # the waits don't grow before the prune has waited long
 
 
 def _overlapping_changes(ws, hold, stop):
@@ -330,12 +336,15 @@ def _overlapping_changes(ws, hold, stop):
 
 def test_overlapping_slow_changes_cannot_starve_a_prune(ws, monkeypatch):
     """Changes each longer than the turnstile's first wait, always one in progress, would keep a
-    prune waiting for ever were the waits all as long: they double until one outlasts a change,
-    and no change waits longer than the wait it came in. (The defaults, scaled down to be quick.)"""
+    prune waiting for ever were the waits all as long: once the prune has waited
+    ``TURNSTILE_PATIENCE_SECONDS`` they double until one outlasts a change, and no change waits
+    longer than the wait it came in. (The defaults, scaled down to be quick.)"""
     two_each(ws)
     scale = 0.1
     turnstile, longest = fsutil.TURNSTILE_SECONDS * scale, fsutil.TURNSTILE_MAX_SECONDS * scale
+    patience = fsutil.TURNSTILE_PATIENCE_SECONDS * scale
     monkeypatch.setattr(fsutil, "TURNSTILE_SECONDS", turnstile)
+    monkeypatch.setattr(fsutil, "TURNSTILE_PATIENCE_SECONDS", patience)
     monkeypatch.setattr(fsutil, "TURNSTILE_MAX_SECONDS", longest)
     monkeypatch.setattr(fsutil, "_TURNSTILE_GAP", fsutil._TURNSTILE_GAP * scale)  # pylint: disable=protected-access
     hold = turnstile * 1.5
@@ -345,12 +354,12 @@ def test_overlapping_slow_changes_cannot_starve_a_prune(ws, monkeypatch):
     done: list[tuple[int, int]] = []
     pruning = threading.Thread(target=lambda: done.append(prune_unused(ws)))
     pruning.start()
-    pruning.join(10 * turnstile)
+    pruning.join(patience + 10 * turnstile)
     stop.set()
     for th in [pruning, *threads]:
         th.join(10)
     assert done == [(0, 0)]
-    assert time.monotonic() - start < 2 * turnstile + 2 * hold + 1  # the second wait outlasts any change
+    assert time.monotonic() - start < patience + 2 * turnstile + 2 * hold + 1  # a doubled wait outlasts a change
     assert waits[0] < 2 * turnstile + 0.5  # a change waits at most the wait it comes in
 
 
@@ -372,6 +381,27 @@ def test_concurrent_prunes_take_turns(ws, monkeypatch):
     pruning.join(5)
     assert done == [(0, 0)]
     assert sorted(p.name for p in ws.task_folders()) == ["t"]
+
+
+def test_a_dry_run_makes_no_prune_queue(ws, monkeypatch):
+    """A dry run writes nothing, not even the prune queue's lock file; one already there it waits
+    its turn on all the same."""
+    two_each(ws)
+    queue = ws.root / fsutil.PRUNE_QUEUE
+    assert prune_unused(ws, dry_run=True) == (0, 0)
+    assert not queue.exists()
+    assert prune_unused(ws) == (0, 0)
+    assert queue.exists()
+    monkeypatch.setattr(fsutil, "WAIT_NOTICE_SECONDS", 0.1)
+    waited = threading.Event()
+    done: list[tuple[int, int]] = []
+    with fsutil.file_lock(queue):  # another prune's turn
+        pruning = threading.Thread(target=lambda: done.append(prune_unused(ws, dry_run=True, waiting=waited.set)))
+        pruning.start()
+        assert waited.wait(5)
+        assert not done
+    pruning.join(5)
+    assert done == [(0, 0)]
 
 
 def test_prune_needs_no_turnstile_it_cannot_open(ws, monkeypatch):

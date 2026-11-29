@@ -33,8 +33,9 @@ log = logging.getLogger(__name__)
 
 _held = threading.local()  # ``count``: the file and workspace locks this thread holds (see ``workspace_lock``)
 WAIT_NOTICE_SECONDS = 1.0  # how long an exclusive ``workspace_lock`` waits before saying so
-TURNSTILE_SECONDS = 2.0  # how long an exclusive ``workspace_lock`` first keeps new changes waiting
-TURNSTILE_MAX_SECONDS = 60.0  # each wait after that is twice as long as the last, up to this
+TURNSTILE_SECONDS = 2.0  # how long an exclusive ``workspace_lock`` keeps new changes waiting at a time
+TURNSTILE_PATIENCE_SECONDS = 30.0  # after waiting this long in all, each wait is twice as long as the last
+TURNSTILE_MAX_SECONDS = 16.0  # up to this
 _TURNSTILE_GAP = 0.05  # how long it lets them through between waits before closing the turnstile again
 PRUNE_QUEUE = ".prune.lock"  # in the workspace folder: exclusive ``workspace_lock`` holders take turns on it
 
@@ -128,7 +129,8 @@ def _lock(fd: int, shared: bool = False) -> None:
 
 
 @contextlib.contextmanager
-def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None] | None = None) -> Iterator[None]:
+def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None] | None = None,
+                   create: bool = True) -> Iterator[None]:
     """Hold the workspace lock: a ``flock`` on its ``tasks/`` folder itself, so no file is made for
     it. Every change to a task, and every create, rename and delete, holds it ``shared``;
     ``cache.prune_unused`` exclusively, to hold every task still at once with one open file. A
@@ -140,16 +142,21 @@ def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None
     turnstile: the exclusive lock is waited for holding it exclusively, and a shared one is only
     taken after passing it (taking it shared, and letting go at once), so changes that come after
     a prune started wait for it, while the changes in progress finish. Not for long, though: a
-    slow change in progress would hold up every other change in every process, so after
-    ``TURNSTILE_SECONDS`` the prune opens the turnstile briefly, lets the changes waiting there
-    through, and closes it again to wait for them, each time twice as long as the last (up to
-    ``TURNSTILE_MAX_SECONDS``): a change waits no longer than the wait it comes in, and once a
+    slow change in progress would hold up every other change in every process, so the prune
+    holds the turnstile for ``TURNSTILE_SECONDS`` at a time, then opens it briefly to let the
+    changes waiting there through, and closes it again to wait for them. Changes that keep
+    overlapping, each longer than that, could still keep it waiting for ever: once it has waited
+    ``TURNSTILE_PATIENCE_SECONDS`` in all, each wait is twice as long as the last, up to
+    ``TURNSTILE_MAX_SECONDS``. A change waits no longer than the wait it comes in, and once a
     wait outlasts the longest of the changes in progress, the prune gets in, however they overlap
     (unless each takes longer than ``TURNSTILE_MAX_SECONDS``). A thread already holding a task's
     lock or the workspace lock doesn't wait at the turnstile: the prune may be waiting for a change
     that waits for that lock.
     Exclusive holders first take turns on a lock file (``PRUNE_QUEUE``, in the workspace folder,
     beside ``tasks/``), so two prunes don't both hold the turnstile, each taking the other's gap.
+    Without ``create`` (a dry run, which writes nothing) that file is used only if it is there
+    already; as where it can't be made (a workspace this user can't write to), the turn is
+    otherwise skipped, which only makes the waits at the turnstile shorter.
     ``waiting`` is called once if the exclusive lock isn't had within ``WAIT_NOTICE_SECONDS``.
 
     No-op without ``fcntl`` (Windows, whose locks are only exclusive: there a prune doesn't hold
@@ -173,7 +180,7 @@ def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None
                 fcntl.flock(fd, fcntl.LOCK_SH)
             else:
                 tick = _notice(waiting)
-                queue.enter_context(_queue(tasks.parent / PRUNE_QUEUE, tick))
+                queue.enter_context(_queue(tasks.parent / PRUNE_QUEUE, tick, create))
                 _wait_exclusive(fd, tasks.parent, tick)
             with _holding():
                 yield
@@ -209,11 +216,12 @@ def _poll(fd: int, until: float, tick: Callable[[], None]) -> bool:
 
 
 @contextlib.contextmanager
-def _queue(path: Path, tick: Callable[[], None]) -> Iterator[None]:
-    """Hold an exclusive ``flock`` on lock file ``path`` (created if missing), calling ``tick``
-    while waiting for it; nothing if it can't be opened (a workspace this user can't write to)."""
+def _queue(path: Path, tick: Callable[[], None], create: bool = True) -> Iterator[None]:
+    """Hold an exclusive ``flock`` on lock file ``path`` (created if missing, if ``create``),
+    calling ``tick`` while waiting for it; nothing if it can't be opened (missing, or in a
+    workspace this user can't write to)."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o666)
+        fd = os.open(path, os.O_RDONLY | (os.O_CREAT if create else 0), 0o666)
     except OSError:
         yield
         return
@@ -240,14 +248,16 @@ def _turnstile(folder: Path, shared: bool = False) -> Iterator[None]:
 
 
 def _wait_exclusive(fd: int, turnstile: Path, tick: Callable[[], None]) -> None:
-    """Take an exclusive ``flock`` on ``fd``, holding the ``turnstile`` for ``TURNSTILE_SECONDS``,
-    then twice as long each time (up to ``TURNSTILE_MAX_SECONDS``), and calling ``tick`` meanwhile."""
-    hold = TURNSTILE_SECONDS
+    """Take an exclusive ``flock`` on ``fd``, holding the ``turnstile`` for ``TURNSTILE_SECONDS``
+    at a time, then (after ``TURNSTILE_PATIENCE_SECONDS`` in all) twice as long each time, up to
+    ``TURNSTILE_MAX_SECONDS``, and calling ``tick`` meanwhile."""
+    hold, patient_until = TURNSTILE_SECONDS, time.monotonic() + TURNSTILE_PATIENCE_SECONDS
     while True:
         with _turnstile(turnstile):
             if _poll(fd, time.monotonic() + hold, tick):
                 return
-        hold = min(2 * hold, TURNSTILE_MAX_SECONDS)
+        if time.monotonic() >= patient_until:
+            hold = min(2 * hold, TURNSTILE_MAX_SECONDS)
         time.sleep(_TURNSTILE_GAP)  # the changes waiting at the turnstile go through
 
 

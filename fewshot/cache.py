@@ -210,14 +210,15 @@ class EmbeddingCache:
 
 
 def _hold_every_task(ws: Workspace, locks: contextlib.ExitStack,
-                     waiting: Callable[[], None] | None = None) -> list[Task]:
+                     waiting: Callable[[], None] | None = None, dry_run: bool = False) -> list[Task]:
     """Every task of ``ws``, all held still until ``locks`` closes: by the workspace lock, which
     every change, create, rename and delete holds shared (``fsutil.workspace_lock``), taken here
     exclusively, so one open file holds any number of tasks; ``waiting`` is called if that takes a
-    while (changes in progress finish first, and those that come after wait). Raises
-    ``ValueError`` naming the tasks that can't be read."""
+    while (changes in progress finish first, and those that come after wait). A ``dry_run``
+    creates no file for it (see ``workspace_lock``). Raises ``ValueError`` naming the tasks that
+    can't be read."""
     try:
-        locks.enter_context(workspace_lock(ws.root / "tasks", waiting=waiting))
+        locks.enter_context(workspace_lock(ws.root / "tasks", waiting=waiting, create=not dry_run))
     except FileNotFoundError:  # no tasks folder: a workspace not made yet, with no tasks
         return []
     tasks, unreadable = [], []
@@ -245,18 +246,18 @@ def prune_unused(ws: Workspace, dry_run: bool = False, vacuum: bool = False,
     Every task is held still (see ``_hold_every_task``) while the vectors to keep are worked out
     and the others deleted, so an image added meanwhile can't lose its vector, and no task is
     renamed, made or deleted meanwhile: changes wait until then, reads don't. Before that it waits
-    for the changes in progress, holding up new ones for ``fsutil.TURNSTILE_SECONDS`` at first,
-    and twice as long each time after (see ``workspace_lock``), and for any other prune to finish;
+    for the changes in progress, holding up new ones for ``fsutil.TURNSTILE_SECONDS`` at a time,
+    longer if it has to wait long (see ``workspace_lock``), and for any other prune to finish;
     ``waiting`` is called if that takes a second or more. Raises ``ValueError`` if a task can't be
     read, since its vectors would be lost."""
     try:  # a dry run writes nothing, so it works where this user can't write
         cache = EmbeddingCache(ws.cache_path, read_only=dry_run)
     except FileNotFoundError:  # nothing cached yet
         with contextlib.ExitStack() as locks:  # still refuses unreadable tasks
-            _hold_every_task(ws, locks, waiting)
+            _hold_every_task(ws, locks, waiting, dry_run)
         return 0, 0
     with contextlib.ExitStack() as locks:
-        tasks = _hold_every_task(ws, locks, waiting)
+        tasks = _hold_every_task(ws, locks, waiting, dry_run)
         ids = {e.id for t in tasks for e in [*t.config.examples, *t.config.inbox]}
         ids |= {f.split("/", 1)[1].rsplit(".", 1)[0] for t in tasks for f in t.kept_files()}
         n = cache.prune({k for i in ids for k in image_keys(i)}, dry_run=dry_run)
