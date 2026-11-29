@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -208,13 +209,15 @@ class EmbeddingCache:
             self._conn.execute("VACUUM")
 
 
-def _hold_every_task(ws: Workspace, locks: contextlib.ExitStack) -> list[Task]:
+def _hold_every_task(ws: Workspace, locks: contextlib.ExitStack,
+                     waiting: Callable[[], None] | None = None) -> list[Task]:
     """Every task of ``ws``, all held still until ``locks`` closes: by the workspace lock, which
     every change, create, rename and delete holds shared (``fsutil.workspace_lock``), taken here
-    exclusively, so one open file holds any number of tasks. Raises ``ValueError`` naming the tasks
-    that can't be read."""
+    exclusively, so one open file holds any number of tasks; ``waiting`` is called if that takes a
+    while (changes in progress finish first, and those that come after wait). Raises
+    ``ValueError`` naming the tasks that can't be read."""
     try:
-        locks.enter_context(workspace_lock(ws.root / "tasks"))
+        locks.enter_context(workspace_lock(ws.root / "tasks", waiting=waiting))
     except FileNotFoundError:  # no tasks folder: a workspace not made yet, with no tasks
         return []
     tasks, unreadable = [], []
@@ -230,7 +233,8 @@ def _hold_every_task(ws: Workspace, locks: contextlib.ExitStack) -> list[Task]:
     return tasks
 
 
-def prune_unused(ws: Workspace, dry_run: bool = False, vacuum: bool = False) -> tuple[int, int]:
+def prune_unused(ws: Workspace, dry_run: bool = False, vacuum: bool = False,
+                 waiting: Callable[[], None] | None = None) -> tuple[int, int]:
     """Delete the vectors in ``ws``'s cache that no task uses: neither its examples and inbox nor
     the images undo or redo may bring back (text vectors are kept). Unless ``dry_run``, stored
     images no task links to go too. Returns how many vectors were (or, with ``dry_run``, would be)
@@ -240,16 +244,17 @@ def prune_unused(ws: Workspace, dry_run: bool = False, vacuum: bool = False) -> 
 
     Every task is held still (see ``_hold_every_task``) while the vectors to keep are worked out
     and the others deleted, so an image added meanwhile can't lose its vector, and no task is
-    renamed, made or deleted meanwhile: changes wait until then, reads don't. Raises
-    ``ValueError`` if a task can't be read, since its vectors would be lost."""
+    renamed, made or deleted meanwhile: changes wait until then, reads don't. ``waiting`` is
+    called if changes in progress keep it waiting for a second or more. Raises ``ValueError`` if
+    a task can't be read, since its vectors would be lost."""
     try:  # a dry run writes nothing, so it works where this user can't write
         cache = EmbeddingCache(ws.cache_path, read_only=dry_run)
     except FileNotFoundError:  # nothing cached yet
         with contextlib.ExitStack() as locks:  # still refuses unreadable tasks
-            _hold_every_task(ws, locks)
+            _hold_every_task(ws, locks, waiting)
         return 0, 0
     with contextlib.ExitStack() as locks:
-        tasks = _hold_every_task(ws, locks)
+        tasks = _hold_every_task(ws, locks, waiting)
         ids = {e.id for t in tasks for e in [*t.config.examples, *t.config.inbox]}
         ids |= {f.split("/", 1)[1].rsplit(".", 1)[0] for t in tasks for f in t.kept_files()}
         n = cache.prune({k for i in ids for k in image_keys(i)}, dry_run=dry_run)

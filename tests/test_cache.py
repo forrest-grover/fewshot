@@ -10,7 +10,7 @@ import time
 import numpy as np
 import pytest
 
-from fewshot import store
+from fewshot import fsutil, store
 from fewshot.cache import EmbeddingCache, prune_unused
 from fewshot.store import Workspace
 from tests.conftest import two_each
@@ -242,6 +242,53 @@ def test_prune_cache_holds_every_task_still(ws, monkeypatch):
     assert len(done) == 4
     assert sorted(p.name for p in ws.task_folders()) == ["t", "u", "w"]
     assert "x" in Workspace(ws.root).get("t").class_names()
+
+
+def test_prune_is_not_starved_by_a_stream_of_changes(ws, monkeypatch):
+    """flock grants new shared locks while an exclusive one waits; changes that start after a
+    prune began waiting still wait for it, and the prune says it is waiting. A change made while
+    holding a task's lock (a duplicate reads its source held still) gets in: the change the prune
+    waits for may wait for that lock."""
+    t = two_each(ws)
+    other = Workspace(ws.root)  # stands in for another process
+    monkeypatch.setattr(fsutil, "WAIT_NOTICE_SECONDS", 0.1)
+    order: list[str] = []
+    waited = threading.Event()
+    with fsutil.workspace_lock(ws.root / "tasks", shared=True):  # a change in progress
+        pruning = threading.Thread(target=lambda: order.append(f"pruned {prune_unused(ws, waiting=waited.set)}"))
+        pruning.start()
+        assert waited.wait(5)
+        later = threading.Thread(target=lambda: order.append(other.get("t").upsert_class("x").name))
+        later.start()
+        later.join(0.3)
+        assert later.is_alive()  # waits at the turnstile, not let past the waiting prune
+
+        def duplicating():  # a change holding a task's lock isn't kept waiting
+            with t.locked(), fsutil.workspace_lock(ws.root / "tasks", shared=True):
+                order.append("nested")
+
+        nested = threading.Thread(target=duplicating)
+        nested.start()
+        nested.join(5)
+        assert not nested.is_alive()
+    pruning.join(5)
+    later.join(5)
+    assert order == ["nested", "pruned (0, 0)", "x"]
+
+
+def test_prune_needs_no_turnstile_it_cannot_open(ws, monkeypatch):
+    """A workspace folder this user can't open has no turnstile; locking goes on without it."""
+    two_each(ws)
+    real = os.open
+
+    def no_root(path, *args, **kw):
+        if os.fspath(path) == os.fspath(ws.root):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(os, "open", no_root)
+    assert prune_unused(ws, waiting=lambda: pytest.fail("nothing to wait for")) == (0, 0)
+    ws.get("t").upsert_class("x")
 
 
 def test_prune_holds_any_number_of_tasks_with_one_file(ws):

@@ -11,9 +11,10 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,19 @@ if fcntl is None:  # pragma: no cover  # Windows only
 
 
 log = logging.getLogger(__name__)
+
+_held = threading.local()  # ``count``: the file and workspace locks this thread holds (see ``workspace_lock``)
+WAIT_NOTICE_SECONDS = 1.0  # how long an exclusive ``workspace_lock`` waits before saying so
+
+
+@contextlib.contextmanager
+def _holding() -> Iterator[None]:
+    """Count a lock this thread holds for the length of the block."""
+    _held.count = getattr(_held, "count", 0) + 1
+    try:
+        yield
+    finally:
+        _held.count -= 1
 
 # (inode, mtime_ns, ctime_ns, size): changes whenever task.json is replaced. The ctime (set when the
 # new file is renamed into place) guards against a freed inode being reused within one mtime tick.
@@ -75,7 +89,8 @@ def file_lock(path: Path, shared: bool = False, guard: Path | None = None) -> It
             raise
         os.close(fd)
     try:
-        yield
+        with _holding():
+            yield
     finally:
         os.close(fd)  # releases the lock
 
@@ -109,15 +124,29 @@ def _lock(fd: int, shared: bool = False) -> None:
 
 
 @contextlib.contextmanager
-def workspace_lock(tasks: Path, shared: bool = False) -> Iterator[None]:
+def workspace_lock(tasks: Path, shared: bool = False, waiting: Callable[[], None] | None = None) -> Iterator[None]:
     """Hold the workspace lock: a ``flock`` on its ``tasks/`` folder itself, so no file is made for
     it. Every change to a task, and every create, rename and delete, holds it ``shared``;
     ``cache.prune_unused`` exclusively, to hold every task still at once with one open file. A
     folder this user can't open is locked by no writer either: a shared lock then locks nothing.
-    Raises ``FileNotFoundError`` if the folder is missing. No-op without ``fcntl``."""
+    Raises ``FileNotFoundError`` if the folder is missing.
+
+    ``flock`` grants a shared lock while an exclusive one waits, so a steady stream of changes
+    could keep a prune waiting for ever. The workspace folder (``tasks/``'s parent) is a
+    turnstile: the exclusive lock is waited for holding it exclusively, and a shared one is only
+    taken after passing it (taking it shared, and letting go at once), so changes that come after
+    a prune started wait for it. A thread already holding a task's lock or the workspace lock
+    doesn't wait at the turnstile: the prune may be waiting for a change that waits for that lock.
+    ``waiting`` is called once if the exclusive lock isn't had within ``WAIT_NOTICE_SECONDS``.
+
+    No-op without ``fcntl`` (Windows, whose locks are only exclusive: there a prune doesn't hold
+    the tasks still)."""
     if fcntl is None:  # pragma: no cover  # Windows
         yield
         return
+    if shared and not getattr(_held, "count", 0):
+        with _turnstile(tasks.parent, shared=True):
+            pass
     try:
         fd = os.open(tasks, os.O_RDONLY)
     except PermissionError:
@@ -126,10 +155,44 @@ def workspace_lock(tasks: Path, shared: bool = False) -> Iterator[None]:
         yield
         return
     try:
+        if shared:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+        else:
+            with _turnstile(tasks.parent):
+                _wait_exclusive(fd, waiting)
+        with _holding():
+            yield
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _turnstile(folder: Path, shared: bool = False) -> Iterator[None]:
+    """Hold a ``flock`` on ``folder`` itself (see ``workspace_lock``); nothing if it can't be opened."""
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError:  # a folder this user can't open: no turnstile, as before there was one
+        yield
+        return
+    try:
         fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         yield
     finally:
         os.close(fd)
+
+
+def _wait_exclusive(fd: int, waiting: Callable[[], None] | None) -> None:
+    """Take an exclusive ``flock`` on ``fd``, calling ``waiting`` once it has waited ``WAIT_NOTICE_SECONDS``."""
+    deadline = time.monotonic() + WAIT_NOTICE_SECONDS
+    while waiting is not None and time.monotonic() < deadline:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            time.sleep(0.02)
+    if waiting is not None:
+        waiting()
+    fcntl.flock(fd, fcntl.LOCK_EX)
 
 
 @contextlib.contextmanager
