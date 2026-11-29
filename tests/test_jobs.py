@@ -3,6 +3,7 @@
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -341,6 +342,21 @@ def test_a_job_follows_its_task_renamed_by_the_server(client, monkeypatch, kind,
     else:
         assert [r.get("error") for r in job["result"]["results"]] == [None]
         assert kept["comparison"] == job["result"]
+
+
+def test_a_rename_moves_only_its_tasks_jobs():
+    """A rename takes the jobs of that task (by uid and old name) to its new name; only those of the
+    version just before the rename become jobs of the renamed version."""
+    jobs = Jobs()
+    gate = threading.Event()
+    made = [Job(task="a", kind="k", uid="u", revision=4), Job(task="a", kind="k", uid="u", revision=3),
+            Job(task="a", kind="k", uid="other", revision=4), Job(task="copy", kind="k", uid="u", revision=4)]
+    for j in made:
+        jobs.start(j, lambda _progress: gate.wait(5))
+    renamed = SimpleNamespace(name="b", config=SimpleNamespace(uid="u", revision=5))
+    assert jobs.renamed("a", renamed) is renamed  # type: ignore[arg-type,comparison-overlap]
+    gate.set()
+    assert [(j.task, j.revision) for j in made] == [("b", 5), ("b", 3), ("a", 4), ("copy", 4)]
 
 
 def test_a_job_is_listed_and_shared_under_its_tasks_new_name(client, monkeypatch):
