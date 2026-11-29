@@ -42,6 +42,12 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _stored_uid(data: dict[str, Any]) -> str:
+    """The uid of a task saved before tasks had one, derived from its saved name and creation time
+    (which only a save changes, and every save writes the uid), so every process reading it agrees."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"fewshot-task:{data.get('created')}/{data.get('name')}").hex
+
+
 def _read_config(path: Path) -> tuple[TaskConfig, FileStamp]:
     """Parse ``path/task.json`` and stamp the exact file that was read.
 
@@ -153,12 +159,12 @@ class TaskConfig(BaseModel):
     @classmethod
     def _stored_defaults(cls, data: Any, info: ValidationInfo) -> Any:
         stored = info.context and info.context.get("stored") and isinstance(data, dict)
-        return {**STORED_DEFAULTS, **data} if stored else data
+        return {**STORED_DEFAULTS, "uid": _stored_uid(data), **data} if stored else data
 
     @classmethod
     def stored(cls, data: bytes | str) -> TaskConfig:
         """Parse a saved task.json (or a kept version or an export of one), reading settings it
-        predates as ``STORED_DEFAULTS``. Raises ``ValidationError``."""
+        predates as ``STORED_DEFAULTS`` (and a missing uid as one derived from it). Raises ``ValidationError``."""
         return cls.model_validate_json(data, context={"stored": True})
 
     def files(self) -> set[str]:

@@ -2,6 +2,7 @@
 
 import io
 import json
+import shutil
 import zipfile
 
 import pytest
@@ -137,11 +138,37 @@ def test_threshold_changes_keep_the_evaluation_current(ws):
     assert t.last_evaluation()["revision"] == old
 
 
-def _without_names_as_text(f):
+def _without(f, *keys):
     data = json.loads(f.read_bytes())
-    del data["names_as_text"]
+    for k in keys:
+        del data[k]
     f.unlink()  # kept versions are hard links to replaced task.json files
     f.write_text(json.dumps(data))
+
+
+def test_tasks_saved_before_uids_get_one_every_process_agrees_on(ws):
+    """A task.json from before tasks had a uid reads as the same uid in every process, before
+    and after any of them saves it (which writes it) or renames the task."""
+    t = red_blue_task(ws)
+    _without(t.path / "task.json", "uid")
+    a, b = Workspace(ws.root).get("t"), Workspace(ws.root).get("t")
+    uid = a.config.uid
+    assert b.config.uid == uid == Workspace(ws.root).get("t").config.uid
+    a.upsert_class("x")
+    assert json.loads((t.path / "task.json").read_bytes())["uid"] == uid  # written at the save
+    b.refresh()
+    assert b.config.uid == uid
+    assert Workspace(ws.root).rename("t", "u").config.uid == uid
+    v = ws.root / "tasks" / "v"
+    shutil.copytree(ws.root / "tasks" / "u", v)
+    data = json.loads((v / "task.json").read_bytes())
+    (v / "task.json").write_text(json.dumps({**data, "name": "v", "uid": None} | {"uid": "x"}))
+    _without(v / "task.json", "uid", "created")  # hand-written, say
+    assert Workspace(ws.root).get("v").config.uid == Workspace(ws.root).get("v").config.uid != uid
+
+
+def _without_names_as_text(f):
+    _without(f, "names_as_text")
 
 
 def test_tasks_saved_before_names_as_text_keep_it_off(ws):
