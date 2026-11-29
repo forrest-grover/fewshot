@@ -11,6 +11,7 @@
 - **Changed:** The package description and `fewshot -h` say images and sounds, not just images.
 - **Docs:** `UNKNOWN_CLASSIFIER` is no longer listed among the API's 400 codes (an unknown classifier is a 422 `VALIDATION_FAILED`), and the schema's description now covers sounds.
 - **Fixed:** The `dev` extra declares setuptools, which the wheel test builds with.
+- **Docs:** `UNKNOWN_CLASSIFIER` is also gone from `fewshot.errors.CODES`, which now matches the table in docs/api.md.
 
 ### Audio
 
@@ -20,11 +21,11 @@
 - In the UI, audio shows as a play button and the file's name where an image would be, plays one clip at a time, opens in a player (Space pauses), is uploaded unscaled, and the embedder menus group presets into Images and Audio.
 - The CLI's messages count audio files in an audio task ("Imported 3 audio files"), and say "1 image" rather than "1 images"; "Nothing new" says "the image is" or "all 3 images are". `fewshot inbox accept` says "Labelled 2 images; 5 left".
 - **Fixed:** Fused CLAP models (such as `clap:laion/clap-htsat-fused`) gave a clip a random vector that depended on the other clips in its batch; they are now deterministic. Unfused models, the preset included, are unchanged.
-- **Fixed:** Audio files with a damaged frame, or MP3s joined end to end (the second's ID3 tag mid-stream), are read with the damaged packets skipped instead of being refused; a file is refused only if more than a quarter of its packets can't be decoded.
+- **Fixed:** Audio files with a damaged frame, or MP3s joined end to end, even when the second has cover art, are read with the damaged packets skipped instead of being refused. A file is refused if more than a quarter of its packets can't be decoded, not counting the packets an ID3 tag (such as cover art) is split into.
 - **Fixed:** Decoding a stream that changes rate often stops at the 5-minute limit instead of reading past it.
 - **Fixed:** An audio stream whose sample rate or channels change part way, such as two files joined together, now decodes instead of failing with a bare "Frame does not match AudioResampler setup." error.
-- **Fixed:** An audio file made of many tiny frames that fail to decode no longer costs seconds and gigabytes of memory. Only a count and the first error are kept, and the file is refused as soon as 1024 packets have failed and they are more than a quarter of those read. A file whose first 1024 packets give no sound is refused too.
-- **Fixed:** Running out of memory while reading an audio file is no longer reported as "Not a readable audio file".
+- **Fixed:** An audio file made of many tiny packets, whether they fail to decode or decode to a sample or two each, no longer costs seconds to minutes and gigabytes of memory. Decoding stops, refusing the file, once it has read more than 1024 packets plus 1000 for each second of sound (real files have at most a few hundred a second), and samples are gathered in one buffer rather than one array per packet.
+- **Fixed:** Running out of memory while reading an audio file, in Python or in FFmpeg (its ENOMEM while decoding a packet), is no longer reported as a damaged packet or an unreadable file; the MemoryError propagates.
 
 ### Command line
 
@@ -65,7 +66,7 @@ Behaviour
 - **Fixed:** `predict --json`/`--jsonl`/`--csv` and `watch`'s `predictions.jsonl` name a file whose name isn't UTF-8 as Windows-1252, one path component at a time, as stored sources are, so the output is valid UTF-8.
 - **Fixed:** `predict --from-file` keeps leading and trailing spaces in names; only line endings are removed, and blank lines are skipped.
 - **Changed:** `predict` (and `add`, `inbox add`) search symlinked subfolders of a folder, each folder once, so a link loop is safe.
-- **Fixed:** `import` with the same image in two class folders imports it into one class only. It decides after reading every file: an example stays in its class if that class's folder has a copy, moves to the one folder that has it, or stays put if several do; a new image goes to the first folder in sorted order. `--shots` is applied afterwards, so a copy never uses up a shot and two copies in one folder count as one. Each copy left out is a warning that names both files (an "audio file" in an audio task), and a file that changes while it is imported is reported and skipped. Copies left out don't make the command fail (only `--strict` does), so re-importing an unchanged folder still says "Nothing new", and an import that only left out copies says "Nothing imported: left out N images as copies…". `Task.add_examples_from_dir` follows the same rule, reads the task again first, and raises a `UserWarning` for each copy.
+- **Fixed:** `import` with the same image in two class folders imports it into one class only. An example stays in its class if that class's folder has a copy, or moves to the one other folder that has it (with `--shots`, only once every other folder was read in full and that folder has a shot left); a new image goes to the first folder in sorted order that read it. Copies never use up a shot, and two copies in one folder count as one. Each copy left out in another folder is a warning that names both files (an "audio file" in an audio task), and a file that changes while it is imported is reported and skipped. Copies left out don't make the command fail (only `--strict` does), so re-importing an unchanged folder still says "Nothing new". `Task.add_examples_from_dir` follows the same rule, reads the task again first, and raises a `UserWarning` for each copy.
 - **Fixed:** `inbox add` counts an image given twice once.
 - **Fixed:** `export TASK dir/` refuses a path ending in `/` when the folder doesn't exist, instead of writing a file named `dir`.
 - **Fixed:** output that can't be written (`> /dev/full`) is an error with exit status 1, not exit 120 with "Exception ignored"; a reader that goes away (`| head`) exits 1 quietly.
@@ -75,19 +76,25 @@ Behaviour
 - **Fixed:** commands run with stdout closed (`fewshot models >&-`, `list`, `predict --csv`) exit 0 instead of failing with a traceback; `fewshot export TASK - >&-` fails saying stdout is closed.
 - **Fixed:** a task renamed or deleted while a command changes it gives "Error: No task ..." (exit 1), not a traceback.
 - **Fixed:** folders searched with their subfolders list a folder reached both directly and through a symlink at its real path, whatever order they were made in.
-- **Fixed:** `fewshot bench --flip` with an audio embedder is refused, as for tasks, instead of reporting `flip: true`.
-- **Fixed:** `fewshot bench --flip` with an audio embedder among image ones is refused before any run, instead of at the audio run's turn after the image runs' results were lost.
+- **Fixed:** `fewshot bench --flip` with an audio embedder is refused before any run, as for tasks, instead of reporting `flip: true` (or, among image embedders, failing at the audio run's turn after the image runs' results were lost).
+- **Changed:** `fewshot import --shots N` and `Task.add_examples_from_dir(shots=N)` read about N files per class folder (more only where copies leave a folder short), not every file, and hash files in chunks.
+- **Fixed:** an import reads the task again just before giving images their classes, so an example moved in another process meanwhile isn't moved back silently, and the move is reported.
+- **Fixed:** a class folder whose name can't be a class no longer makes copies elsewhere say "the image is in" it, and a copy of an image whose file failed to import says the image wasn't imported.
+- **Fixed:** "Nothing new" counts an image that is already an example when the import found only copies of it.
+- **Fixed:** `Task.add_examples_from_dir` returns how many images it added or moved, not counting those already in their class.
+- **Fixed:** commands run with stderr closed (`2>&-`) instead of crashing on progress, and `eval --json` / `dupes --json` to a full device say "stdout:".
+- **Fixed:** import progress has two stages ("Looking for copies", then "Importing"), and messages are pluralised properly ("1 example in 1 class", "Skipped 1 image that was", "left out 1 image as a copy").
 
 ### Library
 - `evaluate.benchmark` also returns `seed` and `std`, and `Workspace.gc` takes `dry_run`.
-- Deleting a task while `gc` runs in another process no longer fails: the task folder stays locked until it is gone, so `gc` doesn't take it for a crash's leftover and remove it first (the delete then reported an error and left the task's stored images behind). `cache prune` no longer deletes the vectors of a task renamed while it locks the tasks: it lists them again once all are locked, and starts over if they changed.
+- Deleting a task while `gc` runs in another process no longer fails: the task folder stays locked until it is gone, so `gc` doesn't take it for a crash's leftover and remove it first (the delete then reported an error and left the task's stored images behind). `cache prune` no longer deletes the vectors of a task renamed while it locks the tasks.
 - An evaluation's `calibration` has `temperature_helps`: whether its temperature lowers the calibration error by more than `evaluate.TEMPERATURE_MARGIN` (0.005).
 - `embedders.check_device(device, name)` checks a device; a bad `FEWSHOT_DEVICE` is reported as such by `get_embedder`, not as a model that could not be loaded.
 - **Fixed:** `pip install .` (a non-editable install) now serves the web UI when it was built first: the wheel carries `web/dist` as `fewshot/web`. `fewshot serve` says when it has no UI to serve.
 - **Added:** The package ships `py.typed`, so type checkers use its annotations, including the client's TypedDict results.
 - **Fixed:** `fewshot cache prune` opened one file per task and, with many tasks, failed by calling healthy tasks unreadable; it now holds every task still with one workspace lock. Running out of open files or memory is no longer reported as an unreadable task.
 - **Fixed:** Decoding an image no longer makes an extra full-size copy when it has no EXIF rotation.
-- **Fixed:** `fewshot cache prune` is no longer kept waiting by a steady stream of changes, and a slow change no longer holds up every other one while it waits: changes that start after it wait for at most two seconds at a time before they're let through, and it says when it is waiting.
+- **Fixed:** `fewshot cache prune` is no longer kept waiting by changes, whether a steady stream of short ones or slow ones (a large import, say) that keep overlapping, and a slow change no longer holds up every other one while it waits. Changes that start after it wait to be let through for at most two seconds at first, then four, eight and so on up to a minute, until one wait outlasts the changes in progress; it says when it is waiting. Two prunes at once take turns, on `.prune.lock` in the workspace folder, instead of both holding up changes.
 - **Fixed:** Creating or renaming a task onto a folder that holds files but no `task.json` now says so and what to do, instead of "already exists".
 - **Fixed:** `fewshot gc` (and creating a task of the same name) deleted a task folder that had lost its `task.json` but still held images and history; such a folder is now logged and left alone.
 - **Fixed:** Readers of one task in several threads waited for each other, and a nested `Task.locked` dropped the guard against changing the task inside a read.
@@ -96,6 +103,8 @@ Behaviour
 - **Fixed:** A custom embedder registered without a `spec` attribute is named by its spec in errors, instead of raising `AttributeError: spec`. The Python docs show a complete minimal subclass.
 - **Fixed:** A task saved before tasks had a uid got a new random one each time a process read it, so after another process saved it the web UI took it for a re-created task (unsaved settings edits were lost and evaluation reports dropped). Its uid now comes from its name and creation time, and the next save writes it.
 - **Fixed:** Creating or renaming to a name held by a file, or by an empty folder still being made, said "Task ... already exists" although no such task could be opened; it now says what is in the way.
+- **Fixed:** Reading a task while another process is midway through renaming it no longer logs a warning that its task.json names another task; that is now logged at debug level.
+- **Fixed:** Creating, renaming or duplicating onto a name held by a symlink to nothing, or by a folder whose `task.json` is a symlink to nothing, now says so. It used to say "Task already exists" or "holds files but no task.json".
 
 ### API and web UI
 - **Changed:** the evaluation report's `calibration` has a new field, `temperature_helps`. The Evaluate tab offers a temperature only when it is true, as the CLI does.
@@ -136,6 +145,8 @@ Responses
 - **Fixed:** URL downloads no longer fail the whole request when the temporary folder is full or unwritable; they are held in memory, within the request size limit.
 - **Fixed:** The OpenAPI schema of a server started without a token lists no sign-in (`{}`) as an allowed security option.
 - **Fixed:** An audio task renamed or deleted while it was being evaluated failed the job as a bad request (400 INVALID_REQUEST), and a comparison ended "done" with a bogus "not a readable audio file" error that was kept. Now the job follows a rename made over the API, and otherwise fails with TASK_NOT_FOUND, as for images. A comparison that follows a rename re-runs only the models that failed.
+- **Fixed:** A task folder copied by hand, which keeps its original's uid, no longer gets the original's running evaluation or comparison when one is started for it: running jobs are shared by task name as well as uid.
+- **Fixed:** An evaluation whose task the server renamed under it is run again only if it failed the way a moved file makes it fail, and at most three times. Any other error, such as running out of memory, is reported as it is instead of running the whole evaluation again.
 
 ### Python client
 - `Client()` reads `FEWSHOT_URL` (default `http://127.0.0.1:8000`) and `FEWSHOT_TOKEN`.
@@ -171,3 +182,9 @@ Responses
 - **Fixed:** Add class fetches the task again before saying a class shown is already there, so a class deleted elsewhere can be added back.
 - **Fixed:** An evaluation start answered after the task was deleted and made again elsewhere no longer lands on the new task.
 - **Fixed:** Toasts are announced reliably by screen readers (a live region that is always there) and stay while hovered or focused. Closing the sign-in dialog returns focus to where it was. Arrow keys on the image viewer's focused audio player seek instead of changing item.
+- **Fixed:** In the web UI, an evaluation or comparison started just before its task was deleted and made again elsewhere no longer replaces the new task's run.
+- **Fixed:** Predict and Inbox offer a class that was added (or renamed to) in another window once the task is fetched again. Enter on such a result checks with the server first, and the highlight stays put if the add is refused. The message for a class that is gone no longer suggests adding it again, which would make a duplicate after a rename.
+- **Fixed:** A toast whose focused button disappears now goes away. Its Undo/Redo/Dismiss, and the Run evaluation and Compare buttons while running, no longer drop keyboard focus to the page.
+- **Fixed:** Several uploads stopping at once each report their error instead of the last one replacing the others.
+- **Fixed:** The sign-in dialog keeps focus on the token field in development (React StrictMode), and arrow keys pressed quickly move along the task tabs once per press.
+- **Fixed:** Accessibility: section headings follow the page heading in order, and the confusion matrix's corner cell has a label.
