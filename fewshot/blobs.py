@@ -8,12 +8,16 @@ task files still share it.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import stat
 import time
 from pathlib import Path
 
 from .fsutil import create_exclusive, write_atomic
+
+# How many times ``store_image`` stores a blob that went before it could link it.
+LINK_TRIES = 3
 
 
 def blob_path(blobs: Path | None, file: str) -> Path | None:
@@ -51,22 +55,28 @@ def store_image(task_dir: Path, file: str, data: bytes, blobs: Path | None, unsy
     unsynced.add(dest.parent)
     blob = blob_path(blobs, file)
     if blob is not None:
-        made = False
-        try:
-            blob.parent.mkdir(parents=True, exist_ok=True)
-            made = create_exclusive(blob, data)
-            if not made and not intact(blob, data):  # a damaged copy must not spread to this task
-                write_atomic(blob, data)
-                made = True
-            if made:
-                unsynced.add(blob.parent)
-            os.link(blob, dest)
-            return True
-        except FileExistsError:  # another writer stored this file in this task first
-            return False
-        except OSError:  # no hard links here, or the blob vanished under us: copy instead
-            if made:  # a blob nothing can link to would only waste space
-                blob.unlink(missing_ok=True)
+        # Another task's last link to the blob can go (and ``release`` delete it) between storing it
+        # and linking it here: store it again, a few times, before settling for a copy of our own.
+        for _ in range(LINK_TRIES):
+            made = False
+            try:
+                blob.parent.mkdir(parents=True, exist_ok=True)
+                made = create_exclusive(blob, data)
+                if not made and not intact(blob, data):  # a damaged copy must not spread to this task
+                    write_atomic(blob, data)
+                    made = True
+                if made:
+                    unsynced.add(blob.parent)
+                os.link(blob, dest)
+                return True
+            except FileExistsError:  # another writer stored this file in this task first
+                return False
+            except OSError as e:
+                if e.errno == errno.ENOENT:  # the blob went (what is there now, if anything, isn't ours)
+                    continue
+                if made:  # no hard links here: a blob nothing can link to would only waste space
+                    blob.unlink(missing_ok=True)
+                break
     write_atomic(dest, data)
     return True
 

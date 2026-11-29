@@ -91,6 +91,49 @@ def test_store_link_race(ws, monkeypatch):
     assert (t.path / e.file).read_bytes() == png(RED)
 
 
+def test_a_blob_released_before_it_is_linked_is_stored_again(ws, monkeypatch):
+    """If another task's last link to a blob goes, and the blob with it, between storing it and
+    linking it into this task, it is stored again and linked: the image is still shared."""
+    other = ws.create("o", embedder="fake:color")
+    real = os.link
+    released: list[str] = []
+
+    def link(src, dst):
+        if "/blobs/" in str(src) and "/images/" in str(dst) and not released:
+            released.append(src)
+            assert os.stat(src).st_nlink == 1  # as for another task's release in this window
+            blobs_mod.release(Path(src))
+        real(src, dst)
+
+    monkeypatch.setattr(os, "link", link)
+    e = other.add_example(png(RED), "red")
+    blob = blobs_mod.blob_path(ws.blobs, e.file)
+    assert released
+    assert blob is not None
+    assert os.path.samefile(other.path / e.file, blob)
+
+
+def test_a_blob_that_keeps_going_is_copied(ws, monkeypatch):
+    """A blob that goes each time it is stored, before it can be linked, is given up on after a
+    few tries: the task gets its own copy."""
+    real = os.link
+    tries: list[str] = []
+
+    def link(src, dst):
+        if "/blobs/" in str(src) and "/images/" in str(dst):
+            tries.append(src)
+            Path(src).unlink()
+        real(src, dst)
+
+    monkeypatch.setattr(os, "link", link)
+    t = ws.create("t", embedder="fake:color")
+    e = t.add_example(png(RED), "red")
+    assert len(tries) == blobs_mod.LINK_TRIES
+    assert (t.path / e.file).read_bytes() == png(RED)
+    assert (t.path / e.file).stat().st_nlink == 1
+    assert not list(ws.blobs.glob("*/*"))
+
+
 def test_gc_blobs(ws):
     """gc_blobs removes blobs that no task links to."""
     assert ws.gc_blobs() == 0
