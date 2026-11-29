@@ -23,7 +23,9 @@ if TYPE_CHECKING:
     from PIL import Image
 
 MAX_SECONDS = 300  # the most of a clip decoded and embedded: 30 windows of 10 s
-Samples = npt.NDArray[np.float32]  # mono samples in [-1, 1] at an embedder's ``sample_rate``
+# Mono samples at an embedder's ``sample_rate``: FFmpeg's downmix of a file's channels, which can
+# exceed [-1, 1] even where no channel does (stereo is mixed as (L + R) / sqrt(2), for one).
+Samples = npt.NDArray[np.float32]
 
 # The extension stored for each container PyAV reads (its ``format.name``); others are refused.
 _EXTS = {"wav": "wav", "flac": "flac", "mp3": "mp3", "ogg": "ogg", "aac": "aac", "aiff": "aiff",
@@ -47,26 +49,37 @@ def decode_audio(source: bytes | Path, rate: int, max_seconds: float = MAX_SECON
         with av.open(io.BytesIO(source) if isinstance(source, bytes) else str(source)) as c:
             if not c.streams.audio:
                 raise ValueError("Not a readable audio file: it has no audio stream")
-            resampler = av.AudioResampler(format="flt", layout="mono", rate=rate)
+            resampler, setup = None, None
             limit, parts, n = int(max_seconds * rate), [], 0
             for frame in c.decode(c.streams.audio[0]):
+                if (frame.format.name, frame.layout.name, frame.sample_rate) != setup:
+                    # A resampler takes one input format, so a stream that changes its rate or
+                    # channels part way (two files joined, say) gets a new one, the old flushed.
+                    parts += _flush(resampler)
+                    resampler = av.AudioResampler(format="flt", layout="mono", rate=rate)
+                    setup = (frame.format.name, frame.layout.name, frame.sample_rate)
                 for out in resampler.resample(frame):
                     parts.append(out.to_ndarray().reshape(-1))
                     n += len(parts[-1])
                 if n >= limit:
                     break
             else:
-                parts += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
+                parts += _flush(resampler)
     except av.FFmpegError as e:  # pylint: disable=no-member  # a C extension; some are ValueErrors: caught first
         raise ValueError(f"Not a readable audio file: {e.strerror or type(e).__name__}") from e
-    except ValueError:
-        raise
     except Exception as e:  # pylint: disable=broad-exception-caught  # FFmpeg reports damage many ways
+        if isinstance(e, ValueError) and str(e).startswith("Not a readable audio file"):
+            raise
         raise ValueError(f"Not a readable audio file: {e or type(e).__name__}") from e
     samples = np.concatenate(parts)[:limit].astype(np.float32) if parts else np.zeros(0, np.float32)
     if samples.size == 0:
         raise ValueError("Not a readable audio file: it holds no sound")
     return samples
+
+
+def _flush(resampler: Any) -> list[Samples]:
+    """The samples ``resampler`` (if any) still holds."""
+    return [out.to_ndarray().reshape(-1) for out in resampler.resample(None)] if resampler else []
 
 
 def audio_ext(data: bytes) -> str:
@@ -170,6 +183,9 @@ class ClapEmbedder(AudioEmbedder):
 
     def _embed_audio_batch(self, clips: list[Samples]) -> Vectors:
         inputs = self.processor(audio=clips, sampling_rate=self.sample_rate, return_tensors="pt")
+        if "is_longer" in inputs:  # fused models' extractor marks a random window as over 10 s when
+            # none is, so a clip's vector would depend on chance and its batch: no window ever is
+            inputs["is_longer"] = inputs["is_longer"].new_zeros(inputs["is_longer"].shape)
         with _autocast(self.device):
             out = self.model.get_audio_features(**{k: v.to(self.device) for k, v in inputs.items()})
         return _l2(getattr(out, "pooler_output", out))

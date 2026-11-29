@@ -97,6 +97,31 @@ def test_any_failure_while_decoding_is_an_unreadable_file(monkeypatch):
         decode_audio(wav(LOW), 8000)
 
 
+def test_a_stream_that_changes_rate_part_way_is_read_whole():
+    """Two AAC streams of different rates joined into one file (as a concatenated download can
+    be) decode to both halves, the resampler rebuilt for the second."""
+    data = encoded(LOW, "adts", "aac", rate=16000) + encoded(LOW, "adts", "aac", rate=22050)
+    assert 0.95 < len(decode_audio(data, 8000)) / 8000 < 1.2
+
+
+def test_other_value_errors_while_decoding_are_an_unreadable_file(monkeypatch):
+    """A ValueError from PyAV itself (not one of ours) says the file is unreadable too."""
+    import av  # pylint: disable=import-outside-toplevel
+
+    class Broken:  # pylint: disable=too-few-public-methods
+        """A resampler that refuses every frame."""
+
+        def __init__(self, **_k):
+            pass
+
+        def resample(self, _frame):
+            """Refuse the frame."""
+            raise ValueError("Frame does not match AudioResampler setup.")
+    monkeypatch.setattr(av, "AudioResampler", Broken)
+    with pytest.raises(ValueError, match="Not a readable audio file: Frame does not match"):
+        decode_audio(wav(LOW), 8000)
+
+
 def test_pyav_missing_is_explained(monkeypatch):
     """Without PyAV, reading audio says how to install it."""
     monkeypatch.setitem(sys.modules, "av", None)
@@ -181,10 +206,11 @@ class _FakeClap:
         return self
 
     @staticmethod
-    def get_audio_features(input_features):
-        """One 4-d vector per window, from the mean of its features."""
+    def get_audio_features(input_features, is_longer):
+        """One 4-d vector per window, from the mean of its features and whether it is marked as
+        over 10 s (which a fused model's vector depends on)."""
         m = input_features.float().mean(dim=tuple(range(1, input_features.dim())))
-        return _Out(torch.stack([m, m + 1, m - 1, torch.ones_like(m)], 1))
+        return _Out(torch.stack([m, m + 1, m - 1, 1 + is_longer.float().view(-1)], 1))
 
     @staticmethod
     def get_text_features(input_ids):
@@ -231,7 +257,11 @@ class _FakeProcessor:
             return {"input_ids": torch.tensor([[len(t), 1] for t in text])}
         clips = audio if audio is not None else clips
         feats = torch.tensor([[[float(np.abs(c).mean())]] for c in clips])
-        return {"input_features": feats}
+        # As transformers' CLAP extractor does with truncation="fusion": when no clip is over
+        # 10 s, a random one is marked as over.
+        longer = torch.zeros(len(clips), 1, dtype=torch.bool)
+        longer[np.random.randint(len(clips))] = True
+        return {"input_features": feats, "is_longer": longer}
 
 
 @pytest.fixture(name="fake_transformers")
@@ -252,6 +282,15 @@ def test_clap_embeds_audio_and_text_into_one_space(fake_transformers):  # pylint
     assert v.shape == (2, 4)
     assert np.allclose(np.linalg.norm(v, axis=1), 1)
     assert emb.embed_texts(["the sound of rain"]).shape == (1, 4)
+
+
+def test_a_fused_clap_vector_doesnt_depend_on_chance_or_its_batch(fake_transformers):  # pylint: disable=unused-argument
+    """No window is over 10 s, so none is passed to the model as one, whatever the extractor's
+    random choice: a clip embeds the same alone and in any batch."""
+    emb = ClapEmbedder("clap:org/tiny", "org/tiny")
+    low = tone(LOW, 1, rate=48000)
+    alone = emb.embed_audio([low])
+    assert np.allclose(emb.embed_audio([low, low, low]), alone)
 
 
 def test_whisper_averages_the_frames_that_hold_the_clip(fake_transformers):  # pylint: disable=unused-argument
