@@ -27,6 +27,8 @@
 - **Fixed:** An audio stream whose sample rate or channels change part way, such as two files joined together, now decodes instead of failing with a bare "Frame does not match AudioResampler setup." error.
 - **Fixed:** An audio file made of many tiny packets, whether they fail to decode or decode to a sample or two each, no longer costs seconds to minutes and gigabytes of memory. Decoding stops, refusing the file, once it has read more than 1024 packets plus 1000 for each second of sound (real files have at most a few hundred a second), and samples are gathered in one buffer rather than one array per packet.
 - **Fixed:** Running out of memory while reading an audio file, in Python or in FFmpeg (its ENOMEM while decoding a packet), is no longer reported as a damaged packet or an unreadable file; the MemoryError propagates.
+- **Fixed:** FLAC with its smallest blocks (16 samples) at up to 48 kHz, or 32 samples at 96 kHz, and PCM in Matroska with 32-sample blocks, are no longer refused as having too many packets for their sound. The limit is now 3000 packets per second of sound, plus 1024.
+- **Docs:** docs/audio.md says that if a fused CLAP model (such as `clap:laion/clap-htsat-fused`) embedded audio before the fix that made it deterministic, the embedding cache file has to be deleted so the clips are embedded again; `fewshot cache prune` keeps vectors in use.
 
 ### Command line
 
@@ -91,6 +93,9 @@ Behaviour
 - **Fixed:** The summary of copies left out no longer says the other copy is in a class folder when the image was an example already.
 - **Fixed:** CSV output that can't be written (`> /dev/full`) says `Error: stdout: No space left on device`, as JSON output does.
 - **Fixed:** An import no longer says it created a class that another process made while it ran.
+- **Fixed:** An example another process deletes while `fewshot import` (or `add_examples_from_dir`) adds the folder's files is no longer silently added back and reported as already in the task, or as moved. It is left out with a warning naming the file, and a copy of it left out says the image wasn't imported.
+- **Fixed:** Examples an import leaves where another process put them are counted on their own ("left 1 where another process put it") instead of as "skipped … already in the task". Their warning names the file in the imported folder, not the name the other process stored, and `--strict` fails on them.
+- **Fixed:** A class folder named with surrounding spaces (" cat ") is planned under the class it becomes ("cat"), so an example of that class in it is no longer left out as a copy of itself. A "cat" folder beside a "cat " folder is refused as one class twice.
 
 ### Library
 - `evaluate.benchmark` also returns `seed` and `std`, and `Workspace.gc` takes `dry_run`.
@@ -114,6 +119,7 @@ Behaviour
 - **Fixed:** Creating, renaming or duplicating onto a name held by a symlink to nothing, or by a folder whose `task.json` is a symlink to nothing, now says so. It used to say "Task already exists" or "holds files but no task.json".
 - **Fixed:** a large `import-task` no longer holds up a waiting `fewshot cache prune`, and every change behind it, for as long as the import takes: it unpacks and checks its images first, and only links them into the new task while it holds the workspace lock.
 - **Fixed:** An `import-task` refused after its images were unpacked (its name taken, say) takes back the images it put in the shared image store instead of leaving them for `fewshot gc`.
+- **Fixed:** An image added while another task dropped its last use of the same image is still stored once and shared. Before, the shared copy could go between being stored and being linked, and the task got its own copy, which cost disk space.
 
 ### API and web UI
 - **Changed:** the evaluation report's `calibration` has a new field, `temperature_helps`. The Evaluate tab offers a temperature only when it is true, as the CLI does.
@@ -158,6 +164,7 @@ Responses
 - **Fixed:** An evaluation whose task the server renamed under it is run again only if it failed the way a moved file makes it fail, and at most three times. Any other error, such as running out of memory, is reported as it is instead of running the whole evaluation again.
 - **Fixed:** One inbox image that can't be read no longer makes the inbox's `confident` and `novel` orders, `inbox ls --sort confident|novel` and accept-confident fail with an internal error: it is listed last and never accepted.
 - **Fixed:** after a task is renamed in the web app, its running evaluation or comparison is listed under the new name, and asking for the same one again joins it instead of starting a second job.
+- **Fixed:** A task folder copied by hand no longer lists its original's background jobs. A task's jobs are those of its name and uid, as jobs are shared. A rename by the server still takes the jobs to the new name.
 
 ### Python client
 - `Client()` reads `FEWSHOT_URL` (default `http://127.0.0.1:8000`) and `FEWSHOT_TOKEN`.
@@ -199,3 +206,7 @@ Responses
 - **Fixed:** Several uploads stopping at once each report their error instead of the last one replacing the others.
 - **Fixed:** The sign-in dialog keeps focus on the token field in development (React StrictMode), and arrow keys pressed quickly move along the task tabs once per press.
 - **Fixed:** Accessibility: section headings follow the page heading in order, and the confusion matrix's corner cell has a label.
+- **Fixed:** Undo and Redo in the web UI (header buttons, Ctrl+Z, the toast) undo only the change the tab shows. They send If-Match with the revision shown, so a change made elsewhere since isn't undone instead: the task is reloaded and the page says nothing was undone.
+- **Fixed:** Labelling in Predict while a prediction names a class deleted elsewhere no longer fetches the task again at every label. It is fetched once per set of classes shown.
+- **Fixed:** Keyboard focus stays on "Find near-duplicate examples" while it searches, on "Save settings" while saving and once saved, and on the inbox's "Load N more" while it loads and as it turns into "Show N more".
+- **Fixed:** In Predict, Enter or 1-9 on a class not shown (checked with the server first) moves on from the result that was added once the add is answered. It no longer moves if you moved meanwhile, so arrow keys pressed in between aren't undone.
