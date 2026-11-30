@@ -6,7 +6,7 @@ extra responses, and what FastAPI can't declare: see ``amend_openapi``)."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, FastAPI, Header, Request, UploadFile, params
@@ -22,7 +22,7 @@ from .exceptions import ClassNameNearMiss
 from .responses import json_response
 from .schemas import AddResult, InboxAdded, TaskDetail, TaskEdited
 from .store import Task
-from .text import check_class_name, closest
+from .text import check_class_name, closest, near_miss
 
 if TYPE_CHECKING:
     from .server import Server
@@ -94,22 +94,24 @@ def query_names(route: APIRoute) -> list[str]:
     return names
 
 
-def etag(t: Task) -> dict[str, str]:
-    """The ETag of the task as it is now: its revision, which If-Match may name (see ``IF_MATCH``)."""
-    return {"ETag": f'"{t.config.revision}"'}
+def etag(detail: dict[str, Any]) -> dict[str, str]:
+    """The ETag of a task's ``detail`` (see ``task_detail``): its revision, which If-Match may name
+    (see ``IF_MATCH``)."""
+    return {"ETag": f'"{detail["revision"]}"'}
 
 
 def task_json(t: Task, status: int = 200) -> Response:
     """The task's detail as a response (see ``responses.json_response``), with its ETag."""
-    return json_response(TaskDetail, task_detail(t), status, etag(t))
+    detail = task_detail(t)
+    return json_response(TaskDetail, detail, status, etag(detail))
 
 
 def edited_json(t: Task, before: list[str]) -> Response:
     """The task's detail after a change that may create classes, naming the classes it has that
     it didn't have ``before`` (see ``TaskEdited``)."""
-    known = set(before)
-    created = [c for c in t.class_names() if c not in known]
-    return json_response(TaskEdited, {**task_detail(t), "created_classes": created}, 200, etag(t))
+    detail, known = task_detail(t), set(before)
+    created = [c["name"] for c in detail["classes"] if c["name"] not in known]
+    return json_response(TaskEdited, {**detail, "created_classes": created}, 200, etag(detail))
 
 
 async def _if_match(name: str, request: Request, if_match: str | None = Header(
@@ -181,19 +183,33 @@ def added_status(r: services.Added, what: str) -> int:
                      errors=file_errors(r))
 
 
-def check_label(t: Task, label: str, new_class: bool, pointer: str) -> None:
+def check_label(t: Task, label: str, new_class: bool, pointer: str, earlier: Sequence[str] = ()) -> str:
     """Refuse (422) a new class name close to an existing class's, unless ``new_class`` (see
-    ``services.check_new_class``); ``pointer`` locates the label in the request."""
+    ``services.check_new_class``), or to one of the ``earlier`` names labels of the same request
+    gave (which are created together); ``pointer`` locates the label in the request. Returns the
+    label as a class name."""
     try:
-        services.check_new_class(t, check_class_name(label), new_class)
+        name = check_class_name(label)
+        services.check_new_class(t, name, new_class)
+        if not new_class and name not in earlier and (close := near_miss(name, earlier)):
+            raise ClassNameNearMiss(f"No class {name!r} in {t.name}; did you mean {close!r}, as another image in "
+                                    "this request is labelled?", task=t.name, label=name, similar_to=[close])
     except ClassNameNearMiss as e:
         raise from_error(e, pointer=pointer) from e
     except ValueError as e:
         raise from_error(e) from e
+    return name
 
 
 def task_detail(t: Task) -> dict[str, Any]:
-    """The task as ``TaskDetail``: its settings, classes (with their counts) and examples."""
+    """The task as ``TaskDetail``: its settings, classes (with their counts) and examples, all of
+    one revision, as is the ETag made from it (see ``etag``): read with the task held still, so a
+    change committed meanwhile can't tear it."""
+    with t.locked():
+        return _detail(t)
+
+
+def _detail(t: Task) -> dict[str, Any]:
     c = t.config
     counts = t.summary()["counts"]
     return {

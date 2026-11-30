@@ -140,6 +140,18 @@ def test_wrong_tokens_on_any_request_count_towards_the_limit(tmp_path, monkeypat
     assert c.post("/api/login", json={"token": TOKEN}).status_code == 204
 
 
+def test_a_bearer_header_is_read_as_http_says(tmp_path, monkeypatch):
+    """The scheme is case-insensitive and any whitespace may surround the token: the right token
+    so sent works, and isn't counted as a wrong guess towards the limit."""
+    monkeypatch.setattr(fewshot.auth, "LOGIN_FAILURES", 1)
+    c = api_client(tmp_path, token=TOKEN)
+    for header in (f"Bearer  {TOKEN}", f"bearer {TOKEN}", f"BEARER\t{TOKEN} ", f"  Bearer {TOKEN}"):
+        assert c.get("/api/tasks", headers={"Authorization": header}).status_code == 200, header
+    assert c.get("/api/tasks", headers={"Authorization": "Bearer"}).status_code == 401  # no token: no guess
+    assert c.get("/api/tasks", headers={"Authorization": "Bearer  wrong"}).status_code == 401
+    assert c.get("/api/tasks", headers={"Authorization": "Bearer  wrong"}).status_code == 429
+
+
 def test_wrong_tokens_are_bounded_and_expire(monkeypatch):
     """Only wrong tokens make entries, each keeping its last few; old ones expire and the map
     has a size limit."""
@@ -378,6 +390,8 @@ def test_cross_site_reads_are_refused_but_images(client):
                                       f"(Sec-Fetch-Site: {site})")
     image = f"/api/tasks/{task}/examples/{eid}/image"
     assert client.get(image, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
+    for path in ("/api/tasks/image", "/api/jobs/image", f"/api/tasks/{task}/image"):  # not an example's image
+        assert client.get(path, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403, path
     assert client.get(f"/api/tasks/{task}/inbox", headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200
     assert client.get(f"/api/tasks/{task}/inbox", headers={"Sec-Fetch-Site": "none"}).status_code == 200
     assert client.get(f"/api/tasks/{task}/inbox").status_code == 200

@@ -6,7 +6,6 @@ import itertools
 import json
 import os
 import shutil
-import sys
 import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -126,7 +125,7 @@ def _listed(from_file: Path, media: str = "image") -> Iterator[Source]:
     if str(from_file) == "-":
         if cli_common.stdin_is_terminal():
             say("Reading image paths from stdin, one per line; Ctrl-D to finish")
-        yield from _named_in(sys.stdin, media)
+        yield from _named_in(cli_common.stdin("the list of images"), media)
         return
     try:
         f = from_file.open(encoding="utf-8", errors="surrogateescape")  # names that aren't UTF-8 as on disk

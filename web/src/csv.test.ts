@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { csvCell, csvText } from "./csv";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { csvCell, csvText, downloadCsv } from "./csv";
 
 describe("csvCell", () => {
   it("quotes cells with commas, quotes and newlines", () => {
@@ -36,5 +36,24 @@ describe("csvCell", () => {
 describe("csvText", () => {
   it("joins rows with a final newline", () => {
     expect(csvText([["file", "label"], ["a.jpg", "cat"]])).toBe("file,label\na.jpg,cat\n");
+  });
+});
+
+describe("downloadCsv", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("starts the file with a byte order mark, so Excel reads it as UTF-8", async () => {
+    let blob = new Blob();
+    URL.createObjectURL = (b: Blob) => { blob = b; return "blob:x"; };
+    URL.revokeObjectURL = () => { /* nothing to free */ };
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => { /* no navigation */ });
+    downloadCsv("t.csv", [["label"], ["café"]]);
+    const read = new FileReader();
+    const loaded = new Promise((res) => { read.onload = res; });
+    read.readAsArrayBuffer(blob);
+    await loaded;
+    const bytes = new Uint8Array(read.result as ArrayBuffer);
+    expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    expect(new TextDecoder().decode(bytes)).toBe("label\ncafé\n"); // the decoder drops the mark
   });
 });

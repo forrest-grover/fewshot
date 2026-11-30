@@ -4,6 +4,7 @@ import { api, HttpError, type Example, type TaskDetail } from "./api";
 import { skipLine } from "./files";
 import { isAbort } from "./upload";
 import Examples from "./Examples";
+import TagEditor from "./TagEditor";
 import { idleUploads, taskDetail } from "./test-data";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -206,5 +207,38 @@ describe("Examples thumbnails", () => {
     rerender(<Examples task={pets(2)} {...props} />); // say, after an undo: the thumbnails keep the old objects
     fireEvent.click(screen.getByAltText("b.jpg"));
     expect((await screen.findByRole("dialog")).textContent).toContain("2 / 2");
+  });
+});
+
+describe("Examples' tag editor", () => {
+  it("for several, removes only tags marked for removal of those there on opening, not one added elsewhere since", () => {
+    const onSave = vi.fn();
+    const { rerender } = render(<TagEditor title="Tags" allTags={[]} tags={["x", "z"]} onSave={onSave} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove tag z" }));
+    rerender(<TagEditor title="Tags" allTags={[]} tags={["x", "y", "z"]} onSave={onSave} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSave).toHaveBeenCalledWith({ add: [], remove: ["z"] });
+  });
+});
+
+describe("Examples paste", () => {
+  const paste = () => {
+    const e = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "clipboardData", { value: { files: [new File(["x"], "image.png", { type: "image/png" })] } });
+    window.dispatchEvent(e);
+  };
+
+  it("takes no pasted images behind a dialog", async () => {
+    const errors: unknown[] = [];
+    const run = <T,>(p: Promise<T>) => p.catch((e: unknown) => { errors.push(e); return undefined; });
+    render(<Examples task={pets(1)} setTask={vi.fn()} run={run} uploads={idleUploads()} />);
+    const dialog = document.body.appendChild(document.createElement("div"));
+    dialog.setAttribute("aria-modal", "true");
+    paste();
+    await Promise.resolve();
+    expect(errors).toEqual([]);
+    dialog.remove();
+    paste(); // with two classes and none pointed at: says to point at one
+    await waitFor(() => { expect(errors).toEqual([new Error("Point at a class to paste into it.")]); });
   });
 });

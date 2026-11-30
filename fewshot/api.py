@@ -28,9 +28,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
-from starlette.types import ASGIApp
+from starlette.routing import Match
+from starlette.types import ASGIApp, Scope
 
 from . import __version__, errors, services
 from .access import OPEN_PATHS, SESSION_COOKIE, TOO_MANY_TOKENS, check_token, client_address, guard
@@ -45,7 +47,7 @@ from .embedders import (
 )
 from .errors import ApiProblem, from_error, problem_body, refusals
 from .evaluations import following
-from .guard import LimitBody, Stamp, body_limit
+from .guard import LimitBody, Stamp, body_limit, route_path
 from .jobs import Job, TooManyJobs
 from .models import check_evaluable
 from .responses import ERRORS, PRECONDITION, UI_HEADERS, UPLOAD, json_response
@@ -531,12 +533,12 @@ def _add_examples(srv: Server, name: str, label: str,  # pylint: disable=too-man
     check_label(t, label, new_class, "/label")
     with refusals():
         r = services.add_examples(t, label, blobs, undo_group, new_class=new_class)
-    status = added_status(r, "No images added")
+    status, detail = added_status(r, "No images added"), task_detail(t)
     return json_response(AddResult, {
-        "added": [e.model_dump() for e in r.new], "task": task_detail(t), "errors": file_errors(r),
+        "added": [e.model_dump() for e in r.new], "task": detail, "errors": file_errors(r),
         "unchanged": [e.model_dump() for e in r.unchanged],
         "moved": [{"id": e.id, "previous_label": was} for e, was in r.moved], "created_classes": r.created},
-        status, etag(t))
+        status, etag(detail))
 
 
 @router.post("/api/tasks/{name}/examples", status_code=201, response_model=AddResult, tags=["examples"],
@@ -630,10 +632,10 @@ def _add_inbox(srv: Server, name: str, blobs: Iterator[services.Blob] | list[ser
     t = srv.task(name)
     with refusals():
         r = services.add_to_inbox(t, blobs, undo_group)
-    status = added_status(r, "Nothing added to the inbox")
+    status, detail = added_status(r, "Nothing added to the inbox"), task_detail(t)
     return json_response(InboxAdded, {"added": [x.model_dump() for x in r.new],
                                       "unchanged": [x.model_dump() for x in r.unchanged],
-                                      "errors": file_errors(r), "task": task_detail(t)}, status, etag(t))
+                                      "errors": file_errors(r), "task": detail}, status, etag(detail))
 
 
 @router.post("/api/tasks/{name}/inbox", status_code=201, response_model=InboxAdded, tags=["inbox"],
@@ -687,8 +689,9 @@ def accept_inbox(srv: Srv, name: str, body: InboxLabels) -> Response:
     first: dict[str, str] = {}  # each label, with the first id given it
     for iid, label in body.labels.items():
         first.setdefault(label, iid)
+    names: list[str] = []  # as class names, to check each new one against the others too
     for label, iid in first.items():
-        check_label(t, label, body.new_class, "/labels/" + errors.escape(iid))
+        names.append(check_label(t, label, body.new_class, "/labels/" + errors.escape(iid), names))
     with refusals():
         t.accept(body.labels)
     return edited_json(t, before)
@@ -938,6 +941,17 @@ def ui_dir() -> Path:
     return package / "web" if (package / "web" / "index.html").is_file() else package.parent / "web" / "dist"
 
 
+class _PageRoute(APIRoute):
+    """A route of the web UI's pages, which never matches an /api path: an unknown API route stays a
+    JSON 404 (ROUTE_NOT_FOUND) whatever its method, rather than the HTML page or a 405."""
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        path = route_path(scope)
+        if path == "/api" or path.startswith("/api/"):
+            return Match.NONE, {}
+        return super().matches(scope)
+
+
 def mount_ui(application: FastAPI, dist: Path) -> None:
     """Serve the built single-page app in ``dist`` at / (no-op if it hasn't been built)."""
     if not dist.is_dir():
@@ -945,12 +959,11 @@ def mount_ui(application: FastAPI, dist: Path) -> None:
     dist = dist.resolve()
     application.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
 
-    @application.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:
-        if path == "api" or path.startswith("api/"):
-            raise ApiProblem(404, errors.ROUTE_NOT_FOUND,  # unknown API routes must not get the HTML page
-                             f"No route /{path}; see /docs for the API's routes")
         f = dist / path
         if path and f.is_file() and dist in f.resolve().parents:
             return FileResponse(f, headers=UI_HEADERS)
         return FileResponse(dist / "index.html", headers={**UI_HEADERS, "Cache-Control": "no-cache"})
+
+    application.router.add_api_route("/{path:path}", spa, methods=["GET"], include_in_schema=False,
+                                     route_class_override=_PageRoute)

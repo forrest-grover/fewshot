@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import time
 from pathlib import Path
 from typing import get_args
 from unittest import mock
@@ -16,7 +17,7 @@ import pytest
 from typer.testing import CliRunner
 
 from fewshot import cache as cache_module
-from fewshot import cli, cli_common, cli_eval, cli_predict, embedders
+from fewshot import cli, cli_common, cli_eval, cli_predict, embedders, services
 from fewshot.classifiers import CLASSIFIERS
 from fewshot.embedders import PRESETS, register_embedder, unregister_embedder
 from fewshot.images import image_id
@@ -136,6 +137,27 @@ def test_create_errors(run, args, message):
     r = run("create", *args)
     assert r.exit_code == (2 if "--classifier" in args else 1)
     assert message in r.output
+
+
+def test_create_checks_the_name_before_the_embedder_or_making_the_workspace(run, root, monkeypatch):
+    """A bad or taken name is refused before the embedder is loaded (maybe downloaded), and
+    before a missing workspace is made; a crash's leftover folder doesn't take the name."""
+    loaded: list[str] = []
+    monkeypatch.setattr(services, "check_embedder", loaded.append)
+    r = run("create", "bad name!", "--embedder", "fake:color")
+    assert (r.exit_code, loaded, root.exists()) == (1, [], False)
+    assert "Task names use" in r.output
+    run("create", "pets", "--embedder", "fake:color")
+    loaded.clear()
+    r = run("create", "pets", "--embedder", "fake:color")
+    assert (r.exit_code, loaded) == (1, [])
+    assert "already exists" in r.output
+    leftover = root / "tasks" / "gone"
+    leftover.mkdir()
+    old = time.time() - 3600
+    os.utime(leftover, (old, old))
+    assert run("create", "gone", "--embedder", "fake:color").exit_code == 0
+    assert loaded == ["fake:color"]
 
 
 @pytest.mark.parametrize("command", [

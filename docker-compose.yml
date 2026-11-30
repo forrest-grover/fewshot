@@ -30,7 +30,8 @@ services:
       - fewshot-data:/data      # tasks, images and the embedding cache
       - fewshot-models:/models  # downloaded model weights
     # The server writes only to its volumes and to /tmp (uploads larger than 1 MB are spooled
-    # there while they are stored, so give it room for the largest upload, FEWSHOT_MAX_REQUEST_MB;
+    # there while they are stored, so give it room for the largest uploads that arrive at the same
+    # time, each up to FEWSHOT_MAX_REQUEST_MB;
     # exports over 64 MB spill into /data instead).
     read_only: true
     tmpfs: ["/tmp:size=2g,mode=1777"]

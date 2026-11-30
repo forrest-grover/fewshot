@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Review fixes
+
+- **Security:** Only JPEG, PNG, WebP, BMP, GIF and TIFF files are opened as images. Before, any format Pillow reads was accepted, EPS included, which Pillow renders by running Ghostscript; files in other formats are now refused as unreadable. MPO photos from cameras are stored as `.jpg`.
+- **Fixed:** `fewshot gc` removed any hidden folder in `tasks/` older than 10 minutes, such as `tasks/.git`. Only its own `.tmp-` and `.trash-` leftovers are removed now.
+- **Fixed:** A task's `ETag` and body come from the same revision. Before, a GET that ran while another request committed could get an older body with a newer `ETag`, so an `If-Match` edit based on it passed.
+- **Fixed:** A cache write that waits more than 30 s for another process (a `cache prune --vacuum`) is skipped with a warning instead of failing the request. A workspace that can't be written opens its cache read-only instead of failing.
+- **Fixed:** Predicting or embedding a folder of large files reads at most 256 MB of them at a time; before it read 256 files at once, whatever their size.
+- **Fixed:** The spectrogram of a clip longer than about 77 s analyses all of it; before, it skipped up to three quarters of the audio between columns. Silence is drawn dark, not at the top colour.
+- **Fixed:** In the web UI, Ctrl+Z pressed before a change's answer arrives waits for it and undoes it, instead of undoing the change before or saying the task changed elsewhere. Evaluate's "Relabel as" is hidden for a class deleted since the evaluation, which it re-created. The Evaluate tab no longer breaks the page for evaluations of more than about 125,000 examples, and an error in the page shows a message with a Reload button instead of a blank page. The bulk tag editor no longer removes tags added elsewhere while it was open, and pasting doesn't upload behind an open dialog. Exported CSV files start with a byte order mark, so Excel reads non-ASCII names.
+- **Fixed:** `--debug` and `FEWSHOT_DEBUG` show the traceback of errors such as a full disk. `fewshot inbox ls` lists an unreadable inbox image as an error instead of crashing. `fewshot create` checks the name before loading the model. `fewshot list` says when task folders were skipped as unreadable instead of suggesting `create`. A closed stdin gives an error instead of a traceback. The source kept for an example added by URL leaves out the query string and user info, which could hold credentials. `fewshot export` syncs the zip before renaming it into place and leaves no `.part` file behind.
+- **Fixed:** The Python client raises `TypeError` for a single path or bytes passed where a list of images is expected; before, a string was sent as one file per character.
+- **Fixed:** Unreadable inbox images come last in the "uncertain" order. Two new labels within one inbox accept that differ only as a near miss (`Beagle`, `beagle`) are refused as they are across requests. Unknown `/api` routes are 404 for every method. `Authorization: Bearer` accepts more than one space before the token. A deleted audio file's spectrogram is 404, not 400. The cross-site exemption for example images no longer covers other paths ending in `/image`.
+- **Docs:** The GPU `docker run` command in docs/deploying.md uses the volumes compose creates and the same hardening flags; `/docs` and `/openapi.json` need no token; compose's 2 GB `/tmp` is shared by uploads arriving at once.
+- **Fixed:** The wheel no longer packages a `fewshot_data` workspace folder as a module.
+
 ### Inbox labelling
 
 - **Added:** The Inbox tab's "Suggested" menu shows only the images suggested as one class, or those without a suggestion, with a count for each; "Accept N suggestions" then accepts only those shown.

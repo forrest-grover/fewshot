@@ -4,9 +4,10 @@ so a power cut can't leave a task.json naming files or folder entries that never
 import os
 
 import pytest
+from typer.testing import CliRunner
 
-from fewshot import fsutil
-from tests.conftest import BLUE, RED, png
+from fewshot import archive, cli, fsutil
+from tests.conftest import BLUE, RED, png, red_blue_task
 
 pytestmark = pytest.mark.posix_fs  # also run on macOS: see .github/workflows/ci.yml
 
@@ -122,3 +123,49 @@ def test_creating_renaming_and_deleting_a_task_sync_the_tasks_folder_after(ws, m
     t.destroy()
     [gone] = [i for i, (what, _, d) in enumerate(disk.events) if what == "rename" and ".trash-" in d]
     assert any(i > gone for i in disk.synced(ino(tasks)))
+
+
+def test_an_evaluation_is_kept_headline_last(ws, disk):
+    """eval.json, which readers take as the last evaluation, is put in place after the report and
+    history it heads: a crash in between never leaves a headline without them."""
+    t = red_blue_task(ws)
+    t.record_evaluation({"revision": t.config.revision, "accuracy": 1.0})
+    [(report, _)] = disk.moves_to(t.path / "eval-report.json")
+    [(history, _)] = disk.moves_to(t.path / "eval-history.json")
+    [(headline, _)] = disk.moves_to(t.path / "eval.json")
+    assert report < history < headline
+
+
+def test_an_export_is_synced_before_it_is_renamed_into_place(ws, tmp_path, monkeypatch, disk):
+    """`fewshot export` flushes the zip to disk before renaming it into place, and its folder
+    after (where that fails, the zip is whole all the same); an export that fails for any reason
+    (the task deleted meanwhile, an error while zipping) leaves no .part file behind."""
+    red_blue_task(ws)
+    out = tmp_path / "out.zip"
+
+    def export(*args):
+        return CliRunner().invoke(cli.app, ["export", "t", str(out), "--root", str(ws.root), *args])
+
+    assert export().exit_code == 0
+    [(i, src)] = disk.moves_to(out, ("replace",))
+    assert disk.synced(src)[-1] < i < disk.synced(ino(tmp_path))[-1]
+    out.unlink()
+    export_task = archive.export_task
+    for error in (KeyError("t"), RuntimeError("zip broke")):
+        def broken(*_args, error=error, **_kw):
+            (tmp_path / "out.zip.part").write_bytes(b"half")
+            raise error
+
+        monkeypatch.setattr(archive, "export_task", broken)
+        assert export().exit_code != 0
+        assert not out.exists()
+        assert not list(tmp_path.glob("*.part"))
+    monkeypatch.setattr(archive, "export_task", export_task)
+
+    def no_dir_sync(_path):
+        raise OSError("not supported")
+
+    monkeypatch.setattr(cli, "fsync_dir", no_dir_sync)
+    assert export().exit_code == 0
+    assert out.exists()
+    assert not list(tmp_path.glob("*.part"))

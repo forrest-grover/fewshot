@@ -4,6 +4,7 @@ import http.server
 import socket
 import threading
 import time
+from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
@@ -502,6 +503,12 @@ def test_images_can_be_bytes_files_or_pil_images(server):
         fs.add_examples("kinds", "red", [png(RED), 3])  # type: ignore[list-item]
     with pytest.raises(TypeError, match=r"image 0: .* got NoneType"):
         fs.predict("kinds", iter([None]))  # type: ignore[arg-type]
+    # A single image given as the list is refused, not iterated by character, byte or line.
+    for single in ("a.png", Path("a.png"), png(RED), io.BytesIO(png(RED))):
+        for call in (lambda x: fs.predict("kinds", x), lambda x: fs.add_examples("kinds", "red", x),
+                     lambda x: fs.add_to_inbox("kinds", x)):
+            with pytest.raises(TypeError, match=f"got a single {type(single).__name__}: wrap it in a list"):
+                call(single)
     assert len(fs.task("kinds")["examples"]) == 4  # nothing was sent
 
 

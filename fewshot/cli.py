@@ -48,6 +48,7 @@ from .cli_data import ex_app, inbox_app
 from .cli_label import cls_app
 from .cli_serve import serve
 from .embedders import PRESETS
+from .fsutil import fsync_dir, holds_files
 
 DOCS = "https://github.com/forrest-grover/fewshot/blob/main/docs/cli.md"
 ROOT_EPILOG = f"""\b
@@ -128,7 +129,8 @@ def main() -> None:
     "Interrupted" with status 130. Output that can't be written (``> /dev/full``) is such an
     error too, and a reader that went away (``| head``) exits 1 quietly. The library's errors
     that a command doesn't catch itself (a task renamed or deleted while a command changes it)
-    are error messages too."""
+    are error messages too. With --debug (or FEWSHOT_DEBUG) they are raised, with their traceback."""
+    FLAGS.ran_with_debug = False  # not a command run before in this process
     try:
         try:
             app()
@@ -136,12 +138,12 @@ def main() -> None:
             if sys.stdout is not None:  # None when started with stdout closed (`>&-`)
                 sys.stdout.flush()  # here, not at exit, where a failure is only "Exception ignored"
     except (exc.Missing, exc.Refused) as e:
-        if FLAGS.debug:
+        if FLAGS.debugging():
             raise
         typer.secho(f"Error: {e}", fg="red", err=True)
         sys.exit(FAILED)
     except OSError as e:
-        if FLAGS.debug:
+        if FLAGS.debugging():
             raise
         if not _stdout_works():
             if isinstance(e, BrokenPipeError):
@@ -195,6 +197,7 @@ def create(
 ) -> None:
     """Create a task (a set of classes and their labelled examples)."""
     try:
+        services.check_new_name(workspace(root), name)  # before making the workspace, or loading the embedder
         t = services.create_task(workspace(root, create=True), name, embedder, classifier)
     except ValueError as e:
         fail(explained(e))
@@ -210,7 +213,10 @@ def list_tasks(as_json: bool = JSON_OPT, root: Path | None = ROOT_OPT) -> None:
     if as_json:
         _echo_json(tasks)
     if not tasks:
-        say(f"No tasks in {ws.root}; create one with `fewshot create NAME`")
+        # Folders holding a task that can't be read (logged above), or files without a task.json.
+        skipped = [p.name for p in ws.task_folders() if holds_files(p)]
+        say(f"No readable tasks in {ws.root}; skipped {', '.join(skipped)}" if skipped
+            else f"No tasks in {ws.root}; create one with `fewshot create NAME`")
     if as_json or not tasks:
         return
     width = max(4, *(len(s["name"]) for s in tasks))
@@ -483,14 +489,22 @@ def export(name: str = TASK_ARG,
 
 
 def _export_to(ws: Any, name: str, file: Path, export_task: Any) -> tuple[int, int]:
-    part = file.with_name(file.name + ".part")  # renamed into place when complete
+    part = file.with_name(file.name + ".part")  # renamed into place when complete (and on disk)
+    done = False
     try:
         with open(part, "wb") as f:
             n, skipped = export_task(ws, name, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(part, file)
+        done = True
+        with contextlib.suppress(OSError):  # the zip is whole either way: only the rename may not last
+            fsync_dir(file.parent)
     except OSError as e:
-        part.unlink(missing_ok=True)
         fail(f"Can't write {file}: {e.strerror or e}")
+    finally:  # whatever stopped it (a missing task too), no partial file is left behind
+        if not done:
+            part.unlink(missing_ok=True)
     return n, skipped
 
 
@@ -527,7 +541,7 @@ def _zip_input(file: Path) -> Iterator[Any]:
         yield file
         return
     with tempfile.SpooledTemporaryFile(max_size=64 * 2**20) as f:
-        shutil.copyfileobj(sys.stdin.buffer, f)
+        shutil.copyfileobj(cli_common.stdin("the zip").buffer, f)
         f.seek(0)
         yield f
 

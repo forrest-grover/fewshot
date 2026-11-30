@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
-import { ClassSelect, DropZone } from "./ui";
+import { ClassSelect, DropZone, ErrorBoundary } from "./ui";
 
 afterEach(cleanup);
 
@@ -90,5 +90,16 @@ describe("DropZone", () => {
     render(<DropZone onFiles={onFiles} />);
     dropOn([{ webkitGetAsEntry: () => { throw new Error("gone"); } }]);
     await waitFor(() => { expect(onFiles).toHaveBeenCalledWith([], [{ file: null, error: "Couldn't read the drop: gone" }]); });
+  });
+});
+
+describe("ErrorBoundary", () => {
+  it("says what went wrong, with a way to reload, rather than leave the page blank", () => {
+    vi.spyOn(console, "error").mockImplementation(() => { /* React reports the error too */ });
+    const Broken = () => { throw new RangeError("Maximum call stack size exceeded"); };
+    render(<ErrorBoundary><Broken /></ErrorBoundary>);
+    expect(screen.getByRole("alert").textContent).toContain("Maximum call stack size exceeded");
+    expect(screen.getByRole("button", { name: "Reload" })).toBeDefined();
+    vi.restoreAllMocks();
   });
 });

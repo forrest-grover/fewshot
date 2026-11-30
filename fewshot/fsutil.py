@@ -511,9 +511,15 @@ def holds_files(folder: Path) -> bool:
         return True
 
 
+# Names of the hidden folders tasks are built in (``.tmp-``) and deleted from (``.trash-``): the
+# only hidden folders in tasks/ a crash can leave behind.
+LEFTOVER_PREFIXES = (".tmp-", ".trash-")
+
+
 def abandoned(folder: Path, stale_seconds: float, locked: bool = False) -> bool:
-    """Whether ``folder`` is a leftover of a crash: hidden, or empty but for a ``.lock`` and with
-    no task.json, untouched for ``stale_seconds`` (so it isn't a folder just made, before its
+    """Whether ``folder`` is a leftover of a crash: a hidden ``.tmp-``/``.trash-`` one (other
+    hidden folders, like a ``.git``, never are), or empty but for a ``.lock`` and with no
+    task.json, untouched for ``stale_seconds`` (so it isn't a folder just made, before its
     builder locked it) and not locked (``dir_lock``) by a create, duplicate or import still
     building it, however long that takes (unless ``locked``: the caller holds that lock itself).
 
@@ -525,7 +531,8 @@ def abandoned(folder: Path, stale_seconds: float, locked: bool = False) -> bool:
     except FileNotFoundError:
         return False
     return (age > stale_seconds
-            and (folder.name.startswith(".") or not ((folder / "task.json").exists() or holds_files(folder)))
+            and (folder.name.startswith(LEFTOVER_PREFIXES)
+                 or not (folder.name.startswith(".") or (folder / "task.json").exists() or holds_files(folder)))
             and (locked or not dir_locked(folder)))
 
 
@@ -535,8 +542,9 @@ def reclaim_leftovers(tasks: Path, stale_seconds: float, dry_run: bool = False) 
     logged and left alone."""
     n = 0
     for p in tasks.iterdir() if tasks.is_dir() else []:
-        hidden = p.name.startswith((".tmp-", ".trash-"))
-        if not p.is_dir() or not (hidden or not (p / "task.json").exists()):
+        hidden = p.name.startswith(LEFTOVER_PREFIXES)
+        # Other hidden folders (a .git, say) are nobody's: never task folders, never leftovers.
+        if not p.is_dir() or not (hidden or not (p.name.startswith(".") or (p / "task.json").exists())):
             continue
         if abandoned(p, stale_seconds) if dry_run else reclaim(p, stale_seconds):
             n += 1

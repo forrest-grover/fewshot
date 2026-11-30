@@ -21,7 +21,8 @@ export function csvText(rows: Cell[][]): string {
 
 /** Download ``rows`` (the first is the header) as a CSV file named ``name``. */
 export function downloadCsv(name: string, rows: Cell[][]) {
-  const blob = new Blob([csvText(rows)], { type: "text/csv" });
+  // With a byte order mark, by which Excel knows it is UTF-8 (else non-ASCII names come out garbled).
+  const blob = new Blob(["\uFEFF", csvText(rows)], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

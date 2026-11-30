@@ -801,6 +801,63 @@ def test_predict_reads_files_a_chunk_at_a_time(ws, tmp_path, monkeypatch):
     assert all(total == 5 for _, total in seen)
 
 
+def test_files_are_read_a_bounded_number_of_bytes_at_a_time(tmp_path, monkeypatch):
+    """A chunk of files also stops before its sizes on disk pass READ_BYTES, though it always
+    holds one file however big; bytes already in memory and missing files count as nothing."""
+    files = []
+    for i, rgb in enumerate((RED, BLUE, RED, BLUE)):
+        f = tmp_path / f"{i}.png"
+        f.write_bytes(png(rgb, seed=40 + i))
+        files.append(f)
+    big = max(f.stat().st_size for f in files)
+    monkeypatch.setattr(pipeline, "READ_BYTES", 2 * big)
+    items = [*files, tmp_path / "missing.png", png(RED, seed=50)]
+    assert list(pipeline._chunks(items, 256)) == [(0, 2), (2, 6)]  # pylint: disable=protected-access
+    assert list(pipeline._chunks([str(f) for f in files], 1)) == [(0, 1), (1, 2), (2, 3), (3, 4)]  # pylint: disable=protected-access
+    monkeypatch.setattr(pipeline, "READ_BYTES", 1)
+    assert list(pipeline._chunks(files[:2], 256)) == [(0, 1), (1, 2)]  # pylint: disable=protected-access
+    assert not list(pipeline._chunks([], 256))  # pylint: disable=protected-access
+
+
+def test_predict_and_embed_files_read_a_file_at_a_time_when_each_is_over_read_bytes(ws, tmp_path, monkeypatch):
+    """Over READ_BYTES, each file is read on its own; results and progress are as with any chunks."""
+    t = red_blue_task(ws)
+    files = [tmp_path / f"{i}.png" for i in range(4)]
+    for i, f in enumerate(files):
+        f.write_bytes(png((RED, BLUE)[i % 2], seed=40 + i))
+    monkeypatch.setattr(pipeline, "READ_BYTES", 1)
+    reads = []
+    real = pipeline._keyed  # pylint: disable=protected-access
+    def keyed(part, errs):
+        reads.append(len(part))
+        return real(part, errs)
+
+    monkeypatch.setattr(pipeline, "_keyed", keyed)
+    seen = []
+    pipe = pipeline.Pipeline(ws)
+    preds = pipe.predict(t, files, progress=lambda done, total: seen.append((done, total)))
+    assert reads == [1, 1, 1, 1]
+    assert [p.label for p in preds] == ["red", "blue", "red", "blue"]
+    assert seen[-1] == (4, 4)
+    calls = []
+    out = pipe.embed_files(t.config.embedder, files, progress=lambda d, n: calls.append((d, n)))
+    assert calls == [(1, 4), (2, 4), (3, 4), (4, 4)]
+    assert np.allclose(out, pipe.embed_images(t.config.embedder, [(None, f.read_bytes()) for f in files]))
+
+
+def test_an_unreadable_inbox_image_is_the_last_uncertain_one(ws):
+    """An inbox image that can't be read has no margin (no scores): the default uncertain order
+    puts it last, as the others do, not first as if the model were torn on it."""
+    t = red_blue_task(ws)
+    t.add_to_inbox([(png(RED, noise=5, seed=91), "red.png"), (png(BLUE, noise=5, seed=92), "gone.png"),
+                    (png(BLUE, noise=5, seed=93), "blue.png")])
+    (t.path / t.config.inbox[1].file).unlink()
+    out = pipeline.Pipeline(ws).inbox_suggestions(t)
+    assert out[-1]["source"] == "gone.png"
+    assert out[-1]["prediction"]["error"]
+    assert [i["margin"] for i in out[:2]] == sorted(i["margin"] for i in out[:2])
+
+
 def _deep_png():
     buf = io.BytesIO()
     Image.fromarray(np.linspace(0, 4095, 64).reshape(8, 8).astype(np.uint16)).save(buf, "PNG")

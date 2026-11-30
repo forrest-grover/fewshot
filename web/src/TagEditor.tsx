@@ -18,6 +18,8 @@ interface Props {
 export default function TagEditor({ title, allTags, tags, note, onSave, onClose }: Props) {
   const single = note !== undefined;
   const [kept, setKept] = useState(tags); // one example: its tags; several: tags not marked for removal
+  // Several: the tags as they were on opening, so that one added elsewhere meanwhile isn't removed.
+  const [opened] = useState(tags);
   const [added, setAdded] = useState<string[]>([]);
   const [text, setText] = useState("");
   const [noteText, setNoteText] = useState(note ?? "");
@@ -52,10 +54,10 @@ export default function TagEditor({ title, allTags, tags, note, onSave, onClose 
   const save = () => {
     const pending = text.split(",").map((w) => w.trim()).filter(Boolean); // typed but not yet added
     if (single) onSave({ tags: [...new Set([...kept, ...pending])], note: noteText });
-    else onSave({ add: [...new Set([...added, ...pending])], remove: tags.filter((t) => !kept.includes(t)) });
+    else onSave({ add: [...new Set([...added, ...pending])], remove: opened.filter((t) => !kept.includes(t)) });
   };
   const chips = single ? kept : [...kept, ...added.filter((a) => !kept.includes(a))];
-  const removed = single ? [] : tags.filter((t) => !kept.includes(t));
+  const removed = single ? [] : opened.filter((t) => !kept.includes(t));
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>

@@ -11,6 +11,17 @@ import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
+# The Pillow formats behind ``IMAGE_EXTS``, the only ones opened: any other Pillow reads (EPS through
+# a Ghostscript process, PCX, TGA, ICO...) would run more code on untrusted files and be stored under
+# an extension browsers can't show. A JPEG with more pictures (MPO, from some cameras) opens as JPEG.
+IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "BMP", "GIF", "TIFF")
+_EXT = {"jpeg": "jpg", "mpo": "jpg"}  # file extension of each format whose name isn't one
+
+
+def open_image(source: bytes | str | Path) -> Image.Image:
+    """``Image.open`` of image bytes or a file, in one of ``IMAGE_FORMATS`` only (else
+    ``UnidentifiedImageError``)."""
+    return Image.open(io.BytesIO(source) if isinstance(source, bytes) else source, formats=IMAGE_FORMATS)
 
 
 def image_id(data: bytes) -> str:
@@ -35,7 +46,7 @@ def load_image(data: bytes, draft: int | None = None, max_side: int | None = Non
     ``max_side``, the result is scaled down to fit in ``max_side`` x ``max_side``.
     """
     try:
-        im = Image.open(io.BytesIO(data))
+        im = open_image(data)
         if draft:
             im.draft("RGB", (draft, draft))
         if im.width * im.height > MAX_PIXELS:
@@ -211,7 +222,7 @@ def conversion_key(source: bytes | str | Path | Image.Image) -> str:
     if isinstance(source, (str, Path)) and Path(source).suffix.lower() in _NEVER_CHANGED:
         return ""
     try:
-        with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as im:
+        with open_image(source) as im:
             return _changed(im)
     except Exception:  # pylint: disable=broad-exception-caught  # damaged: decoding will say so
         return ""
@@ -238,5 +249,6 @@ def image_ext(data: bytes) -> str:
     """File extension for image bytes from their actual format (e.g. "jpg", "png"), after decoding
     them (a JPEG at a reduced scale); raises ``ValueError`` if they aren't a readable image."""
     load_image(data, draft=VERIFY_SIDE)
-    fmt = (Image.open(io.BytesIO(data)).format or "png").lower()
-    return {"jpeg": "jpg"}.get(fmt, fmt)
+    with open_image(data) as im:
+        fmt = (im.format or "png").lower()
+    return _EXT.get(fmt, fmt)

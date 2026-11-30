@@ -118,10 +118,12 @@ class TaskEvaluations:
                 if self.config.uid == uid:
                     history = [*self.evaluation_history(),  # before eval.json, which it falls back on
                                {"at": at, **{k: report.get(k) for k in (*HEADLINE, *PROVENANCE)}}]
-                    _write_atomic(self.path / "eval.json",
-                                  json.dumps({"at": at, **{k: report.get(k) for k in HEADLINE}}).encode())
+                    # eval.json, which readers (``fewshot list``, undo's notes) take as the last
+                    # evaluation, goes last: written only once the report and history it heads are.
                     _write_atomic(self.path / "eval-report.json", json.dumps(report).encode())
                     _write_atomic(self.path / "eval-history.json", json.dumps(history[-EVAL_HISTORY:]).encode())
+                    _write_atomic(self.path / "eval.json",
+                                  json.dumps({"at": at, **{k: report.get(k) for k in HEADLINE}}).encode())
         except KeyError:  # deleted
             pass
         except OSError as e:  # a task this process can't write to: the report is still returned

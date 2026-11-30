@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, get_args
+from urllib.parse import urlsplit
 
 import typer
 from typer.core import TyperCommand, TyperGroup
@@ -78,12 +79,20 @@ class Flags:
     device: str | None = None  # --device (FEWSHOT_DEVICE alone isn't copied here)
     root: Path | None = None  # --root given before the command
     interrupt_note: str = ""  # what to say after "Interrupted"; set by commands that know what was saved
+    # Whether the last command ran with --debug (or FEWSHOT_DEBUG), kept after it ends (and resets
+    # the rest) for ``cli.main``, which handles the errors it raised; see ``debugging``.
+    ran_with_debug: bool = False
 
     def reset(self) -> None:
         """Back to the defaults."""
-        self.quiet = self.debug = False
+        self.quiet = self.debug = self.ran_with_debug = False
         self.device = self.root = None
         self.interrupt_note = ""
+
+    def debugging(self) -> bool:
+        """Whether tracebacks are shown: --debug (or FEWSHOT_DEBUG) given to the command running, or
+        to the one that just ended (whose error ``cli.main`` is handling)."""
+        return self.debug or self.ran_with_debug
 
 
 FLAGS = Flags()
@@ -132,7 +141,9 @@ class Command(TyperCommand):
                 os.environ.pop("FEWSHOT_DEVICE", None)
             else:
                 os.environ["FEWSHOT_DEVICE"] = before
+            debug = FLAGS.debug
             FLAGS.reset()  # back to the defaults for whatever runs next in this process
+            FLAGS.ran_with_debug = debug
 
 
 QUIET_LOGGERS = ("huggingface_hub", "timm", "open_clip", "httpx", "urllib3", "PIL")  # chatty libraries
@@ -284,8 +295,17 @@ def check_class(t: Task, label: str) -> None:
 
 
 def stdin_is_terminal() -> bool:
-    """Whether stdin is a terminal (someone to ask, or to tell what is read from it)."""
-    return sys.stdin.isatty()
+    """Whether stdin is a terminal (someone to ask, or to tell what is read from it); not when it
+    is closed (``<&-``, where ``sys.stdin`` is None)."""
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
+def stdin(what: str) -> Any:
+    """``sys.stdin``, to read ``what`` from; exit with an error if it is closed (``<&-``, where
+    ``sys.stdin`` is None)."""
+    if sys.stdin is None:
+        fail(f"Can't read {what} from stdin: it is closed; give a file, or redirect it, e.g. `< FILE`")
+    return sys.stdin
 
 
 def stdout_is_terminal() -> bool:
@@ -380,8 +400,13 @@ def read_source(src: Source) -> bytes:
 
 
 def source_name(src: Source) -> str:
-    """The file name of a path or URL (as valid Unicode, see ``readable_name``)."""
-    return readable_name(src.name if isinstance(src, Path) else src.rstrip("/").rsplit("/", 1)[-1])
+    """The file name of a path or URL (as valid Unicode, see ``readable_name``): of a URL, the last
+    part of its path, else its host; never its query, fragment or user info, which may hold
+    credentials (a presigned URL's signature, say) that mustn't be stored as the image's source."""
+    if isinstance(src, Path):
+        return readable_name(src.name)
+    url = urlsplit(src)
+    return readable_name(url.path.rstrip("/").rsplit("/", 1)[-1] or url.hostname or "")
 
 
 Update = Callable[..., None]  # update(done, total, stage=None)

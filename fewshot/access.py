@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import secrets
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,7 @@ NOT_SIGNED_IN_TEXT = ("Not signed in: send Authorization: Bearer <token> (fewsho
                       "or sign in with POST /api/login")
 WRONG_BEARER = "Wrong token: the Authorization header's Bearer token isn't this server's"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+EXAMPLE_IMAGE = re.compile(r"/api/tasks/[^/]+/examples/[^/]+/image")  # the route an example's image is read by
 
 
 ALLOW_NO_TOKEN_ENV = "FEWSHOT_ALLOW_NO_TOKEN"
@@ -119,7 +121,7 @@ def _refused_cross_site(request: Request) -> str | None:
     if request.method not in SAFE_METHODS:
         return cross_site(request)
     site = request.headers.get("sec-fetch-site", "same-origin")
-    if site in {"same-origin", "none"} or route_path(request.scope).endswith("/image"):
+    if site in {"same-origin", "none"} or EXAMPLE_IMAGE.fullmatch(route_path(request.scope)):
         return None
     return f"Cross-site request refused: the browser sent it from another site (Sec-Fetch-Site: {site})"
 
@@ -160,10 +162,10 @@ async def guard(request: Request, call_next: Any) -> Response:
     if srv.sessions is not None:
         _note_untrusted_proxy(srv, request)
     if srv.sessions is not None and path.startswith("/api/") and path not in OPEN_PATHS:
-        auth = request.headers.get("authorization", "")
-        bearer = auth.lower().startswith("bearer ")
+        auth = request.headers.get("authorization", "").split(None, 1)  # the scheme, and its credential
+        bearer = len(auth) == 2 and auth[0].lower() == "bearer"
         if bearer:
-            refused = check_token(srv, client_address(request), auth[7:])
+            refused = check_token(srv, client_address(request), auth[1].strip())
         else:
             refused = None if srv.sessions.valid(request.cookies.get(SESSION_COOKIE)) else 401
         if refused == 429:

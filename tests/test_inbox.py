@@ -111,6 +111,22 @@ def test_an_unreadable_inbox_image_goes_last_and_is_never_accepted(ws):
     assert list(fewshot.services.confident_suggestions(pipe, t, 0.0).values()) == ["red"]
 
 
+def test_inbox_ls_shows_an_unreadable_image_as_an_error(ws):
+    """`fewshot inbox ls` lists an inbox image that can't be read with its error (it has no
+    label, confidence or similarity to show) instead of failing."""
+    t = _task(ws)
+    t.add_to_inbox([(png(RED, noise=5), "red.png"), (png(BLUE, noise=5), "gone.png")])
+    gone = t.config.inbox[1]
+    (t.path / gone.file).unlink()
+    r = CliRunner().invoke(cli.app, ["inbox", "ls", "t", "--root", str(ws.root)])
+    assert r.exit_code == 0, r.output
+    lines = r.output.splitlines()
+    assert lines[0].startswith(t.config.inbox[0].id[:cli_common.ID_LEN])
+    assert "red.png" in lines[0]
+    assert lines[1].startswith(f"{gone.id[:cli_common.ID_LEN]}  error: ")
+    assert lines[1].endswith("gone.png")
+
+
 # ---- API ------------------------------------------------------------------
 @pytest.fixture(name="client")
 def client_fixture(tmp_path):

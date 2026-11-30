@@ -5,7 +5,7 @@ from __future__ import annotations
 import heapq
 import os
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -195,14 +195,15 @@ class Pipeline:
     def embed_files(self, spec: str, paths: Sequence[Path], progress: Progress | None = None,
                     chunk: int = 256, flip: bool = False) -> Vectors:
         """Embed image files, reading each once (for both its cache key and decoding) and holding
-        only ``chunk`` files' bytes at a time. ``progress(done, total)`` counts files."""
+        only ``chunk`` files' bytes at a time, and no more than ``READ_BYTES`` of them unless one
+        file is bigger (see ``_chunks``). ``progress(done, total)`` counts files."""
         parts = []
         with hold(spec):  # also while reading the next chunk's files
-            for start in range(0, len(paths), chunk):
-                blobs = [p.read_bytes() for p in paths[start : start + chunk]]
+            for start, end in _chunks(paths, chunk):
+                blobs = [p.read_bytes() for p in paths[start:end]]
                 parts.append(self.embed_images(spec, [(image_id(b), b) for b in blobs], flip=flip))
                 if progress:
-                    progress(min(start + chunk, len(paths)), len(paths))
+                    progress(end, len(paths))
         return np.concatenate(parts) if parts else np.zeros((0, 0), np.float32)
 
     def embed_texts(self, spec: str, texts: Sequence[str]) -> Vectors:
@@ -383,14 +384,15 @@ class Pipeline:
 
     def _embed_queries(self, cfg: TaskConfig, images: Sequence[ImageInput], errors: dict[int, str],
                        progress: Progress | None) -> Vectors:
-        """Embed images to predict, reading files ``READ_CHUNK`` at a time so only that many are
+        """Embed images to predict, reading files ``READ_CHUNK`` at a time, and no more than
+        ``READ_BYTES`` of them unless one file is bigger (see ``_chunks``), so only that much is
         held in memory; unreadable ones get a message in ``errors`` (by index) and a zero row. With
         crop search, each image's views (see ``embed_views``): an (images, views, dim) array."""
         search = crop_search(cfg) != "off"
         parts = []
         report = None if progress is None else _deduplicated(progress)
-        for start in range(0, len(images), READ_CHUNK):
-            part = images[start : start + READ_CHUNK]
+        for start, end in _chunks(images, READ_CHUNK):
+            part = images[start:end]
             errs: dict[int, str] = {}
             step = None if report is None else _scaled(report, start, len(part), len(images))
             embed = self.embed_views if search else self.embed_images
@@ -425,8 +427,8 @@ class Pipeline:
             top = list(p.scores.values())
             item["prediction"] = p.to_dict()
             item["margin"] = round(top[0] - (top[1] if len(top) > 1 else 0.0), 4) if top else 0.0
-        # An image that couldn't be read has no confidence or similarity: it goes last in those orders.
-        keys = {"uncertain": lambda i: (i["margin"],),
+        # An image that couldn't be read has no margin, confidence or similarity: it goes last in those orders.
+        keys = {"uncertain": lambda i: (i["prediction"]["confidence"] is None, i["margin"]),
                 "confident": lambda i: (i["prediction"]["confidence"] is None, -(i["prediction"]["confidence"] or 0)),
                 "novel": lambda i: (i["prediction"]["similarity"] is None, i["prediction"]["similarity"] or 0),
                 "added": lambda i: ()}
@@ -503,6 +505,34 @@ def threshold_for(cfg: TaskConfig, clf: Classifier) -> np.ndarray | None:
 
 
 READ_CHUNK = 256  # image files read into memory at once by predict
+READ_BYTES = 256 << 20  # and at most this many bytes of them, unless a single file is bigger
+
+
+def _chunks(items: Sequence[Any], count: int) -> Iterator[tuple[int, int]]:
+    """``(start, end)`` of consecutive runs of ``items`` to read at once, in order: each at most
+    ``count`` items, and files (paths) adding up to at most ``READ_BYTES`` by their size on disk,
+    but always at least one item, however big. Other items (bytes already in memory, PIL images)
+    count as nothing, as does a file that can't be found (reading it will fail)."""
+    start = 0
+    while start < len(items):
+        end, total = start, 0
+        while end < len(items) and end - start < count:
+            total += _file_size(items[end])
+            if end > start and total > READ_BYTES:
+                break
+            end += 1
+        yield start, end
+        start = end
+
+
+def _file_size(item: Any) -> int:
+    """Bytes ``item`` takes when read, if it is a file's path, else 0 (see ``_chunks``)."""
+    if not isinstance(item, (str, Path)):
+        return 0
+    try:
+        return Path(item).stat().st_size
+    except OSError:
+        return 0
 NAME_TEMPLATE = "a photo of a {}."  # text for a class described only by its name
 AUDIO_NAME_TEMPLATE = "the sound of {}."  # the same for an audio embedder
 

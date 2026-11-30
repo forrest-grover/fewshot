@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { shrinkImages } from "./images";
-import { typingAt } from "./keys";
+import { topModal, typingAt } from "./keys";
 
 // Image (or audio) files from drops (with folders) and pastes, and thumbnails dragged between classes.
 
@@ -38,7 +38,7 @@ export function usePasteImages(onFiles: (files: File[]) => void, media: Media = 
   kind.current = media;
   useEffect(() => {
     const on = (e: ClipboardEvent) => {
-      if (typingAt(e.target)) return;
+      if (typingAt(e.target) || topModal()) return; // not behind a dialog
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => isMedia(f, kind.current));
       if (!files.length) return;
       e.preventDefault();

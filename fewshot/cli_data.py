@@ -231,6 +231,9 @@ def inbox_ls(
         return
     for i in items:
         p = i.get("prediction")
+        if p is not None and p.get("error") is not None:  # unreadable: no label, confidence or similarity
+            typer.secho(f"{i['id'][:ID_LEN]}  error: {p['error']}  {i['source']}", fg="yellow", err=True)
+            continue
         hint = "" if p is None else (f"unknown (closest: {p['top_label']})" if p["rejected"] else p["label"])
         stats = "" if p is None else f"conf={p['confidence']:.2f} margin={i['margin']:.2f} sim={p['similarity']:.3f}"
         typer.echo(f"{i['id'][:ID_LEN]}  {hint:24} {stats}  {i['source']}")

@@ -102,6 +102,23 @@ def test_gc(ws, monkeypatch):
     assert ws.gc() == {"folders": 0, "images": 0, "blobs": 0}
 
 
+def test_gc_leaves_other_hidden_folders_alone(ws):
+    """Only .tmp-/.trash- folders are a crash's hidden leftovers: gc never takes another hidden
+    folder in tasks/ (a .git, however old, or an empty one) for one."""
+    red_task(ws)
+    tasks = ws.root / "tasks"
+    (tasks / ".git" / "objects").mkdir(parents=True)
+    (tasks / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (tasks / ".empty").mkdir()
+    for name in (".git", ".empty"):
+        _age(tasks / name)
+    assert ws.gc(dry_run=True)["folders"] == 0
+    assert ws.gc()["folders"] == 0
+    assert (tasks / ".git" / "HEAD").exists()
+    assert (tasks / ".empty").is_dir()
+    assert not fsutil.abandoned(tasks / ".empty", store.STALE_SECONDS)
+
+
 def test_gc_leaves_a_task_folder_holding_files_without_task_json(ws, caplog):
     """A task folder without task.json but with files in it (a partial restore, say: its history/
     may still keep the task) is no crash's leftover: gc logs it and leaves it, and a create of

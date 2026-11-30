@@ -76,6 +76,26 @@ def test_unknown_api_route_is_404(ui):
     assert r.json() == {"type": "about:blank", "title": "Not Found", "status": 404, "code": "ROUTE_NOT_FOUND",
                         "detail": "No route /api/nope; see /docs for the API's routes", "instance": "/api/nope"}
     assert ui.get("/apiary").text == "<html>INDEX</html>"
+    for method in ("POST", "PUT", "PATCH", "DELETE"):  # whatever the method: no page route takes it
+        r = ui.request(method, "/api/nope")
+        assert (r.status_code, r.json()["code"]) == (404, "ROUTE_NOT_FOUND"), method
+        assert ui.request(method, "/api").status_code == 404, method
+
+
+def test_known_api_routes_keep_their_405(dist):
+    """A known /api route sent a method it doesn't take is still a 405 with the UI mounted."""
+    app = FastAPI()
+    errors.install(app)
+
+    @app.get("/api/health")
+    def health():
+        return {}
+
+    mount_ui(app, dist)
+    client = TestClient(app)
+    r = client.post("/api/health")
+    assert (r.status_code, r.json()["code"]) == (405, "METHOD_NOT_ALLOWED")
+    assert client.get("/api/health").json() == {}
 
 
 def test_missing_dist_mounts_nothing(tmp_path):

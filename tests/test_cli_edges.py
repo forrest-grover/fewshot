@@ -295,6 +295,31 @@ def test_list_with_stdout_closed(root):
     assert (p.returncode, p.stderr) == (0, "t: Add classes and examples to start\n")
 
 
+@pytest.mark.parametrize(("args", "said"), [
+    (["delete", "t"], "Error: Refusing to delete task t without confirmation; pass --yes"),
+    (["import-task", "-"], "Error: Can't read the zip from stdin: it is closed;"),
+    (["predict", "t", "--from-file", "-"], "Error: Can't read the list of images from stdin: it is closed;"),
+])
+def test_a_closed_stdin_fails_cleanly(root, args, said):
+    """With stdin closed (`<&-`, so sys.stdin is None), what would ask or read from it fails with
+    an error message, not a traceback."""
+    Workspace(root).create("t", embedder="fake:color")
+    p = subprocess.run(["sh", "-c", 'exec "$0" -m fewshot --root "$@" <&-', sys.executable, str(root), *args],
+                       stderr=subprocess.PIPE, text=True, check=False, timeout=120)
+    assert p.returncode == 1
+    assert p.stderr.startswith(said)
+    assert "Traceback" not in p.stderr
+
+
+def test_a_closed_stdin_is_no_terminal_and_cant_be_read(monkeypatch, capsys):
+    """With sys.stdin None, stdin is no terminal, and reading from it exits with a message."""
+    monkeypatch.setattr(sys, "stdin", None)
+    assert not cli_common.stdin_is_terminal()
+    with pytest.raises(typer.Exit):
+        cli_common.stdin("the zip")
+    assert capsys.readouterr().err.startswith("Error: Can't read the zip from stdin: it is closed;")
+
+
 def test_export_to_a_closed_stdout_fails_saying_so(monkeypatch, capsys, root):
     """`fewshot export t - >&-` has nowhere to write the zip: it fails saying so."""
     Workspace(root).create("t", embedder="fake:color")
@@ -354,6 +379,34 @@ def test_a_task_deleted_during_a_command_is_an_error_message(monkeypatch, capsys
     monkeypatch.setattr(cli, "app", mock.Mock(side_effect=exc.TaskNotFound("No task 'x'")))
     monkeypatch.setattr(cli_common.FLAGS, "debug", True)
     with pytest.raises(exc.TaskNotFound):
+        cli.main()
+
+
+@pytest.mark.parametrize("how", ["after", "before", "env"])
+def test_debug_shows_the_traceback_of_an_error_main_handles(monkeypatch, root, task, tmp_path, how):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    """--debug (after the command or before it) and FEWSHOT_DEBUG reach main, which then raises the
+    errors it would otherwise report as a message, for their traceback: the command's end, which
+    resets the run's options, doesn't hide them."""
+    add = services.add_examples
+
+    def deleted_first(t, *args, **kw):
+        shutil.rmtree(t.path)
+        return add(t, *args, **kw)
+
+    monkeypatch.setattr(services, "add_examples", deleted_first)
+    (tmp_path / "x.png").write_bytes(png(RED, seed=77))
+    args = ["add", task, "red", str(tmp_path / "x.png"), "--root", str(root)]
+    if how == "env":
+        monkeypatch.setenv("FEWSHOT_DEBUG", "1")
+    argv = {"after": [*args, "--debug"], "before": ["--debug", *args], "env": args}[how]
+    monkeypatch.setattr(sys, "argv", ["fewshot", *argv])
+    with pytest.raises(exc.TaskNotFound):
+        cli.main()
+    assert cli_common.FLAGS.ran_with_debug
+    # Not for what runs next in this process: without --debug, the error is a message.
+    monkeypatch.delenv("FEWSHOT_DEBUG", raising=False)
+    monkeypatch.setattr(sys, "argv", ["fewshot", *args])
+    with pytest.raises(SystemExit):
         cli.main()
 
 

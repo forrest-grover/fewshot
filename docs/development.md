@@ -1,6 +1,6 @@
 # Development
 
-Install the source checkout with the `dev` extra, `pip install -c constraints.txt -e ".[dev]"`, and the web UI's packages with `cd web && npm ci`. Then run `scripts/check.sh` from the repo root. It runs the checks CI runs on Linux:
+Install the source checkout with the `dev` extra, `pip install -c constraints.txt -e ".[dev]"`, and the web UI's packages with `cd web && npm ci`. Then run `scripts/check.sh` from the repo root. It runs the checks CI runs on Linux, apart from building and starting the Docker image:
 
 | Check | Passes when |
 |---|---|

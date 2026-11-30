@@ -804,3 +804,56 @@ def test_the_cli_talks_about_audio_files(run, tmp_path, monkeypatch):
     assert ("clap:fake-text" in r.output, "fake:color" in r.output) == (True, False), r.output  # audio presets only
     (tmp_path / "empty").mkdir()
     assert "No audio files found in" in run("predict", "s", tmp_path / "empty").output
+
+
+# ---- spectrograms of long and silent clips -------------------------------------------------------
+def _samples_wav(x, rate=16000):
+    """WAV bytes (16-bit PCM) of the samples ``x``."""
+    import wave  # pylint: disable=import-outside-toplevel
+
+    buf = io.BytesIO()
+    w = wave.Wave_write(buf)
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(rate)
+    w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
+    w.close()
+    return buf.getvalue()
+
+
+def _drawn(data):
+    from fewshot.spectrogram import spectrogram_png  # pylint: disable=import-outside-toplevel
+
+    return np.asarray(Image.open(io.BytesIO(spectrogram_png(data)))).astype(int)
+
+
+def test_a_long_clip_is_analysed_throughout():
+    """A clip too long for a spectrum per column (here 100 s: over 4 spectra each) has every stretch
+    analysed, each column the loudest of its spectra: a 6 ms click between two columns' starts
+    still shows, in the column its time maps to, and the picture keeps its size."""
+    from fewshot.spectrogram import HEIGHT, WIDTH  # pylint: disable=import-outside-toplevel
+
+    rate, seconds = 16000, 100
+    x = np.zeros(seconds * rate)
+    hop = -(-(len(x) - 511) // (2 * WIDTH))  # samples between columns' starts: 667
+    clicks = [k * hop + 530 for k in (300, 1095, 2200)]  # each from 18 to 118 samples after a column's spectrum ends
+    for at in clicks:
+        x[at : at + 100] = 0.9 * np.sin(np.arange(100) * 2 * np.pi * 3000 / rate)
+    a = _drawn(_samples_wav(x))
+    assert a.shape == (HEIGHT, WIDTH, 3)
+    lit = np.flatnonzero(a.mean(axis=(0, 2)) > a.mean(axis=(0, 2)).min() + 5)
+    assert len(lit) >= len(clicks)
+    for at in clicks:
+        assert np.abs(lit - at / (2 * hop)).min() <= 1  # two columns of spectra a pixel
+
+
+def test_silence_is_drawn_dark():
+    """The colours are anchored to full scale, not only to the clip's own loudest point: digital
+    silence draws black and the hiss of the last bit dim, never in the loudest colours, while a
+    quiet tone still uses the whole scale."""
+    black = [0, 0, 4]  # the quietest colour
+    assert (_drawn(_samples_wav(np.zeros(16000))) == black).all()
+    hiss = _drawn(_samples_wav(np.random.default_rng(0).integers(-1, 2, 16000) / 32767))
+    assert hiss.max() < 200
+    quiet = _drawn(_samples_wav(0.01 * np.sin(np.arange(16000) * 2 * np.pi * 440 / 16000)))
+    assert quiet.max() > 240

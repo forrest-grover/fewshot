@@ -6,20 +6,23 @@ The Dockerfile builds the web UI and a server image with CPU PyTorch and the `si
 
 ```bash
 docker build --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu128 -t fewshot:gpu .
-docker run --gpus all -p 127.0.0.1:8000:8000 -e FEWSHOT_TOKEN -v fewshot-data:/data -v fewshot-models:/models fewshot:gpu
+docker run --gpus all -p 127.0.0.1:8000:8000 -e FEWSHOT_TOKEN -v fewshot_fewshot-data:/data -v fewshot_fewshot-models:/models \
+  --read-only --tmpfs /tmp:size=2g,mode=1777 --cap-drop ALL --security-opt no-new-privileges:true fewshot:gpu
 ```
+
+Compose names its volumes after the checkout's directory, so in a checkout named `fewshot` they are `fewshot_fewshot-data` and `fewshot_fewshot-models`, and the command above uses the tasks and weights that `docker compose up` stored. `docker volume ls` lists them under other names if the checkout is named differently.
 
 Tasks, images and the embedding cache live in the `/data` volume and model weights in `/models`, and both survive rebuilds. After a `git pull`, `docker compose up -d --build` rebuilds the image; without `--build`, compose keeps running the image it built before.
 
 Without `FEWSHOT_TOKEN`, `docker compose up` refuses to start and says why in the terminal. A `docker run` container without one exits at once, and `docker logs` says why. With a token too weak to pass (see [Tokens](#tokens)) or another unusable setting, the server exits as it starts, and compose's `restart: unless-stopped` starts it again and again; `docker compose logs fewshot` says why.
 
-`docker-compose.yml` passes the [server settings](#server-settings) below on from the shell that runs `docker compose`, or from a file of `NAME=value` lines given with `docker compose --env-file FILE up -d`. A setting that is unset or empty gets the server's default:
+`docker-compose.yml` passes the [server settings](#server-settings) below, apart from `FEWSHOT_ALLOW_NO_TOKEN`, on from the shell that runs `docker compose`, or from a file of `NAME=value` lines given with `docker compose --env-file FILE up -d`. A setting that is unset or empty gets the server's default:
 
 ```bash
 FEWSHOT_ALLOWED_HOSTS=fewshot.example.com FEWSHOT_ALLOW_URLS=1 docker compose up -d
 ```
 
-`docker-compose.yml` publishes the port on 127.0.0.1 for a reverse proxy with HTTPS on the same machine. The container runs as an unprivileged user with all capabilities dropped and `no-new-privileges`, and its file system is read-only apart from the two volumes and a 2 GB `/tmp`.
+`docker-compose.yml` publishes the port on 127.0.0.1 for a reverse proxy with HTTPS on the same machine. The container runs as an unprivileged user with all capabilities dropped and `no-new-privileges`, and its file system is read-only apart from the two volumes and a 2 GB `/tmp`. Uploads over 1 MB are spooled to `/tmp` while they are stored, so uploads that arrive at the same time share those 2 GB; one that doesn't fit fails. Raise the `tmpfs` size in `docker-compose.yml` if you raise `FEWSHOT_MAX_REQUEST_MB` or expect several large uploads at once. Other variables, such as `FEWSHOT_MAX_MODELS` or `FEWSHOT_DEVICE`, reach the container only if you add them to its `environment`.
 
 ## Tokens
 

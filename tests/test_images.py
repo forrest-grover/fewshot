@@ -339,3 +339,39 @@ def test_images_are_turned_upright_without_a_copy(monkeypatch):
     monkeypatch.setattr(Image.Image, "copy", spy)
     assert np.array_equal(np.asarray(load_image(data)), expected)
     assert copies == [(5, 3)]
+
+
+EPS = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\nnewpath 0 0 moveto 10 10 lineto stroke\nshowpage\n%%EOF\n"
+
+
+@pytest.mark.parametrize("fmt", ["PCX", "TGA", "ICO", "QOI", "SGI", "DDS", "PPM", "EPS"])
+def test_only_formats_browsers_show_are_opened(fmt, tmp_path):
+    """Formats Pillow reads but that aren't behind IMAGE_EXTS (shown by browsers) are unreadable
+    images, as junk is: never stored under an extension a browser can't show, and an EPS never
+    starts Ghostscript."""
+    if fmt == "EPS":
+        data = EPS
+    else:
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16), RED).save(buf, fmt)
+        data = buf.getvalue()
+    with pytest.raises(ValueError, match=r"^Not a readable image: unrecognised file format$"):
+        images.image_ext(data)
+    with pytest.raises(ValueError, match=r"^Not a readable image: unrecognised file format$"):
+        load_image(data)
+    (tmp_path / "a.png").write_bytes(data)
+    assert images.conversion_key(data) == images.conversion_key(tmp_path / "a.png") == ""
+
+
+def test_each_format_behind_the_extensions_is_read():
+    """Every format behind IMAGE_EXTS is read and named by an extension among them; a camera's
+    JPEG holding more pictures (MPO) is a JPEG."""
+    a = Image.new("RGB", (8, 8), RED)
+    for fmt in images.IMAGE_FORMATS:
+        buf = io.BytesIO()
+        a.save(buf, fmt)
+        assert "." + images.image_ext(buf.getvalue()) in images.IMAGE_EXTS
+    buf = io.BytesIO()
+    a.save(buf, "MPO", save_all=True, append_images=[a])
+    assert Image.open(io.BytesIO(buf.getvalue())).format == "MPO"
+    assert images.image_ext(buf.getvalue()) == "jpg"

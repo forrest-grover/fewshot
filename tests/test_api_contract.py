@@ -334,6 +334,25 @@ def test_null_clears_a_setting(client, task):
     assert schema["clear_reject"]["deprecated"] is True
 
 
+
+def test_new_labels_close_to_each_other_in_one_accept_are_refused(client, task):
+    """Two new labels in one inbox accept that are near-misses of each other (only case apart)
+    are a likely typo, as one close to an existing class is: refused unless new_class, and
+    nothing is made; the same label twice (once with spaces) is one class."""
+    client.post(f"/api/tasks/{task}/inbox", files=_files("u", [40, 41, 42], BLUE))
+    inbox = [i["id"] for i in client.get(f"/api/tasks/{task}/inbox").json()["items"]]
+    r = client.post(f"/api/tasks/{task}/inbox/accept", json={"labels": {inbox[0]: "Beagle", inbox[1]: "beagle"}})
+    body = _problem(r, 422, "CLASS_NAME_NEAR_MISS")
+    assert (body["label"], body["similar_to"], body["pointer"]) == ("beagle", ["Beagle"], f"/labels/{inbox[1]}")
+    assert body["detail"].startswith("No class 'beagle' in c; did you mean 'Beagle', as another image in this "
+                                     "request is labelled?")
+    assert [c["name"] for c in client.get(f"/api/tasks/{task}").json()["classes"]] == ["red", "blue"]
+    r = client.post(f"/api/tasks/{task}/inbox/accept", json={"labels": {inbox[0]: "Beagle", inbox[1]: " Beagle"}})
+    assert r.json()["created_classes"] == ["Beagle"]
+    r = client.post(f"/api/tasks/{task}/inbox/accept", json={"labels": {inbox[2]: "beagle"}, "new_class": True})
+    assert r.json()["created_classes"] == ["beagle"]
+
+
 # ---- ETag and If-Match --------------------------------------------------------------------
 def test_if_match_refuses_changes_to_a_task_changed_since(client, task):
     """Changes with If-Match naming another revision are refused (412) and change nothing."""
@@ -378,6 +397,33 @@ def test_if_match_is_checked_with_the_change_under_the_task_lock(client, task, m
     monkeypatch.undo()
     r = client.post(f"/api/tasks/{task}/classes", json={"name": "amber"}, headers={"If-Match": f'"{rev + 1}"'})
     assert r.status_code == 201  # only the first change of a request is checked: it moved the revision on
+
+
+def test_a_tasks_etag_is_of_the_revision_its_body_shows(client, task, monkeypatch):
+    """A change committed while a task's detail is being read can't tear it: the body and its ETag
+    are of one revision (the change waits), so a client sending that ETag back as If-Match changes
+    the task only as it saw it."""
+    srv = client.app.state.server
+    real, writers = Task.can_undo, list[threading.Thread]()
+
+    def racing(self):  # midway through reading the detail, another client changes the task
+        if not writers:
+            writers.append(threading.Thread(target=srv.ws.get(task).upsert_class, args=("racer",)))
+            writers[0].start()
+            writers[0].join(0.5)  # it waits for the read to end
+        return real(self)
+
+    monkeypatch.setattr(Task, "can_undo", racing)
+    for change in (lambda: client.get(f"/api/tasks/{task}"),
+                   lambda: client.post(f"/api/tasks/{task}/examples", data={"label": "red"}, files=_files("x", [9]))):
+        writers.clear()
+        r = change()
+        writers[0].join(5)
+        body = r.json().get("task", r.json())
+        assert r.headers["etag"] == f'"{body["revision"]}"'
+        assert "racer" not in [c["name"] for c in body["classes"]]
+        assert client.get(f"/api/tasks/{task}").json()["revision"] == body["revision"] + 1
+        client.delete(f"/api/tasks/{task}/classes/racer")
 
 
 def test_concurrent_changes_with_one_if_match_make_one_change(client, task):

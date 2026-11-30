@@ -59,14 +59,34 @@ def _inode(path: Path) -> int | None:
         return None
 
 
-# SQLite's primary result codes for a file that isn't a sound database.
+# SQLite's primary result codes for a file that isn't a sound database, for one another
+# connection is writing, and for one this process can't write (or make).
 _SQLITE_CORRUPT, _SQLITE_NOTADB = 11, 26
+_SQLITE_BUSY, _SQLITE_LOCKED = 5, 6
+_SQLITE_PERM, _SQLITE_READONLY, _SQLITE_CANTOPEN = 3, 8, 14
+_SCHEMA = "CREATE TABLE IF NOT EXISTS emb (spec TEXT, key TEXT, vec BLOB, PRIMARY KEY (spec, key))"
+
+
+def _code(e: sqlite3.Error) -> int | None:
+    code = getattr(e, "sqlite_errorcode", None)
+    return None if code is None else int(code) & 0xFF
 
 
 def _damaged(e: sqlite3.DatabaseError) -> bool:
     """Whether ``e`` says the database file itself is damaged, rather than busy or unwritable."""
-    code = getattr(e, "sqlite_errorcode", None)
-    return code is not None and code & 0xFF in (_SQLITE_CORRUPT, _SQLITE_NOTADB)
+    return _code(e) in (_SQLITE_CORRUPT, _SQLITE_NOTADB)
+
+
+def _busy(e: sqlite3.OperationalError) -> bool:
+    """Whether ``e`` says another connection holds the database's write lock (past ``BUSY_TIMEOUT``)."""
+    return _code(e) in (_SQLITE_BUSY, _SQLITE_LOCKED)
+
+
+def _unwritable(e: OSError | sqlite3.OperationalError) -> bool:
+    """Whether ``e`` says the cache file, or its folder, can't be written (or made) by this process."""
+    if isinstance(e, OSError):
+        return e.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+    return _code(e) in (_SQLITE_PERM, _SQLITE_READONLY, _SQLITE_CANTOPEN)
 
 
 class EmbeddingCache:
@@ -75,8 +95,9 @@ class EmbeddingCache:
     def __init__(self, path: Path, read_only: bool = False) -> None:
         """The cache in file ``path``, made if missing. ``read_only`` opens an existing file
         without writing anything to it or beside it, so it works where this user can't write
-        (``put_many`` and a pruning that deletes then fail); ``FileNotFoundError`` if it is
-        missing."""
+        (``put_many`` then writes nothing, and a pruning that deletes fails); ``FileNotFoundError``
+        if it is missing. Opened without ``read_only`` where the file or its folder can't be
+        written, it is opened so all the same (see ``_fall_back_to_read_only``)."""
         self.path = path
         self.read_only = read_only
         self._lock = threading.Lock()
@@ -84,19 +105,36 @@ class EmbeddingCache:
         if read_only:
             self._conn = self._open_read_only()
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._ino = _inode(path)
         try:
-            self._conn = self._open()
-        except sqlite3.DatabaseError as e:
-            if not _damaged(e):  # busy, full, unreadable: the file may be fine, and in use
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._ino = _inode(path)
+            try:
+                self._conn = self._open()
+            except sqlite3.DatabaseError as e:
+                if not _damaged(e):  # busy, full, unreadable: the file may be fine, and in use
+                    raise
+                # It is only a cache: move a damaged file aside (for inspection) and start afresh,
+                # rather than leaving the server and CLI unable to start. Another process that found
+                # the damage at the same time may have done so already: then its new cache stays.
+                if _inode(path) == self._ino:
+                    self._move_aside(e)
+                self._conn = self._open()
+        except (OSError, sqlite3.OperationalError) as e:
+            if not _unwritable(e):
                 raise
-            # It is only a cache: move a damaged file aside (for inspection) and start afresh,
-            # rather than leaving the server and CLI unable to start. Another process that found
-            # the damage at the same time may have done so already: then its new cache stays.
-            if _inode(path) == self._ino:
-                self._move_aside(e)
-            self._conn = self._open()
+            self._fall_back_to_read_only(e)
+
+    def _fall_back_to_read_only(self, e: OSError | sqlite3.OperationalError) -> None:
+        """Where the cache can't be written (a read-only workspace), read what it holds, if
+        anything, and cache nothing new: predicting and serving work, only without new caching."""
+        log.warning("Embedding cache %s can't be written (%s); using it read-only, so new embeddings "
+                    "aren't cached", self.path, e)
+        self.read_only = True
+        try:
+            self._conn = self._open_read_only()
+        except FileNotFoundError:  # no cache yet, and none can be made: an empty one in memory
+            self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+            self._conn.execute(_SCHEMA)
 
     def _open_read_only(self) -> sqlite3.Connection:
         uri = self.path.resolve().as_uri()
@@ -140,7 +178,7 @@ class EmbeddingCache:
             # WAL: readers never block on a writer, and a writer blocks only other writers.
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")  # durable enough for a cache, much faster
-            conn.execute("CREATE TABLE IF NOT EXISTS emb (spec TEXT, key TEXT, vec BLOB, PRIMARY KEY (spec, key))")
+            conn.execute(_SCHEMA)
             conn.commit()
             self._ino = os.stat(self.path).st_ino
         except sqlite3.DatabaseError:
@@ -168,16 +206,25 @@ class EmbeddingCache:
 
     def put_many(self, spec: str, items: dict[str, Vectors]) -> None:
         """Insert or replace vectors for ``spec`` (into a new cache file if the current one turns
-        out to be damaged: see ``_recover``)."""
-        if not items:
+        out to be damaged: see ``_recover``). Nothing is written to a read-only cache, or when
+        another process holds the cache's write lock longer than ``BUSY_TIMEOUT``: that is
+        logged, and the vectors simply aren't cached."""
+        if not items or self.read_only:
             return
         rows = [(spec, k, np.asarray(v, dtype=np.float32).tobytes()) for k, v in items.items()]
         with self._lock:
             try:
-                self._insert(rows)
-            except sqlite3.DatabaseError as e:
-                self._recover(e)
-                self._insert(rows)
+                try:
+                    self._insert(rows)
+                except sqlite3.DatabaseError as e:
+                    self._recover(e)
+                    self._insert(rows)
+            except sqlite3.OperationalError as e:
+                if not _busy(e):
+                    raise
+                # Another process (a vacuum, a long prune) has held the write lock past
+                # BUSY_TIMEOUT: the vectors are only a cache, so the request goes on without them.
+                log.warning("Embedding cache %s is busy (%s); %d vector(s) not cached", self.path, e, len(rows))
 
     def _insert(self, rows: list[tuple[str, str, bytes]]) -> None:
         try:

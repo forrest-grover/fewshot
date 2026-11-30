@@ -94,7 +94,7 @@ def _spectrogram(srv: Server, name: str, eid: str, size: int | None) -> Response
             raise ValueError("Only audio examples have a spectrogram; this task's are images")
         path = t.image_path(eid)
     try:
-        data = spectrogram_png(path, size)
+        data = spectrogram_png(path.read_bytes(), size)
     except FileNotFoundError as e:  # deleted between the lookup and the read
         raise ApiProblem(404, errors.EXAMPLE_NOT_FOUND, f"No example {eid!r}", example_id=eid) from e
     except ValueError as e:

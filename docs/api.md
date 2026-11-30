@@ -1,6 +1,6 @@
 # REST API
 
-`fewshot serve` serves the API under `/api`. The running server has interactive docs at `/docs` and the OpenAPI schema at `/openapi.json`. Each operation's id is its handler's name, such as `predict`, `add_examples` or `list_tasks`, and generated clients get those as method names. Send the token as `Authorization: Bearer $FEWSHOT_TOKEN` when the server has one. The schema declares this as the `bearer` security scheme (the Authorize button in `/docs`), with the `fewshot_session` cookie that `POST /api/login` sets as the alternative; `/api/health` and `/api/login` need neither.
+`fewshot serve` serves the API under `/api`. The running server has interactive docs at `/docs` and the OpenAPI schema at `/openapi.json`. Each operation's id is its handler's name, such as `predict`, `add_examples` or `list_tasks`, and generated clients get those as method names. Send the token as `Authorization: Bearer $FEWSHOT_TOKEN` when the server has one. The schema declares this as the `bearer` security scheme (the Authorize button in `/docs`), with the `fewshot_session` cookie that `POST /api/login` sets as the alternative; `/api/health` and `/api/login` need neither, and neither do `/docs` and `/openapi.json`, which describe the API but read no tasks.
 
 ## Routes
 

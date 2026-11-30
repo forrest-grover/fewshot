@@ -128,6 +128,75 @@ def test_busy_cache_is_not_moved_aside(tmp_path, monkeypatch):
     assert not [p for p in tmp_path.iterdir() if "corrupt" in p.name]
 
 
+def test_a_write_kept_waiting_too_long_is_skipped(tmp_path, monkeypatch, caplog):
+    """If another process holds the write lock past BUSY_TIMEOUT (a vacuum, a long prune), the
+    vectors simply aren't cached: the request that computed them isn't failed. Other errors
+    still raise."""
+    monkeypatch.setattr(fewshot.cache, "BUSY_TIMEOUT", 0.1)
+    path = tmp_path / "cache.sqlite"
+    cache = EmbeddingCache(path)
+    other = sqlite3.connect(str(path))
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("DELETE FROM emb")
+    cache.put_many("s", {"k": np.ones(3, np.float32)})
+    assert "is busy" in caplog.text
+    assert "1 vector(s) not cached" in caplog.text
+    other.rollback()
+    assert not cache.get_many("s", ["k"])
+    cache.put_many("s", {"k": np.ones(3, np.float32)})
+    assert set(cache.get_many("s", ["k"])) == {"k"}
+
+    def full(_rows):
+        e = sqlite3.OperationalError("database or disk is full")
+        e.sqlite_errorcode = 13  # SQLITE_FULL
+        raise e
+
+    monkeypatch.setattr(cache, "_insert", full)
+    with pytest.raises(sqlite3.OperationalError, match="full"):
+        cache.put_many("s", {"j": np.ones(3, np.float32)})
+
+
+@pytest.mark.parametrize("case", ["file", "folder", "missing", "missing-folder"])
+def test_an_unwritable_cache_is_used_read_only(tmp_path, case, caplog):
+    """Where the cache (a read-only file, or one in a read-only folder) can't be written, or
+    made, it is opened read-only instead of failing: what it holds is read, and nothing new is
+    cached."""
+    folder = tmp_path / "ws"
+    path = folder / ("sub/cache.sqlite" if case == "missing-folder" else "cache.sqlite")
+    if case in ("file", "folder"):
+        writer = EmbeddingCache(path)
+        writer.put_many("s", {"a": np.ones(3, np.float32)})
+        writer._conn.close()  # pylint: disable=protected-access
+    else:
+        folder.mkdir()
+    if case == "file":
+        path.chmod(0o444)
+    folder.chmod(0o555)
+    try:
+        cache = EmbeddingCache(path)
+        assert cache.read_only
+        assert "can't be written" in caplog.text
+        cache.put_many("s", {"b": np.ones(3, np.float32)})
+        want = set() if case.startswith("missing") else {"a"}
+        assert set(cache.get_many("s", ["a", "b"])) == want
+        assert cache.stats() == ([("s", 1, 12)] if want else [])
+    finally:
+        folder.chmod(0o755)
+        if case == "file":
+            path.chmod(0o644)
+    assert not path.exists() or _rows(path) == [("s", "a")]
+
+
+def test_an_unexpected_error_opening_the_cache_is_raised(tmp_path, monkeypatch):
+    """Only an unwritable cache is opened read-only: another failure to open it is raised."""
+    def failing(*_args, **_kw):
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr("pathlib.Path.mkdir", failing)
+    with pytest.raises(OSError, match="I/O error"):
+        EmbeddingCache(tmp_path / "x" / "cache.sqlite")
+
+
 def _corrupt_middle(path):
     """Overwrite the middle of a checkpointed cache file with junk (pages the header doesn't cover)."""
     size = path.stat().st_size

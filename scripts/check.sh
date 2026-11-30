@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run every check that CI runs. Usage: scripts/check.sh  (from the repo root, with the project env active
+# Run every check that CI runs, apart from the Docker image job. Usage: scripts/check.sh  (from the repo root, with the project env active
 # or ./.env present).
 set -euo pipefail
 cd "$(dirname "$0")/.."

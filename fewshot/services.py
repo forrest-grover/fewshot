@@ -36,7 +36,8 @@ from .folders import (
     readable_name,
     with_failed,
 )
-from .fsutil import os_reason
+from .fsutil import abandoned, name_taken, os_reason
+from .store import NAME_RE, STALE_SECONDS
 from .text import check_class_name, near_miss
 
 if TYPE_CHECKING:
@@ -63,12 +64,26 @@ class Blob(NamedTuple):
 
 
 # ---- tasks and settings ---------------------------------------------------
+def check_new_name(ws: Workspace, name: str) -> None:
+    """Raise ``ValueError`` unless ``name`` may be a new task's in ``ws``, as ``Workspace.create``
+    would: it is a bad name, or taken (by a task, or by something in the way that isn't a crash's
+    leftover, which a create takes back). For a check before slow work, such as loading an
+    embedder: the create checks again."""
+    if not NAME_RE.fullmatch(name):
+        raise ValueError("Task names use letters, digits, '_', '-', '.' (max 64 chars)")
+    p = ws.root / "tasks" / name
+    if (p.exists() or p.is_symlink()) and not abandoned(p, STALE_SECONDS):
+        raise name_taken(p)
+
+
 def create_task(ws: Workspace, name: str, embedder: str | None = None, classifier: str = "gda",
                 embedder_ok: SpecCheck | None = None) -> Task:
     """Create task ``name``, checking ``embedder`` (if given) with ``embedder_ok`` (default
-    ``check_embedder``, which loads it) first.
+    ``check_embedder``, which loads it, maybe downloading it) first, once the name is known to be
+    good and free.
 
     Raises ``ValueError`` for a bad or taken name, an unknown classifier or an embedder refused."""
+    check_new_name(ws, name)
     kw = {"classifier": classifier}
     if embedder is not None:
         (embedder_ok or check_embedder)(embedder)

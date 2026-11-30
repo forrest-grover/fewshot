@@ -38,6 +38,12 @@ describe("Threshold chart", () => {
     fireEvent.keyDown(chart, { key: "End" });
     expect(chart.getAttribute("aria-valuenow")).toBe("23");
   });
+
+  it("charts more predictions than fit on the stack as arguments", () => {
+    const many: HeldOut[] = Array.from({ length: 200_000 }, (_, i) => ({ ...preds[0], id: String(i), similarity: (i % 100) / 100 }));
+    render(<Threshold predictions={many} current={null} suggested={null} onSet={vi.fn()} />);
+    expect(screen.getByRole("slider").getAttribute("aria-label")).toContain("from 0.000 to 0.990");
+  });
 });
 
 describe("live regions and labels", () => {

@@ -62,3 +62,23 @@ describe("Evaluate's warnings", () => {
     expect(screen.getByText(/Only one class \(a\)/)).toBeDefined();
   });
 });
+
+describe("Evaluate's mistakes", () => {
+  const m = { id: "e1", source: "e1.jpg", true: "a", pred: "b", correct: false, confidence: 0.9, similarity: 0.5 };
+  const report = { ...withCalibration(0.2, 0.198, false), mistakes: [m], predictions: [m] } as EvalReport;
+  const cls = (name: string) => ({ name, description: "", count: 1, reject_below: null });
+  const examples = [{ id: "e1", label: "a", added: "", file: "", note: "", source: "e1.jpg", tags: [] }] as TaskDetail["examples"];
+  const showWith = (classes: TaskDetail["classes"]) => render(<Evaluate task={taskDetail({ revision: 4, classes, examples })} setTask={vi.fn()}
+    run={(p) => p} models={null} state={{ ...NO_EVAL, uid: "uid-pets", report, rev: 3 }} setState={vi.fn()} compare={null} setCompare={vi.fn()} />);
+
+  it("offers to relabel a mistake as the class predicted", () => {
+    showWith([cls("a"), cls("b")]);
+    expect(screen.getByRole("button", { name: "Relabel as b" })).toBeDefined();
+  });
+
+  it("doesn't offer to relabel as a class deleted since the evaluation, which would make it again", () => {
+    showWith([cls("a")]);
+    expect(screen.queryByRole("button", { name: "Relabel as b" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDefined();
+  });
+});

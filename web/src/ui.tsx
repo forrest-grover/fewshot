@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ReactNode } from "react";
+import { Component, memo, useRef, useState, type ReactNode } from "react";
 import type { Job } from "./api";
 import { ACCEPT, dropFailed, filesFromDrop, ofMedia, type Media, type Unreadable } from "./files";
 import { prob, SCORE_HELP, things } from "./format";
@@ -104,6 +104,21 @@ export function ErrorBox({ error, onClose }: { error: string | null; onClose: ()
       <button className="ghost" onClick={onClose} aria-label="Dismiss">×</button>
     </div>
   );
+}
+
+/** Shows what went wrong, with a way to reload, if rendering ``children`` throws: rather than a blank page. */
+export class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: unknown) { return { error: error instanceof Error ? error : new Error(String(error)) }; }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="error" role="alert">
+        <span>Something went wrong: {this.state.error.message}</span>
+        <button onClick={() => { location.reload(); }}>Reload</button>
+      </div>
+    );
+  }
 }
 
 /** A 12 px pencil, drawn in the current text colour. */

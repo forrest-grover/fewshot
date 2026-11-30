@@ -36,7 +36,7 @@ audio = ["transformers", "av"]  # the audio presets (CLAP, Whisper) and decoding
 fewshot = "fewshot.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["fewshot*"]
+include = ["fewshot", "fewshot.*"]
 
 [tool.setuptools.package-data]
 fewshot = ["py.typed"]  # the package is typed (PEP 561); setup.py adds the built web UI

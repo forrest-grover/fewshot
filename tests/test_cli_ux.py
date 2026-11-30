@@ -247,6 +247,20 @@ def test_workspace_creation_and_an_empty_list_are_announced(run, root):
     assert "Created workspace" not in run("create", "u", "--embedder", "fake:color").output
 
 
+def test_an_empty_list_with_unreadable_task_folders_says_so(run, root):
+    """When every task folder was skipped (a broken task.json, or files without one), `list`
+    names them instead of saying there are no tasks; an empty leftover folder is no task."""
+    run("create", "t", "--embedder", "fake:color")
+    (root / "tasks" / "t" / "task.json").write_text("{broken")
+    (root / "tasks" / "u").mkdir()
+    (root / "tasks" / "u" / "notes.txt").write_text("x")
+    (root / "tasks" / "v").mkdir()
+    r = run("list")
+    assert (r.exit_code, r.stdout) == (0, "")
+    assert f"No readable tasks in {root}; skipped t, u" in r.stderr
+    assert "create one" not in r.stderr
+
+
 def test_unknown_task_says_where_and_what_there_is(run, task, root):
     """A missing task's error names the workspace, its tasks, the closest name and the fix."""
     r = run("show", "T")

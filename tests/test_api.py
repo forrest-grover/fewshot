@@ -18,7 +18,18 @@ from fewshot import models
 from fewshot.images import image_id
 from fewshot.store import Task, Workspace
 from fewshot.text import MAX_DESCRIPTION, MAX_PROMPTS
-from tests.conftest import BLUE, RED, api_client, host_client, png, query_files, red_blue_task, set_settings
+from tests.conftest import (
+    BLUE,
+    LOW,
+    RED,
+    api_client,
+    host_client,
+    png,
+    query_files,
+    red_blue_task,
+    set_settings,
+    wav,
+)
 
 
 def _upload(client, task, label, rgb, seeds=range(3)):
@@ -352,6 +363,17 @@ def test_image_thumbnails(client, task, tmp_path):
     assert bad.json()["detail"].startswith("Not a readable image")
     path.unlink()
     assert client.get(url, params={"size": 120}).status_code == 404
+
+
+def test_spectrogram_of_a_deleted_audio_file_is_404(client, tmp_path):
+    """An audio example whose file went missing after the lookup (deleted meanwhile, or by hand)
+    is a 404 EXAMPLE_NOT_FOUND, as for an image, not a 400 for an unreadable file."""
+    assert client.post("/api/tasks", json={"name": "s", "embedder": "fake:tone"}).status_code == 201
+    files = [("files", ("a.wav", wav(LOW), "audio/wav"))]
+    added = client.post("/api/tasks/s/examples", data={"label": "low"}, files=files).json()["added"][0]
+    (tmp_path / "ws" / "tasks" / "s" / added["file"]).unlink()
+    r = client.get(f"/api/tasks/s/examples/{added['id']}/spectrogram")
+    assert (r.status_code, r.json()["code"], r.json()["example_id"]) == (404, "EXAMPLE_NOT_FOUND", added["id"])
 
 
 def test_relabel_to_new_class(client, task):

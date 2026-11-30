@@ -23,9 +23,11 @@ export default function Threshold({ predictions, current, suggested, onSet }: Pr
   const [active, setActive] = useState<number | null>(null); // the bar chosen with the keyboard, while focused
   if (predictions.length === 0) return null;
 
-  const sims = predictions.map((p) => p.similarity);
+  // Not Math.min(...sims): spread, a long list (some 100k) overflows the stack.
+  let simLo = Infinity, simHi = -Infinity;
+  for (const p of predictions) { simLo = Math.min(simLo, p.similarity); simHi = Math.max(simHi, p.similarity); }
   const marks = [current, suggested].filter((v): v is number => v !== null);
-  let lo = Math.min(...sims, ...marks), hi = Math.max(...sims, ...marks);
+  let lo = Math.min(simLo, ...marks), hi = Math.max(simHi, ...marks);
   if (hi - lo < 1e-3) { lo -= 0.01; hi += 0.01; }
   const step = (hi - lo) / BINS;
   const bins = Array.from({ length: BINS }, (_, i) => ({ from: lo + i * step, correct: 0, wrong: 0 }));
@@ -59,7 +61,7 @@ export default function Threshold({ predictions, current, suggested, onSet }: Pr
       </div>
       <div className="chart-wrap">
         <svg viewBox={`0 0 ${String(W)} ${String(H)}`} role="slider" tabIndex={0}
-          aria-label={`Similarity of held-out predictions: ${String(nCorrect)} correct, ${String(nWrong)} wrong, from ${fmt(Math.min(...sims))} to ${fmt(Math.max(...sims))}. Arrow keys choose a bar, Enter uses its lower edge as the threshold`}
+          aria-label={`Similarity of held-out predictions: ${String(nCorrect)} correct, ${String(nWrong)} wrong, from ${fmt(simLo)} to ${fmt(simHi)}. Arrow keys choose a bar, Enter uses its lower edge as the threshold`}
           aria-valuemin={0} aria-valuemax={BINS - 1} aria-valuenow={active ?? 0} aria-valuetext={describe(active ?? 0)}
           onFocus={() => { setActive((a) => a ?? Math.max(0, bins.findIndex((b) => b.correct + b.wrong > 0))); }}
           onBlur={() => { setActive(null); }}

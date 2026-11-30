@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, AUTH_EVENT, HttpError, SIGNED_IN_EVENT, type CompareReport, type EvalReport, type ModelInfo, type TaskDetail, type TaskSummary } from "./api";
+import { api, AUTH_EVENT, changesSettled, HttpError, SIGNED_IN_EVENT, type CompareReport, type EvalReport, type ModelInfo, type TaskDetail, type TaskSummary } from "./api";
 import Evaluate from "./Evaluate";
 import { prepareFor } from "./files";
 import { things } from "./format";
@@ -125,7 +125,6 @@ export default function App() {
       return undefined;
     }
   }, [reloadTask, setError]);
-
   /** What the server says about itself, and its tasks: at startup, and again after signing in. */
   const loadServer = useCallback(() => {
     void refreshTasks();
@@ -236,6 +235,8 @@ export default function App() {
         then: t.can_undo ? "undo" : null, task: t.name, uid: t.uid, rev: t.revision, key: Date.now() });
     }
     if (t.name === currentTask.current) {
+      // At once, too, for ``step``, which may read it before the next render.
+      if (!(shown && sameTask(shown, t) && shown.revision > t.revision)) shownTask.current = t;
       setTask((cur) => (cur && sameTask(cur, t) && cur.revision > t.revision ? cur : t));
     }
     void refreshTasks();
@@ -278,8 +279,12 @@ export default function App() {
     throw e;
   });
   const step = (which: "undo" | "redo") => stepGate.run(async () => {
-    if (!task) return;
-    let shown = task;
+    // A change of this page's still in flight (a relabel, an inbox save) comes first: sent before
+    // its answer, the step would go at a stale revision (refused as a change made elsewhere) or
+    // undo the change before it.
+    await changesSettled();
+    if (!shownTask.current) return;
+    let shown = shownTask.current;
     if (which === "undo" && (exampleUploads.busy || inboxUploads.busy)) {
       const [a, b] = await Promise.all([exampleUploads.stop(), inboxUploads.stop()]);
       const batches = new Map([...a, ...b]);

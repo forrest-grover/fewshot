@@ -63,7 +63,31 @@ export class HttpError extends Error {
     readonly label?: string) { super(message); }
 }
 
-async function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal, headers: Record<string, string> = {}): Promise<T> {
+/** The edits of a task sent and not answered yet: JSON requests other than GET that change it
+ * (uploads and reads such as predict are left out). ``changesSettled`` waits for them. */
+const edits = new Set<Promise<unknown>>();
+const NOT_EDITS = /\/(predict(\/urls)?|evaluate(\/jobs)?|compare\/jobs|login|logout)(\?|$)/;
+
+/** Resolves once no edit of this page's is in flight, nor queued behind one that was (a turn is
+ * let pass after each, so their answers can be shown and queued edits sent). */
+export async function changesSettled(): Promise<void> {
+  while (edits.size) {
+    await Promise.allSettled(edits);
+    await new Promise((r) => setTimeout(r));
+  }
+}
+
+function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal, headers: Record<string, string> = {}): Promise<T> {
+  const p = send<T>(method, url, body, signal, headers);
+  if (method !== "GET" && !(body instanceof FormData) && !NOT_EDITS.test(url)) {
+    edits.add(p);
+    const done = () => { edits.delete(p); };
+    p.then(done, done);
+  }
+  return p;
+}
+
+async function send<T>(method: string, url: string, body: unknown, signal: AbortSignal | undefined, headers: Record<string, string>): Promise<T> {
   const init: RequestInit = { method, signal };
   if (body instanceof FormData) init.body = body;
   else if (body !== undefined) {

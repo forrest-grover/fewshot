@@ -315,6 +315,26 @@ describe("App", () => {
     expect(ifMatch("/redo")).toBe('"4"');
   });
 
+  it("Ctrl+Z right after a change, before its answer, waits for it and undoes it at its revision", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    serve((c) => {
+      if (c.method === "PATCH") return new Promise<Response>((res) => { answers.push(res); });
+      if (c.url === "/api/tasks/pets/undo") return json({ ...pets, revision: 5, can_redo: true, redo_label: "relabel 1 example" });
+      return undefined;
+    });
+    render(<App />);
+    const sel = await screen.findByLabelText("Move to class");
+    fireEvent.focus(sel);
+    fireEvent.change(sel, { target: { value: "dog" } });
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.some((c) => c.url.endsWith("/undo"))).toBe(false); // not before the relabel's answer
+    answers[0](json({ ...pets, revision: 4, can_undo: true, undo_label: "relabel 1 example" }));
+    await waitFor(() => { expect(calls.some((c) => c.url.endsWith("/undo"))).toBe(true); });
+    expect(calls.find((c) => c.url.endsWith("/undo"))?.headers.get("If-Match")).toBe('"4"');
+    expect(await screen.findByText(/Undid relabel 1 example/)).toBeDefined();
+  });
+
   it.each([["undo", "z", false, "undone"], ["redo", "z", true, "redone"]])(
     "a refused %s (the task changed elsewhere) says so and reloads the task", async (which, key, shiftKey, done) => {
       let rev = 3;

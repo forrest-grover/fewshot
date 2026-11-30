@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, HttpError } from "./api";
+import { api, changesSettled, HttpError } from "./api";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -43,5 +43,29 @@ describe("api errors", () => {
     expect([e.status, e.code, e.message]).toEqual([502, undefined, "502 Bad Gateway"]);
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<html>too large</html>", { status: 413 })); // HTTP/2: no reason phrase
     expect(((await api.tasks().catch((x: unknown) => x)) as HttpError).message).toBe("HTTP 413");
+  });
+});
+
+describe("changesSettled", () => {
+  it("waits for edits in flight, but not for reads, predictions or uploads", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise<Response>((r) => { answers.push(r); }));
+    const reads = [api.task("pets"), api.predict("pets", [new File(["x"], "a.png")]), api.predictUrls("pets", ["http://x/a.png"])];
+    const upload = api.addExamples("pets", "cat", [new File(["x"], "a.png")]);
+    let settled = false;
+    void changesSettled().then(() => { settled = true; });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(settled).toBe(true); // nothing to wait for
+
+    const edit = api.relabel("pets", "e1", "dog");
+    settled = false;
+    const waiting = changesSettled().then(() => { settled = true; });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(settled).toBe(false);
+    answers[4](new Response("{}", { status: 200 }));
+    await Promise.all([edit, waiting]);
+    expect(settled).toBe(true);
+    for (const a of answers.slice(0, 4)) a(new Response("[]", { status: 200 }));
+    await Promise.all([...reads, upload]);
   });
 });

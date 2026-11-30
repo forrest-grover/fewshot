@@ -91,7 +91,7 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
   const applicable = report
     ? Object.entries(report.suggested_class_thresholds).filter(([c, v]) => exists(c) && classThreshold(c) !== v).map(([c]) => c)
     : [];
-  const maxCell = report ? Math.max(1, ...report.confusion.flat()) : 1;
+  const maxCell = report ? report.confusion.flat().reduce((a, b) => Math.max(a, b), 1) : 1; // not spread: a big matrix overflows the stack
 
   return (
     <div>
@@ -224,23 +224,24 @@ export default function Evaluate({ task, setTask, run, state: kept, setState, mo
               )}
               <div className="thumbs">
                 {listed.slice(0, nShown).map((m, i) => {
-                  const exists = examples.get(m.id);
+                  const ex = examples.get(m.id);
                   return (
                     <figure key={m.id} className="thumb wide">
                       {/* 400 px: 2x the 200 px tile */}
                       {task.media === "audio"
-                        ? <div className="audio-tile"><AudioClip src={api.imageUrl(task.name, m.id)} name={exists?.source ? exists.source : m.id} /></div>
+                        ? <div className="audio-tile"><AudioClip src={api.imageUrl(task.name, m.id)} name={ex?.source ? ex.source : m.id} /></div>
                         : <img src={api.imageUrl(task.name, m.id, 400)} alt={`${m.true} example${m.correct ? "" : `, predicted ${m.pred}`}`} loading="lazy" tabIndex={0} className="zoomable"
                           onClick={() => { setViewing(i); }}
                           role="button" onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setViewing(i); } }} />}
                       <figcaption className="col">
                         <span><b>{m.true}</b>{m.correct ? "" : `, predicted ${m.pred}`} {prob(m.confidence)}</span>
-                        {exists && exists.label === m.true ? (
+                        {ex && ex.label === m.true ? (
                           <span className="row">
-                            {m.true !== m.pred && <button className="small secondary" onClick={() => { void fix(api.relabel(task.name, m.id, m.pred)); }}>Relabel as {m.pred}</button>}
+                            {/* Not as a class deleted since, which would make it again. */}
+                            {m.true !== m.pred && exists(m.pred) && <button className="small secondary" onClick={() => { void fix(api.relabel(task.name, m.id, m.pred)); }}>Relabel as {m.pred}</button>}
                             <button className="small ghost danger" onClick={() => { void fix(api.deleteExample(task.name, m.id)); }}>Delete</button>
                           </span>
-                        ) : <span className="ok">{exists ? `Now ${exists.label}` : "Deleted"}</span>}
+                        ) : <span className="ok">{ex ? `Now ${ex.label}` : "Deleted"}</span>}
                       </figcaption>
                     </figure>
                   );

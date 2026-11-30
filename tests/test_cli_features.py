@@ -157,6 +157,21 @@ def test_predict_csv_json_and_urls(run, task, tmp_path, monkeypatch):
     assert "skip http://h/bad.png: Could not fetch" in r.output
 
 
+@pytest.mark.parametrize(("url", "source"), [
+    ("https://user:pw@bucket.test/a/cat.png?X-Amz-Signature=secret#frag", "cat.png"),
+    ("https://bucket.test/dir/?token=secret", "dir"),
+    ("https://user:pw@bucket.test/?token=secret", "bucket.test"),
+])
+def test_an_added_urls_source_keeps_no_credentials(run, task, root, monkeypatch, url, source):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    """The source stored for an image added from a URL is the last part of its path (else its
+    host): never its query, fragment or user info, where a presigned URL keeps its credentials."""
+    monkeypatch.setattr(cli_common, "fetch_url", lambda *_a, **_kw: png(BLUE, seed=11))
+    assert run("add", task, "blue", url).exit_code == 0
+    added = Workspace(root).get(task).config.examples[-1]
+    assert added.source == source
+    assert "secret" not in (root / "tasks" / task / "task.json").read_text()
+
+
 def test_eval_csv_and_metrics(run, task, root):
     """eval prints macro-F1, top-k and a threshold suggestion; --csv lists held-out predictions."""
     r = run("eval", task)
