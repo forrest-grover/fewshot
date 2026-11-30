@@ -46,15 +46,34 @@ describe("highlighting an example", () => {
     const set = vi.spyOn(api, "setRegion").mockResolvedValue(task({}, [0.1, 0.2, 0.5, 0.8]));
     render(<Examples task={task()} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
     fireEvent.click(screen.getByAltText("a.jpg"));
-    expect(screen.getByText(/Drag on the image to highlight/)).toBeTruthy();
+    drag(frameOf(), [100, 80], [20, 20]); // not in label mode: nothing is drawn
+    expect(set).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Label" }));
+    expect(screen.getByRole("button", { name: "Label" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText(/Drag a box around what shows its class/)).toBeTruthy();
     drag(frameOf(), [100, 80], [20, 20]);
     expect(set).toHaveBeenCalledWith("pets", "a", [0.1, 0.2, 0.5, 0.8]);
+  });
+
+  it("toggles label mode with B, which stays on from one example to the next", () => {
+    const t = task({ examples: [example("a", "cat"), example("b", "cat")] });
+    render(<Examples task={t} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
+    fireEvent.click(screen.getByAltText("a.jpg"));
+    const label = () => screen.getByRole("button", { name: "Label" }).getAttribute("aria-pressed");
+    fireEvent.keyDown(window, { key: "b" });
+    expect(label()).toBe("true");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByText(/cat: b.jpg/)).toBeTruthy();
+    expect(label()).toBe("true");
+    fireEvent.keyDown(window, { key: "B" });
+    expect(label()).toBe("false");
   });
 
   it("ignores a click, a tiny box, other buttons, and moves without a press", () => {
     const set = vi.spyOn(api, "setRegion");
     render(<Examples task={task()} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
     fireEvent.click(screen.getByAltText("a.jpg"));
+    fireEvent.click(screen.getByRole("button", { name: "Label" }));
     const frame = frameOf();
     fireEvent.pointerMove(frame, { clientX: 5, clientY: 5 });
     fireEvent.pointerUp(frame, { clientX: 5, clientY: 5 });
@@ -82,7 +101,8 @@ describe("highlighting an example", () => {
     render(<Examples task={task({ media: "audio" })} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
     fireEvent.click(screen.getByRole("button", { name: "a.jpg" }));
     expect(screen.getByAltText(/Spectrogram of/).getAttribute("src")).toBe(api.spectrogramUrl("pets", "a"));
-    expect(screen.getByText(/Drag a box on the spectrogram/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Label" }));
+    expect(screen.getByText(/Drag a box around the sound/)).toBeTruthy();
     drag(frameOf(), [40, 30], [120, 60]);
     expect(set).toHaveBeenCalledWith("pets", "a", [0.2, 0.3, 0.6, 0.6]);
   });
@@ -143,10 +163,11 @@ describe("spectrogram playhead", () => {
     expect(line()).toBe("100%");
   });
 
-  it("plays from where the spectrogram is clicked, while a drag still highlights", () => {
+  it("in label mode, plays from where the spectrogram is clicked, while a drag highlights", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
     const onRegion = vi.fn();
     render(<Lightbox items={[clip]} index={0} onIndex={vi.fn()} onClose={vi.fn()} onRegion={onRegion} />);
+    fireEvent.click(screen.getByRole("button", { name: "Label" }));
     const el = player(8, 0);
     drag(frameOf(), [150, 50], [151, 50]);
     expect(el.currentTime).toBe(6.04);
@@ -161,18 +182,63 @@ describe("spectrogram playhead", () => {
     expect(el.currentTime).toBe(2);
   });
 
-  it("seeks without highlighting where highlights can't be made, and not before the clip has loaded", () => {
+  it("out of label mode, scrubs through the clip as the pointer is dragged, and not before it has loaded", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(new Error("blocked"));
-    render(<Lightbox items={[clip]} index={0} onIndex={vi.fn()} onClose={vi.fn()} />);
+    const onRegion = vi.fn();
+    render(<Lightbox items={[clip]} index={0} onIndex={vi.fn()} onClose={vi.fn()} onRegion={onRegion} />);
+    expect(screen.getByText(/Click or drag on the spectrogram/)).toBeTruthy();
     const el = audioOf();
     drag(frameOf(), [100, 50], [100, 50]);
     expect(play).not.toHaveBeenCalled(); // its length is unknown (NaN)
     player(4, 0);
-    drag(frameOf(), [100, 50], [180, 50]); // a drag, but there is nothing to highlight with it
+    const frame = frameOf();
+    fireEvent.pointerMove(frame, { pointerId: 1, clientX: 20, clientY: 50 }); // not pressed: nothing
     expect(el.currentTime).toBe(0);
-    expect(screen.queryByTestId("region-box")).toBeNull();
-    drag(frameOf(), [100, 50], [100, 50]);
+    fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 100, clientY: 50 });
     expect(el.currentTime).toBe(2);
+    fireEvent.pointerMove(frame, { pointerId: 1, clientX: 150, clientY: 90 });
+    expect(el.currentTime).toBe(3);
+    expect(screen.queryByTestId("region-box")).toBeNull();
+    fireEvent.pointerUp(frame, { pointerId: 1, clientX: 150, clientY: 90 });
+    expect(onRegion).not.toHaveBeenCalled();
     expect(play).toHaveBeenCalled();
+  });
+
+  it("has its own play button and time, and Shift+arrows move it 5 s", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+    render(<Lightbox items={[clip, { ...clip, url: "/b.wav" }]} index={0} onIndex={vi.fn()} onClose={vi.fn()} />);
+    expect(audioOf().hasAttribute("controls")).toBe(false);
+    expect(screen.queryByRole("button", { name: "Label" })).toBeNull(); // nothing to highlight with
+    const el = player(65.25, 0);
+    fireEvent.loadedMetadata(el);
+    expect(screen.getByText("0:00.0 / 1:05.3")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    expect(play).toHaveBeenCalledTimes(1);
+    Object.defineProperty(el, "paused", { configurable: true, value: false });
+    vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    fireEvent.play(el);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(pause).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    expect(el.currentTime).toBe(10);
+    fireEvent.keyDown(window, { key: "ArrowLeft", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowLeft", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowLeft", shiftKey: true });
+    expect(el.currentTime).toBe(0);
+    fireEvent.keyDown(window, { key: "b" }); // no label mode here: left to the page
+  });
+
+  it("leaves Shift+arrows alone on an image, and keeps the browser's player for a clip with no spectrogram", () => {
+    const onIndex = vi.fn();
+    const { rerender } = render(<Lightbox items={[{ url: "/a.jpg", title: "a" }, { url: "/b.jpg", title: "b" }]} index={0}
+      onIndex={onIndex} onClose={vi.fn()} />);
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    expect(onIndex).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
+    rerender(<Lightbox items={[{ url: "/a.wav", title: "a", audio: true }]} index={0} onIndex={onIndex} onClose={vi.fn()} />);
+    expect(audioOf().hasAttribute("controls")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type Example, type ModelInfo, type TaskDetail } from "./api";
 import Compare from "./Compare";
@@ -77,7 +77,9 @@ describe("an audio task", () => {
     fireEvent.click(screen.getByRole("button", { name: "a.wav" })); // the tile around the button
     const dialog = await screen.findByRole("dialog");
     const player = dialog.querySelector("audio");
-    expect([player?.getAttribute("src"), player?.hasAttribute("controls")]).toEqual([api.imageUrl("sounds", "a"), true]);
+    // Played from its spectrogram's own controls.
+    expect([player?.getAttribute("src"), player?.hasAttribute("controls")]).toEqual([api.imageUrl("sounds", "a"), false]);
+    expect(within(dialog).getByRole("button", { name: "Play" })).toBeTruthy();
   });
 
   it("plays and pauses in the viewer with Space", () => {

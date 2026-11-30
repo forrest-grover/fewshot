@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { clock } from "./format";
 import { topModal, useFocusTrap } from "./keys";
 
 export interface LightboxItem {
@@ -13,18 +14,25 @@ export interface LightboxItem {
 /** Seconds of a clip its spectrogram spans at most (the server's ``audio.MAX_SECONDS``). */
 export const SPECTROGRAM_SECONDS = 300;
 
-/** Where ``player`` is, as a share of the spectrogram's width (which spans the clip's first
- * ``SPECTROGRAM_SECONDS``), kept up to date each frame while it plays; null until its length is known. */
-function usePlayhead(player: React.RefObject<HTMLAudioElement | null>, url: string | undefined): number | null {
-  const [at, setAt] = useState<number | null>(null);
+/** What the viewer's player is doing: where it is as a share of the spectrogram's width (which spans
+ * the clip's first ``SPECTROGRAM_SECONDS``; null until its length is known), its time and length in
+ * seconds, and whether it plays. */
+interface PlayerState { at: number | null; time: number; duration: number; playing: boolean }
+const IDLE: PlayerState = { at: null, time: 0, duration: 0, playing: false };
+
+/** ``player``'s state, kept up to date each frame while it plays. */
+function usePlayer(player: React.RefObject<HTMLAudioElement | null>, url: string | undefined): PlayerState {
+  const [state, setState] = useState<PlayerState>(IDLE);
   useEffect(() => {
     const el = player.current;
-    setAt(null);
+    setState(IDLE);
     if (!el) return;
     let frame = 0;
     const read = () => {
       const span = Math.min(el.duration, SPECTROGRAM_SECONDS);
-      setAt(Number.isFinite(span) && span > 0 ? Math.min(1, el.currentTime / span) : null);
+      const known = Number.isFinite(span) && span > 0;
+      setState({ at: known ? Math.min(1, el.currentTime / span) : null, time: el.currentTime,
+        duration: known ? el.duration : 0, playing: !el.paused });
     };
     const tick = () => { read(); frame = requestAnimationFrame(tick); };
     const play = () => { cancelAnimationFrame(frame); tick(); };
@@ -43,7 +51,7 @@ function usePlayhead(player: React.RefObject<HTMLAudioElement | null>, url: stri
       el.removeEventListener("ended", stop);
     };
   }, [player, url]);
-  return at;
+  return state;
 }
 
 interface Props {
@@ -54,7 +62,8 @@ interface Props {
   /** Extra keys while open, e.g. 1-9 to relabel; return true if handled. */
   onKey?: (e: KeyboardEvent, index: number) => boolean;
   footer?: React.ReactNode;
-  /** Given, a drag on the image highlights the part it covers (see ``RegionImage``). */
+  /** Given, the viewer has a label mode (the Label button, or B) in which a drag on the image
+   * highlights the part it covers (see ``RegionImage``). */
   onRegion?: (region: number[], index: number) => void;
 }
 
@@ -62,21 +71,37 @@ interface Props {
 function seek(player: HTMLAudioElement | null, share: number) {
   if (!player || !Number.isFinite(player.duration)) return;
   player.currentTime = share * Math.min(player.duration, SPECTROGRAM_SECONDS);
-  if (player.paused) void player.play().catch(() => { /* blocked or unreadable: the controls show it */ });
+  if (player.paused) play(player);
 }
 
+function play(player: HTMLAudioElement) {
+  void player.play().catch(() => { /* blocked or unreadable: the time stays at 0 */ });
+}
+
+/** Plays ``player`` if it is paused, else pauses it. */
+function toggle(player: HTMLAudioElement | null) {
+  if (!player) return;
+  if (player.paused) play(player);
+  else player.pause();
+}
+
+/** How much Shift+←/→ moves the player, in seconds. */
+const STEP_SECONDS = 5;
+
 /** A full-size image viewer (or player, for audio): ←/→ step through ``items``, Space plays or
- * pauses audio, Esc closes. An audio clip's spectrogram shows where the player is, and a click on it
- * plays from there. */
+ * pauses audio, Shift+←/→ move it 5 s, Esc closes. An audio clip's spectrogram is its player's
+ * seek bar: it shows where the player is, and a press on it plays from there. With ``onRegion``,
+ * B (or the Label button) toggles label mode, in which a drag highlights; it stays on from item to item. */
 export default function Lightbox({ items, index, onIndex, onClose, onKey, footer, onRegion }: Props) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const player = useRef<HTMLAudioElement>(null);
   useFocusTrap(box);
   const item = items[index] as LightboxItem | undefined;
-  const playhead = usePlayhead(player, item?.audio ? item.url : undefined);
-  const latest = useRef({ index, items, onIndex, onClose, onKey });
-  latest.current = { index, items, onIndex, onClose, onKey };
+  const playing = usePlayer(player, item?.audio ? item.url : undefined);
+  const [labelling, setLabelling] = useState(false);
+  const latest = useRef({ index, items, onIndex, onClose, onKey, onRegion });
+  latest.current = { index, items, onIndex, onClose, onKey, onRegion };
 
   useEffect(() => {
     const prev = document.activeElement;
@@ -92,13 +117,15 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
       if ((e.key === "Enter" || e.key === " ") && t?.closest("button")) return; // pressing the button
       if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && t?.closest("audio")) return; // seeking in the player
       let handled = true;
+      const audio = list[i]?.audio ? player.current : null;
       if (e.key === "Escape") latest.current.onClose();
+      else if (e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        if (audio) audio.currentTime = Math.max(0, audio.currentTime + (e.key === "ArrowLeft" ? -1 : 1) * STEP_SECONDS);
+      }
       else if (e.key === "ArrowRight" || e.key === "j") latest.current.onIndex(Math.min(list.length - 1, i + 1));
       else if (e.key === "ArrowLeft" || e.key === "k") latest.current.onIndex(Math.max(0, i - 1));
-      else if (e.key === " " && list[i]?.audio && player.current) {
-        if (player.current.paused) void player.current.play().catch(() => { /* blocked or unreadable: the controls show it */ });
-        else player.current.pause();
-      }
+      else if (e.key === " " && audio) toggle(audio);
+      else if ((e.key === "b" || e.key === "B") && latest.current.onRegion) setLabelling((on) => !on);
       else handled = latest.current.onKey?.(e, i) ?? false;
       if (handled) { e.preventDefault(); e.stopPropagation(); }
     };
@@ -124,15 +151,35 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
         </div>
         {item.audio && item.picture && (
           <RegionImage key={item.picture} src={item.picture} alt={`Spectrogram of ${item.title}`} region={item.region ?? null}
-            onRegion={onRegion && ((r) => { onRegion(r, index); })} spectrogram playhead={playhead}
+            onRegion={labelling && onRegion ? (r) => { onRegion(r, index); } : undefined} spectrogram playhead={playing.at}
             onSeek={(share) => { seek(player.current, share); }} />
         )}
         {item.audio
-          ? <audio ref={player} key={item.url} className="lightbox-audio" src={item.url} controls autoPlay aria-label={item.title} />
+          // With a spectrogram to seek on, the bar below is its controls.
+          ? <audio ref={player} key={item.url} className={item.picture ? undefined : "lightbox-audio"} src={item.url}
+            controls={!item.picture} autoPlay aria-label={item.title} />
           : onRegion
             ? <RegionImage key={item.url} src={item.url} alt={item.title} region={item.region ?? null}
-              onRegion={(r) => { onRegion(r, index); }} />
+              onRegion={labelling ? (r) => { onRegion(r, index); } : undefined} />
             : <img className="lightbox-img" src={item.url} alt={item.title} />}
+        {(onRegion !== undefined || (item.audio === true && item.picture !== undefined)) && (
+          <div className="row lightbox-tools">
+            {item.audio && item.picture && <>
+              <button className="small player-toggle" aria-label={playing.playing ? "Pause" : "Play"}
+                onClick={() => { toggle(player.current); }}>{playing.playing ? "❚❚" : "▶"}</button>
+              <span className="muted player-time">{clock(playing.time)} / {clock(playing.duration)}</span>
+            </>}
+            <span className="spacer" />
+            <span className="muted region-hint">{labelling
+              ? item.audio ? "Drag a box around the sound that shows its class; click to play from there"
+                : "Drag a box around what shows its class"
+              : item.audio ? "Click or drag on the spectrogram to move through the clip" : ""}</span>
+            {onRegion && (
+              <button className={labelling ? "small" : "small ghost"} aria-pressed={labelling} title="Label mode (B)"
+                onClick={() => { setLabelling((on) => !on); }}>Label</button>
+            )}
+          </div>
+        )}
         {item.details && item.details.length > 0 && (
           <div className="muted lightbox-details">{item.details.map((d, i) => <div key={i}>{d}</div>)}</div>
         )}
@@ -151,40 +198,49 @@ function boxOf(a: [number, number], b: [number, number]): number[] {
   return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
 }
 
-/** An image on which dragging draws a box, shown over it with ``region`` (the saved one) until
- * then; a box at least ``MIN_REGION`` across goes to ``onRegion`` when the drag ends. A
- * ``spectrogram`` (a stretch of time over a band of pitches) is stretched to the viewer's width;
- * ``playhead`` (a share of the width) is drawn as a line, and a click (a press that moves less than
- * ``MIN_REGION`` across) goes to ``onSeek`` with the share of the width it was at. */
+/** An image with ``region`` (the saved highlight) drawn over it. With ``onRegion``, dragging draws a
+ * box, and one at least ``MIN_REGION`` across goes to ``onRegion`` when the drag ends; a click (a
+ * press that moves less than ``MIN_REGION`` across) goes to ``onSeek`` with the share of the width
+ * it was at. Without it, a press and drag goes to ``onSeek`` all the way, to scrub. A
+ * ``spectrogram`` (a stretch of time over a band of pitches) is stretched to the viewer's width, and
+ * ``playhead`` (a share of the width) is drawn on it as a line. */
 function RegionImage({ src, alt, region, onRegion, spectrogram = false, playhead = null, onSeek }: {
   src: string; alt: string; region: number[] | null; onRegion?: (r: number[]) => void; spectrogram?: boolean;
   playhead?: number | null; onSeek?: (share: number) => void;
 }) {
   const [drag, setDrag] = useState<{ from: [number, number]; to: [number, number] } | null>(null);
+  const scrub = !onRegion && onSeek;
   const at = (e: React.PointerEvent<HTMLDivElement>): [number, number] => {
     const r = e.currentTarget.getBoundingClientRect();
     return [clamp((e.clientX - r.left) / (r.width || 1)), clamp((e.clientY - r.top) / (r.height || 1))];
   };
-  const shown = drag ? boxOf(drag.from, drag.to) : region;
+  const shown = drag && !scrub ? boxOf(drag.from, drag.to) : region;
   return (
     <div className="region-stage">
       <div
-        className={spectrogram ? "region-frame wide" : "region-frame"}
+        className={["region-frame", spectrogram && "wide", onRegion ? "drawing" : scrub && "scrub"].filter(Boolean).join(" ")}
         data-testid="region-frame"
         onPointerDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || !(onRegion || scrub)) return;
           e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
           const p = at(e);
           setDrag({ from: p, to: p });
+          if (scrub) scrub(p[0]);
         }}
-        onPointerMove={(e) => { if (drag && onRegion) setDrag({ ...drag, to: at(e) }); }}
+        onPointerMove={(e) => {
+          if (!drag) return;
+          const p = at(e);
+          if (scrub) scrub(p[0]);
+          else setDrag({ ...drag, to: p });
+        }}
         onPointerUp={(e) => {
           if (!drag) return;
+          setDrag(null);
+          if (scrub) return;
           const to = at(e);
           const box = boxOf(drag.from, to);
-          setDrag(null);
-          if (onRegion && box[2] - box[0] >= MIN_REGION && box[3] - box[1] >= MIN_REGION) onRegion(box);
+          if (box[2] - box[0] >= MIN_REGION && box[3] - box[1] >= MIN_REGION) onRegion?.(box);
           else if (onSeek && Math.abs(to[0] - drag.from[0]) < MIN_REGION) onSeek(to[0]);
         }}
         onPointerCancel={() => { setDrag(null); }}

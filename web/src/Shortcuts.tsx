@@ -36,6 +36,9 @@ const KEYS: [string, [string, string][]][] = [
   ]],
   ["Full-size viewer", [
     ["←  →", "Previous / next item"],
+    ["Space", "Play or pause a sound"],
+    ["Shift+←  →", "Move a sound 5 s back / on"],
+    ["B", "Label mode: drag to highlight what shows the class"],
     ["1–9", "Move the example to that class"],
     ["Delete", "Delete it"],
     ["Esc", "Close"],

@@ -30,3 +30,9 @@ export function things(media: "image" | "audio", n?: number): string {
 export const SIM_HELP = "Similarity to the closest class. Low means it fits no class well.";
 export const SCORE_HELP = "Score relative to the other classes. High even for one that fits none of them.";
 export const REJECT_HELP = "Below the reject threshold for every class means unknown.";
+
+/** A time in a clip, ``seconds`` as m:ss.s ("1:05.3"). */
+export function clock(seconds: number): string {
+  const tenths = Math.round(seconds * 10);
+  return `${String(Math.floor(tenths / 600))}:${(tenths % 600 / 10).toFixed(1).padStart(4, "0")}`;
+}

@@ -1313,9 +1313,18 @@ main:focus {
 .region-frame {
   position: relative;
   overflow: hidden;
-  cursor: crosshair;
   touch-action: none;
   user-select: none;
+}
+
+/* Label mode: a drag draws a box. */
+.region-frame.drawing {
+  cursor: crosshair;
+}
+
+/* A spectrogram as a seek bar. */
+.region-frame.scrub {
+  cursor: pointer;
 }
 
 .region-img {
@@ -1547,6 +1556,20 @@ main:focus {
   align-items: center;
   justify-content: center;
   background: var(--bg);
+}
+
+/* Under the picture: the clip's play button and time, the hint for what a drag does, and label mode. */
+.lightbox-tools {
+  gap: 10px;
+  min-height: 32px;
+}
+
+.player-toggle {
+  min-width: 40px;
+}
+
+.player-time {
+  font-variant-numeric: tabular-nums;
 }
 
 .lightbox-audio {

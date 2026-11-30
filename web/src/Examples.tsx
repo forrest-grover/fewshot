@@ -269,11 +269,9 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                 {task.classes.map((k, i) => <option key={k.name} value={k.name}>{i < 9 ? `${String(i + 1)} · ` : ""}{k.name}</option>)}
               </select>
               <button className="small ghost" onClick={() => { annotate(shownEx); }}>Tags and note</button>
-              {shownEx.region
-                ? <button className="small ghost" onClick={() => { void save(api.setRegion(task.name, shownEx.id, null)); }}>Clear highlight</button>
-                : <span className="muted region-hint">{task.media === "audio"
-                  ? "Drag a box on the spectrogram around the sound that shows its class; click to play from there"
-                  : "Drag on the image to highlight what shows its class"}</span>}
+              {shownEx.region && (
+                <button className="small ghost" onClick={() => { void save(api.setRegion(task.name, shownEx.id, null)); }}>Clear highlight</button>
+              )}
               <button className="small ghost danger" onClick={() => { void save(api.deleteExample(task.name, shownEx.id)); }}>Delete</button>
             </div>
           )}
