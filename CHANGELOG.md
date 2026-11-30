@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Inbox labelling
+
+- **Added:** The Inbox tab's "Suggested" menu shows only the images suggested as one class, or those without a suggestion, with a count for each; "Accept N suggestions" then accepts only those shown.
+- **Added:** Ticking several inbox images: `x` ticks the highlighted one, Shift+click ticks a range, and "Select all" ticks every image shown. While any are ticked, Enter, 1 to 9 and Delete act on all of them, as the bulk bar's buttons do, and Esc unticks them. Home and End jump to the first and last image loaded.
+
 ### Highlighted regions and crop search
 
 - **Added:** An example can be highlighted: a box over the part of its image that tells its class, or for audio a stretch of the clip. The example is then learnt from that part alone, while images to predict are still seen whole. Draw it in the example viewer on the Examples tab (audio examples show a spectrogram to drag across), or use `fewshot example region TASK ID LEFT TOP RIGHT BOTTOM` (`--clear` removes it) or `PUT`/`DELETE .../examples/{id}/region`. `fewshot example ls` shows a box as `@left,top,right,bottom`, examples carry `region` in the API, and undo covers it.

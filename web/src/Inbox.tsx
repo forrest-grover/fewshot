@@ -27,6 +27,8 @@ const INBOX_PAGE = 1000; // images fetched per request (the server's most)
 const SAVE_PATIENCE = 10_000; // ms the list waits for changes being saved before it is fetched anyway
 /** The upload slot (see useUploads) of the inbox. */
 const INBOX = "inbox";
+/** The suggestion filter's value for images without a suggestion (not a class name: those can't hold NUL). */
+const NO_SUGGESTION = "\u0000none";
 /** The images loaded so far (a page at a time, in the chosen order), of ``total`` waiting, as
  * fetched at task revision ``rev``. */
 interface Loaded { key: string; of: string; rev: number; list: InboxEntry[]; total: number }
@@ -36,7 +38,11 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
   const [sort, setSort] = useState<InboxSort>("uncertain");
   const [items, setItemsState] = useState<Loaded | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [picked, setPickedState] = useState<ReadonlySet<string>>(new Set());
+  const pickedNow = useRef(picked); // as the last key left it (see itemsNow below)
+  const setPicked = (f: (p: ReadonlySet<string>) => ReadonlySet<string>) => { pickedNow.current = f(pickedNow.current); setPickedState(pickedNow.current); };
+  const anchor = useRef<string | null>(null); // last ticked image, for Shift+click ranges
+  const [onlyChosen, setOnlyChosen] = useState(""); // show only images suggested as this class (or NO_SUGGESTION); "" all
   const [current, setCurrent] = useState<string | null>(null);
   const [minConfText, setMinConfText] = useState("0.9");
   const minConf = minConfText.trim() === "" ? NaN : Number(minConfText); // NaN (empty or not a number): accept none
@@ -57,6 +63,10 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
   const queue = useRef<Promise<unknown>>(Promise.resolve()); // changes are sent one at a time, in order
   const cards = useRef(new Map<string, HTMLElement>());
   const classNames = useMemo(() => task.classes.map((c) => c.name), [task.classes]);
+  const suggested = (i: InboxEntry) => (i.prediction && !i.prediction.rejected && i.prediction.label && classNames.includes(i.prediction.label) ? i.prediction.label : null);
+  // A class deleted meanwhile filters nothing out.
+  const only = onlyChosen === NO_SUGGESTION || classNames.includes(onlyChosen) ? onlyChosen : "";
+  const shows = (i: InboxEntry, f: string) => f === "" || (suggested(i) ?? NO_SUGGESTION) === f;
 
   // Suggestions depend on the task's examples and settings: reload whenever it changes (a task
   // made again under the same name, elsewhere, has another uid and starts its revisions again).
@@ -98,9 +108,13 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
     });
     return () => { ctl.abort(); };
   }, [key, listId, task.name, task.revision, sort, run, settled, signIns]);
-  /** The images to show, without those acted on: as rendered, or (``now``) as the last change left them. */
-  const visible = (g: Gone, l = items) => (l?.list ?? []).filter((i) => !g.has(i.id));
+  /** The images to show (those the filter ``f`` lets through), without those acted on: as rendered,
+   * or (``now``) as the last change left them. */
+  const visible = (g: Gone, l = items, f = only) => (l?.list ?? []).filter((i) => !g.has(i.id) && shows(i, f));
   const list = visible(gone);
+  const everyone = visible(gone, items, ""); // unfiltered, to count each suggestion
+  const bySuggestion = new Map<string, number>();
+  for (const i of everyone) { const s = suggested(i) ?? NO_SUGGESTION; bySuggestion.set(s, (bySuggestion.get(s) ?? 0) + 1); }
   /** The list as the last change left it, rendered or not. */
   const listNow = () => visible(goneNow.current, itemsNow.current);
   const reordering = items !== null && items.of !== listId; // another order (or task) is loading
@@ -158,9 +172,25 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
   useMissingClasses(task, list.map((i) => (i.prediction && !i.prediction.rejected ? i.prediction.label : null)), () => {
     void run(api.task(task.name)).then((t) => { if (t) setTask(t); });
   });
-  const suggested = (i: InboxEntry) => (i.prediction && !i.prediction.rejected && i.prediction.label && classNames.includes(i.prediction.label) ? i.prediction.label : null);
   const sure = list.filter((i) => suggested(i) && (i.prediction?.confidence ?? 0) >= minConf);
   const selection = list.filter((i) => picked.has(i.id));
+  const allPicked = list.length > 0 && selection.length === list.length;
+  /** Tick or untick ``item``; with ``shift``, everything shown between it and the last one ticked. */
+  const toggle = (item: InboxEntry, shift: boolean) => {
+    const now = listNow();
+    const from = shift && anchor.current ? now.findIndex((i) => i.id === anchor.current) : -1;
+    const to = now.findIndex((i) => i.id === item.id);
+    const ids = from >= 0 && to >= 0 ? now.slice(Math.min(from, to), Math.max(from, to) + 1).map((i) => i.id) : [item.id];
+    const on = !pickedNow.current.has(item.id);
+    setPicked((p) => {
+      const next = new Set(p);
+      ids.forEach((id) => { if (on) next.add(id); else next.delete(id); });
+      return next;
+    });
+    anchor.current = item.id;
+  };
+  /** Accept the suggestions of ``of`` (those that have one). */
+  const acceptAll = (of: InboxEntry[]) => label(Object.fromEntries(of.flatMap((i) => { const s = suggested(i); return s ? [[i.id, s]] : []; })));
 
   /** Add images to the inbox in batches (see useUploads), as one undo step; Cancel (or opening
    * another task) stops the rest. Labelling goes on meanwhile. */
@@ -187,12 +217,26 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
     return { handled: false };
   };
 
-  // Keys for the highlighted image (see keyAction); Space views it, arrows move.
+  /** What key ``k`` does while images ``ticked`` are ticked: as keyAction, to all of them, and
+   * Escape unticks them. Returns false for other keys. */
+  const tickedAction = (k: string, ticked: InboxEntry[]): { handled: boolean; next?: InboxEntry | null } => {
+    if (k === "Escape") { setPicked(() => new Set()); return { handled: true }; }
+    if (k === "Enter") return { handled: true, next: ticked.some(suggested) ? acceptAll(ticked) : undefined };
+    if (/^[1-9]$/.test(k)) {
+      const c = task.classes[Number(k) - 1] as TaskDetail["classes"][number] | undefined;
+      return { handled: true, next: c ? label(Object.fromEntries(ticked.map((i) => [i.id, c.name]))) : undefined };
+    }
+    if (k === "Delete" || k === "Backspace") return { handled: true, next: dismiss(ticked.map((i) => i.id)) };
+    return { handled: false };
+  };
+
+  // Keys for the ticked images, if any, else for the highlighted one (see keyAction); x ticks the
+  // highlighted one, Space views it, arrows, Home and End move.
   useShortcuts((e) => {
     const now = listNow(); // as the last key left it, even if not rendered yet
     const at = highlighted(now, currentNow.current);
-    if (!at) return;
-    const done = keyAction(e.key, at);
+    const ticked = now.filter((i) => pickedNow.current.has(i.id));
+    const done = ticked.length ? tickedAction(e.key, ticked) : at ? keyAction(e.key, at) : { handled: false };
     if (done.handled) {
       e.preventDefault();
       // The image left the list and the highlight moved on (see ``save``): focus it once rendered
@@ -200,17 +244,25 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
       if (done.next) requestAnimationFrame(() => { if (currentNow.current) cards.current.get(currentNow.current)?.focus(); });
       return;
     }
-    let move = 0;
+    if (!at) return;
     const i = now.indexOf(at);
+    let to: number;
     if (e.key === " ") {
       e.preventDefault();
       setViewing(i);
       return;
-    } else if (e.key === "ArrowDown" || e.key === "j" || e.key === "ArrowRight") move = 1;
-    else if (e.key === "ArrowUp" || e.key === "k" || e.key === "ArrowLeft") move = -1;
+    } else if (e.key === "x") {
+      e.preventDefault();
+      setCurrentNow(at.id); // the highlight stays on it, ticked or not
+      toggle(at, false);
+      return;
+    } else if (e.key === "ArrowDown" || e.key === "j" || e.key === "ArrowRight") to = i + 1;
+    else if (e.key === "ArrowUp" || e.key === "k" || e.key === "ArrowLeft") to = i - 1;
+    else if (e.key === "Home") to = 0;
+    else if (e.key === "End") to = now.length - 1;
     else return;
     e.preventDefault();
-    const to = Math.max(0, Math.min(now.length - 1, i + move));
+    to = Math.max(0, Math.min(now.length - 1, to));
     const next = now[to] as InboxEntry | undefined;
     if (next && next !== at) {
       setCurrentNow(next.id);
@@ -257,25 +309,40 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
                 {Object.entries(SORTS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
             </label>
+            <label className="inline">
+              <span>Suggested</span>
+              <select className="inbox-order" value={only} onChange={(e) => {
+                setOnlyChosen(e.target.value); setShown(PAGE); setPicked(() => new Set()); // ticks hidden by the filter would be acted on unseen
+              }}>
+                <option value="">Any class ({everyone.length})</option>
+                {classNames.map((c) => <option key={c} value={c}>{c} ({bySuggestion.get(c) ?? 0})</option>)}
+                <option value={NO_SUGGESTION}>No suggestion ({bySuggestion.get(NO_SUGGESTION) ?? 0})</option>
+              </select>
+            </label>
             <span className="spacer" />
             <label className="inline">
               <span>Confidence at least</span>
               <input type="number" min={0} max={1} step={0.05} value={minConfText} className="threshold-input"
                 onChange={(e) => { setMinConfText(e.target.value); }} />
             </label>
-            <button disabled={sure.length === 0}
-              onClick={() => { label(Object.fromEntries(sure.map((i) => [i.id, suggested(i) ?? ""]))); }}>
+            <button disabled={sure.length === 0} onClick={() => { acceptAll(sure); }}>
               Accept {sure.length} suggestion{sure.length === 1 ? "" : "s"}{unloaded ? " loaded" : ""}
             </button>
           </div>
-          <p className="muted keys">
-            {task.inbox_count} waiting{unloaded ? `, ${String(list.length)} loaded` : ""}
-          </p>
+          <div className="row">
+            <p className="muted keys">
+              {task.inbox_count} waiting{unloaded ? `, ${String(everyone.length)} loaded` : ""}{only ? `, ${String(list.length)} shown` : ""}
+            </p>
+            {list.length > 0 && (
+              <button className="ghost small" onClick={() => {
+                setPicked(() => new Set(allPicked ? [] : list.map((i) => i.id)));
+              }}>{allPicked ? "Deselect all" : `Select all ${String(list.length)}`}</button>
+            )}
+          </div>
           {selection.length > 0 && (
             <div className="bulk-bar" role="toolbar" aria-label={`Selected inbox ${things(task.media)}`}>
               <strong>{selection.length} selected</strong>
-              <button className="small" disabled={!selection.some(suggested)}
-                onClick={() => { label(Object.fromEntries(selection.filter(suggested).map((i) => [i.id, suggested(i) ?? ""]))); }}>
+              <button className="small" disabled={!selection.some(suggested)} onClick={() => { acceptAll(selection); }}>
                 Accept suggestions
               </button>
               <select value="" aria-label="Label selected as" onChange={(e) => {
@@ -285,7 +352,8 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
                 {task.classes.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
               </select>
               <button className="small danger" onClick={() => { dismiss(selection.map((i) => i.id)); }}>Dismiss</button>
-              <button className="ghost small" onClick={() => { setPicked(new Set()); }}>Clear selection</button>
+              <button className="ghost small" onClick={() => { setPicked(() => new Set()); }}>Clear selection</button>
+              <span className="muted keys">Enter, 1–9 and Delete act on these; Esc clears</span>
             </div>
           )}
           <div className={`inbox-grid ${reordering ? "stale" : ""}`}>
@@ -298,15 +366,10 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
                   aria-current={cur?.id === i.id ? "true" : undefined}
                   tabIndex={cur?.id === i.id ? 0 : -1} ref={(el) => { if (el) cards.current.set(i.id, el); else cards.current.delete(i.id); }}
                   onClick={() => { setCurrentNow(i.id); }} onFocus={() => { if (currentNow.current !== i.id) setCurrentNow(i.id); }}>
-                  <label className="inbox-pick">
+                  <label className="inbox-pick" title="Shift+click selects a range; x ticks the highlighted one">
                     <input type="checkbox" checked={picked.has(i.id)} aria-label={`Select ${i.source || i.id}`}
-                      onChange={() => {
-                        setPicked((old) => {
-                          const next = new Set(old);
-                          if (next.has(i.id)) next.delete(i.id); else next.add(i.id);
-                          return next;
-                        });
-                      }} />
+                      onClick={(e) => { toggle(i, e.shiftKey); }}
+                      onChange={() => { /* handled on click, which knows about Shift */ }} />
                   </label>
                   {task.media === "audio"
                     ? <div className="inbox-audio" onDoubleClick={() => { setViewing(n); }}>

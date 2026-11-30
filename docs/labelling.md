@@ -35,7 +35,11 @@ Each task has an inbox for files you haven't labelled yet. The model suggests a 
 - `novel` puts first the files least like any example, which shows what the task doesn't cover yet.
 - `added` keeps the order they came in.
 
-On the Inbox tab, Enter accepts the highlighted suggestion, 1 to 9 label it as that class, and Delete dismisses it. "Accept N suggestions" labels everything above a confidence you set. From the command line:
+On the Inbox tab, Enter accepts the highlighted suggestion, 1 to 9 label it as that class, and Delete dismisses it. Arrow keys or j and k move the highlight, and Home and End jump to the first and last image loaded.
+
+To act on several images at once, tick them: `x` ticks the highlighted one, Shift+click on a checkbox ticks the range from the last one ticked, and "Select all" ticks every image shown. While any are ticked, Enter accepts the suggestions of those that have one, 1 to 9 label them all as that class, Delete dismisses them, and Esc unticks them.
+
+The "Suggested" menu shows only the images suggested as one class, or those without a suggestion, with a count for each among the images loaded. Changing it unticks everything, so nothing hidden is labelled. "Accept N suggestions" labels every image shown above a confidence you set, so with the menu on one class it accepts only that class. From the command line:
 
 ```bash
 fewshot inbox add pets ./unlabelled/

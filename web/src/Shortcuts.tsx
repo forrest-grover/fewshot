@@ -18,10 +18,14 @@ const KEYS: [string, [string, string][]][] = [
     ["Enter (on a thumbnail)", "Open it full size"],
   ]],
   ["Inbox", [
-    ["Enter", "Accept the highlighted suggestion"],
-    ["1–9", "Label the highlighted item as that class"],
-    ["Delete", "Dismiss it"],
+    ["Enter", "Accept the highlighted suggestion (or the ticked items')"],
+    ["1–9", "Label the highlighted item (or the ticked ones) as that class"],
+    ["Delete", "Dismiss it (or the ticked ones)"],
+    ["x", "Tick or untick the highlighted item"],
+    ["Shift+click", "Tick a range"],
+    ["Esc", "Untick all"],
     ["←  →  /  j  k", "Move"],
+    ["Home  /  End", "First / last item loaded"],
     ["Space", "View it full size"],
   ]],
   ["Predict", [

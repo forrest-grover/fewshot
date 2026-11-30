@@ -214,3 +214,93 @@ describe("Inbox suggestions", () => {
     expect(await screen.findByRole("button", { name: "Accept cat" })).toBeDefined();
   });
 });
+
+/** An inbox of images suggested as cat (even) and dog (odd), as the App would show it. */
+function mixed(n: number) {
+  let waiting = Array.from({ length: n }, (_, i) => {
+    const e = suggest(i);
+    return i % 2 && e.prediction ? { ...e, prediction: { ...e.prediction, label: "dog", top_label: "dog" } } : e;
+  });
+  const none = suggest(n);
+  if (none.prediction) waiting.push({ ...none, prediction: { ...none.prediction, label: null, rejected: true } }); // no suggestion
+  let revision = 1;
+  const accepted: Record<string, string>[] = [];
+  const dismissed: string[][] = [];
+  const task = () => taskDetail({ revision, inbox_count: waiting.length, classes });
+  vi.spyOn(api, "inbox").mockImplementation(() => Promise.resolve({ items: waiting, total: waiting.length, offset: 0 }));
+  const take = (ids: string[]) => { waiting = waiting.filter((i) => !ids.includes(i.id)); revision += 1; return Promise.resolve(task()); };
+  vi.spyOn(api, "acceptInbox").mockImplementation((_n, labels) => { accepted.push(labels); return take(Object.keys(labels)); });
+  vi.spyOn(api, "dismissInbox").mockImplementation((_n, ids) => { dismissed.push(ids); return take(ids); });
+  function Harness() {
+    const [t, setT] = useState<TaskDetail>(task);
+    return <Inbox task={t} setTask={setT} run={(p) => p} uploads={idleUploads()} />;
+  }
+  render(<Harness />);
+  return { accepted, dismissed };
+}
+const key = (k: string) => { fireEvent.keyDown(document.body, { key: k }); };
+const ticked = () => [...document.querySelectorAll<HTMLInputElement>(".inbox-pick input")].filter((c) => c.checked).length;
+
+describe("Inbox selection", () => {
+  it("x ticks the highlighted image, and keys then act on every ticked one", async () => {
+    const { accepted, dismissed } = mixed(6);
+    await screen.findByAltText("0.jpg");
+    key("x"); key("j"); key("j"); key("x"); // ticks 0, then 2: the highlight stays on what x ticks
+    expect(ticked()).toBe(2);
+    key("Enter");
+    await waitFor(() => { expect(accepted).toEqual([{ i0: "cat", i2: "cat" }]); });
+    await waitFor(() => { expect(ticked()).toBe(0); });
+    key("x"); key("2");
+    await waitFor(() => { expect(accepted).toHaveLength(2); });
+    expect(Object.values(accepted[1])).toEqual(["dog"]);
+    key("x"); key("Delete");
+    await waitFor(() => { expect(dismissed).toHaveLength(1); });
+  });
+
+  it("Esc unticks, and Enter does nothing for ticked images without a suggestion", async () => {
+    const { accepted } = mixed(2);
+    await screen.findByAltText("0.jpg");
+    key("x");
+    key("Escape");
+    expect(ticked()).toBe(0);
+    key("End"); key("x"); key("Enter"); key("9"); // the last has no suggestion; there is no class 9
+    await later(10);
+    expect(accepted).toEqual([]);
+    expect(ticked()).toBe(1);
+    key("Home"); key("Escape"); key("Escape"); // Escape without ticks is left alone
+    expect(ticked()).toBe(0);
+  });
+
+  it("Shift+click ticks a range, and Select all ticks every image shown", async () => {
+    mixed(6);
+    await screen.findByAltText("0.jpg");
+    const boxes = () => [...document.querySelectorAll<HTMLInputElement>(".inbox-pick input")];
+    fireEvent.click(boxes()[1]);
+    fireEvent.click(boxes()[4], { shiftKey: true });
+    expect(ticked()).toBe(4);
+    fireEvent.click(boxes()[2], { shiftKey: true }); // unticks 2 to 4
+    expect(ticked()).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Select all 7" }));
+    expect(ticked()).toBe(7);
+    fireEvent.click(screen.getByRole("button", { name: "Deselect all" }));
+    expect(ticked()).toBe(0);
+  });
+
+  it("filter by suggestion, and accept the filtered ones", async () => {
+    const { accepted } = mixed(6);
+    await screen.findByAltText("0.jpg");
+    const filter = screen.getByRole("combobox", { name: "Suggested" });
+    expect([...filter.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["Any class (7)", "cat (3)", "dog (3)", "No suggestion (1)"]);
+    fireEvent.click(screen.getByRole("button", { name: "Select all 7" }));
+    fireEvent.change(filter, { target: { value: "dog" } });
+    expect(ticked()).toBe(0); // ticks the filter hides are dropped
+    expect(document.querySelectorAll(".inbox-card")).toHaveLength(3);
+    expect(screen.getByText(/7 waiting, 3 shown/)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Accept 0 suggestions" })).toBeDefined(); // none at 0.9
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "0.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept 3 suggestions" }));
+    await waitFor(() => { expect(accepted).toEqual([{ i1: "dog", i3: "dog", i5: "dog" }]); });
+    fireEvent.change(filter, { target: { value: "\u0000none" } });
+    await waitFor(() => { expect(document.querySelectorAll(".inbox-card")).toHaveLength(1); });
+  });
+});
