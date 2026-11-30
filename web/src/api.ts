@@ -96,14 +96,18 @@ export async function editsSettled(task: string, ms = 10_000): Promise<"done" | 
 }
 
 function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal, headers: Record<string, string> = {}): Promise<T> {
-  const p = send<T>(method, url, body, signal, headers);
   const task = method !== "GET" && !(body instanceof FormData) && !NOT_EDITS.test(url) ? taskIn(url) : null;
+  // An edit isn't held back for long: a stale one landing minutes later could undo a newer change.
+  const p = send<T>(method, url, body, signal, headers, task === null ? LOADING_TRIES : EDIT_LOADING_TRIES);
   if (task !== null) trackEdit(task, p);
   return p;
 }
 
 /** How many times a request answered 503 MODEL_LOADING is sent again. */
 export const LOADING_TRIES = 60; // some ten minutes, for a first download or a big first fit
+/** ... and an edit of a task (a settings change waiting for its model): about as long as an undo
+ * waits for it (``editsSettled``). */
+export const EDIT_LOADING_TRIES = 1;
 
 /** Waits ``ms``, or throws as soon as ``signal`` aborts (as ``fetch`` would). */
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
@@ -115,7 +119,8 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function send<T>(method: string, url: string, body: unknown, signal: AbortSignal | undefined, headers: Record<string, string>): Promise<T> {
+async function send<T>(method: string, url: string, body: unknown, signal: AbortSignal | undefined, headers: Record<string, string>,
+  loadingTries: number): Promise<T> {
   const init: RequestInit = { method, signal };
   if (body instanceof FormData) init.body = body;
   else if (body !== undefined) {
@@ -126,7 +131,7 @@ async function send<T>(method: string, url: string, body: unknown, signal: Abort
   let r = await fetch(url, init);
   // 503 MODEL_LOADING: the model the request needs is still loading (a first download, say), and
   // nothing was done. Sent again when the server says, a few times, before it counts as failed.
-  for (let tries = 0; r.status === 503 && tries < LOADING_TRIES; tries++) {
+  for (let tries = 0; r.status === 503 && tries < loadingTries; tries++) {
     const code = ((await r.clone().json().catch(() => null)) as { code?: unknown } | null)?.code;
     if (code !== "MODEL_LOADING") break;
     const wait = Number(r.headers.get("Retry-After") ?? "5");

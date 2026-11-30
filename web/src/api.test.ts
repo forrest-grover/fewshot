@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, editsSettled, HttpError, LOADING_TRIES, trackEdit } from "./api";
+import { api, EDIT_LOADING_TRIES, editsSettled, HttpError, LOADING_TRIES, trackEdit } from "./api";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -105,6 +105,19 @@ describe("a model still loading", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(await out).toEqual([]);
       expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is waited for only briefly by an edit", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(loading()));
+      const out = api.updateTask("pets", { reject_below: 0.5 }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(2000 * (EDIT_LOADING_TRIES + 1));
+      expect(((await out) as HttpError).status).toBe(503);
+      expect(fetch).toHaveBeenCalledTimes(EDIT_LOADING_TRIES + 1);
     } finally {
       vi.useRealTimers();
     }
