@@ -540,33 +540,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/tasks/{name}/examples/{eid}/region": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Highlight the part of an example that tells its class
-         * @description Learn the example from part of its image, ``region``, instead of all of it: say, the bird
-         *     and not the branch it sits on. Images to predict are still seen whole. For audio the region is a
-         *     box on its spectrogram: the stretch from left to right, keeping the pitches from top to bottom
-         *     (0 and 1 keep them all). One undo step.
-         */
-        put: operations["set_region"];
-        post?: never;
-        /**
-         * Clear an example's highlight
-         * @description Learn the example from its whole image again.
-         */
-        delete: operations["clear_region"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/tasks/{name}/examples/{eid}/spectrogram": {
         parameters: {
             query?: never;
@@ -576,8 +549,7 @@ export interface paths {
         };
         /**
          * Get a picture of an audio example
-         * @description Draw an audio example as a spectrogram, on which to highlight the box that tells its class (a
-         *     region's edges are shares of this picture's width and height), or with ``size`` a thumbnail.
+         * @description Draw an audio example as a spectrogram, or with ``size`` a thumbnail.
          */
         get: operations["example_spectrogram"];
         put?: never;
@@ -1305,8 +1277,6 @@ export interface components {
             label: string;
             /** Note */
             note: string;
-            /** Region */
-            region?: number[] | null;
             /** Source */
             source: string;
             /** Tags */
@@ -1623,17 +1593,6 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * RegionEdit
-         * @description Body of PUT .../examples/{eid}/region: the part of the image that tells its class.
-         */
-        RegionEdit: {
-            /**
-             * Region
-             * @description [left, top, right, bottom] as shares (0 to 1) of the image's width and height; for audio, of its spectrogram's
-             */
-            region: number[];
-        };
-        /**
          * ReliabilityBin
          * @description Predictions with about this confidence, and how often they were right.
          */
@@ -1685,11 +1644,6 @@ export interface components {
             classifier_params: {
                 [key: string]: unknown;
             };
-            /**
-             * Crop Search
-             * @enum {string}
-             */
-            crop_search: "auto" | "off" | "combined" | "best";
             /** Embedder */
             embedder: string;
             /** Examples */
@@ -1748,11 +1702,6 @@ export interface components {
             };
             /** Created Classes */
             created_classes: string[];
-            /**
-             * Crop Search
-             * @enum {string}
-             */
-            crop_search: "auto" | "off" | "combined" | "best";
             /** Embedder */
             embedder: string;
             /** Examples */
@@ -1821,8 +1770,6 @@ export interface components {
              * @default false
              */
             clear_temperature: boolean;
-            /** Crop Search */
-            crop_search?: ("auto" | "off" | "combined" | "best") | null;
             /** Embedder */
             embedder?: string | null;
             /** Flip */
@@ -5760,273 +5707,6 @@ export interface operations {
             };
             /** @description Conflicts with the current state: a name taken, nothing to undo or redo */
             409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Request body over its size limit */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request doesn't validate: errors lists every problem */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Too many wrong tokens from this address, or too many jobs running; see Retry-After */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Internal error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The model the request needs is still loading for another request, or the task is being fitted for one: try again after Retry-After */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    set_region: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description Change the task only if it is still at this revision: its ETag, such as "12" (412 PRECONDITION_FAILED if it moved on) */
-                "If-Match"?: string | null;
-            };
-            path: {
-                name: string;
-                eid: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RegionEdit"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    /** @description The task's revision, such as "12", to send back as If-Match */
-                    ETag?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TaskDetail"];
-                };
-            };
-            /** @description Well-formed, but can't be done as asked (an unreadable image, a bad name) */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Not signed in, or a wrong token (a server with a token) */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Cross-site request, a server without a token reached from another machine, or a setting this server refuses */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description No such task, class, example, job or route */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Conflicts with the current state: a name taken, nothing to undo or redo */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description If-Match doesn't name the task's revision */
-            412: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Request body over its size limit */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Not an application/json body (application/problem+json) */
-            415: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request doesn't validate: errors lists every problem */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Too many wrong tokens from this address, or too many jobs running; see Retry-After */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Internal error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The model the request needs is still loading for another request, or the task is being fitted for one: try again after Retry-After */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    clear_region: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description Change the task only if it is still at this revision: its ETag, such as "12" (412 PRECONDITION_FAILED if it moved on) */
-                "If-Match"?: string | null;
-            };
-            path: {
-                name: string;
-                eid: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    /** @description The task's revision, such as "12", to send back as If-Match */
-                    ETag?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TaskDetail"];
-                };
-            };
-            /** @description Well-formed, but can't be done as asked (an unreadable image, a bad name) */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Not signed in, or a wrong token (a server with a token) */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Cross-site request, a server without a token reached from another machine, or a setting this server refuses */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description No such task, class, example, job or route */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Conflicts with the current state: a name taken, nothing to undo or redo */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description If-Match doesn't name the task's revision */
-            412: {
                 headers: {
                     [name: string]: unknown;
                 };

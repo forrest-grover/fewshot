@@ -15,7 +15,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +24,6 @@ import numpy as np
 from .embedders import Vectors
 from .fsutil import workspace_lock
 from .images import CONVERSION_KEYS
-from .views import crop_search, views
 
 if TYPE_CHECKING:
     from .store import Task, Workspace
@@ -36,21 +35,10 @@ WRITE_TRY = 0.05  # seconds one try of a write waits for the write lock, holding
 # Suffix of the key a flip-averaged image embedding is cached under (as pipeline.FLIP_KEY, which
 # writes them); pruning keeps every key of each image in use (see ``image_keys``).
 FLIP_KEY = ":flip"
-REGION_KEY = ":box="  # begins the suffix of the key of a highlighted region's embedding (see ``region_key``)
-
-
-def region_key(region: Sequence[float]) -> str:
-    """The suffix of the cache key of the embedding of an image's ``region`` (left, top, right,
-    bottom), which goes before any of ``CONVERSION_KEYS`` and ``FLIP_KEY``."""
-    return REGION_KEY + ",".join(f"{c:.4f}" for c in region)
-
-
-def image_keys(image_id: str, regions: Iterable[Sequence[float]] = ()) -> tuple[str, ...]:
+def image_keys(image_id: str) -> tuple[str, ...]:
     """Every key an image's vectors may be cached under: its id, plus one of ``CONVERSION_KEYS``
-    if its conversion to RGB has changed (see ``images.conversion_key``), each plus ``FLIP_KEY``
-    too; the same for each of ``regions`` of it, with its ``region_key`` after the id."""
-    return tuple(image_id + r + c + f for r in ("", *map(region_key, regions))
-                 for c in ("", *CONVERSION_KEYS) for f in ("", FLIP_KEY))
+    if its conversion to RGB has changed (see ``images.conversion_key``), each plus ``FLIP_KEY`` too."""
+    return tuple(image_id + c + f for c in ("", *CONVERSION_KEYS) for f in ("", FLIP_KEY))
 
 
 def _inode(path: Path) -> int | None:
@@ -347,10 +335,6 @@ def prune_unused(ws: Workspace, dry_run: bool = False, vacuum: bool = False,
         ids = {e.id for t in tasks for e in [*t.config.examples, *t.config.inbox]}
         ids |= {f.split("/", 1)[1].rsplit(".", 1)[0] for t in tasks for f in t.kept_files()}
         keep = {k for i in ids for k in image_keys(i)}
-        keep |= {k for t in tasks for e in t.config.examples if e.region for k in image_keys(e.id, [e.region])}
-        # With crop search, the views of the examples (evaluation predicts them) and inbox images.
-        keep |= {k for t in tasks if crop_search(t.config) != "off"
-                 for x in [*t.config.examples, *t.config.inbox] for k in image_keys(x.id, views(t.config.embedder)[1:])}
         n = cache.prune(keep, dry_run=dry_run)
     if dry_run:
         return n, 0

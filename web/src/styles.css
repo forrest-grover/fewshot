@@ -1301,8 +1301,8 @@ main:focus {
   border-radius: 6px;
 }
 
-/* An image to highlight a region on: the frame hugs the image, so the box's shares are the image's. */
-.region-stage {
+/* An audio clip's spectrogram, its player's seek bar. */
+.spectrogram-stage {
   display: flex;
   justify-content: center;
   min-height: 0;
@@ -1310,44 +1310,24 @@ main:focus {
   border-radius: 6px;
 }
 
-.region-frame {
+.spectrogram-frame {
   position: relative;
   overflow: hidden;
+  width: 100%;
+  cursor: pointer;
   touch-action: none;
   user-select: none;
 }
 
-/* Highlight mode: a drag draws a box, and the outline shows the mode is on. */
-.region-frame.drawing {
-  cursor: crosshair;
-  outline: 2px dashed var(--accent);
-  outline-offset: 2px;
-}
-
-/* A spectrogram as a seek bar. */
-.region-frame.scrub {
-  cursor: pointer;
-}
-
-.region-img {
-  display: block;
-  max-width: 100%;
-  object-fit: fill;
-}
-
-.region-frame.wide {
-  width: 100%;
-}
-
 /* A spectrogram is stretched to the viewer's width: time, not its pixels, is what it shows. */
 .spectrogram {
-  display: block; /* no gap under it: the frame's height is the picture's, so a box's shares are too */
+  display: block; /* no gap under it: the frame's height is the picture's */
   width: 100%;
   height: 200px;
   object-fit: fill;
 }
 
-/* Where the player is in the clip; above the highlight, and not in the way of a press. */
+/* Where the player is in the clip; not in the way of a press. */
 .playhead {
   position: absolute;
   top: 0;
@@ -1358,14 +1338,6 @@ main:focus {
   box-shadow: 0 0 0 1px rgb(0 0 0 / 50%);
   pointer-events: none;
   z-index: 1;
-}
-
-.region-box {
-  position: absolute;
-  border: 2px solid var(--accent);
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--accent) 15%, transparent);
-  pointer-events: none;
 }
 
 .lightbox-details {
@@ -1560,15 +1532,10 @@ main:focus {
   background: var(--bg);
 }
 
-/* Under the picture: the clip's play button and time, then the highlight controls. */
+/* Under the spectrogram: the clip's play button and time. */
 .lightbox-tools {
   gap: 10px;
   min-height: 32px;
-}
-
-.highlight-tools {
-  display: flex;
-  gap: 4px;
 }
 
 .player-toggle {

@@ -43,9 +43,9 @@ def test_task_temperature_changes_confidence(ws):
         t.update_settings(temperature=0)
 
 
-def test_without_crop_search_the_temperature_tempers_the_classifiers_probabilities(ws):
-    """With crop search off, a temperature tempers each prediction's probabilities, as it always has."""
-    t = ws.create("t", embedder="fake:color", crop_search="off")
+def test_the_temperature_tempers_the_classifiers_probabilities(ws):
+    """A temperature tempers each prediction's probabilities, without changing its label."""
+    t = ws.create("t", embedder="fake:color")
     for rgb, label in ((RED, "red"), ((200, 120, 30), "orange"), (BLUE, "blue")):
         t.add_example(png(rgb), label)
     pipe = Pipeline(ws)
@@ -82,23 +82,6 @@ def test_evaluation_suggests_a_temperature(ws):
     again = evaluate_task(pipe, t)["calibration"]
     assert again["temperature"] == pytest.approx(cal["temperature"], rel=0.2)
     assert again["ece"] < cal["ece"]
-
-
-@pytest.mark.parametrize("mode", ["combined", "best"])
-def test_under_crop_search_a_temperature_is_suggested_for_what_predict_applies(ws, mode):
-    """Under crop search, evaluation fits its temperature on the views' fused probabilities, which
-    the task's temperature then tempers: applying it changes no held-out prediction, and evaluating
-    again suggests about 1 times it."""
-    t = _noisy_task(ws, scale=200.0)
-    t.update_settings(crop_search=mode)
-    pipe = Pipeline(ws)
-    r = evaluate_task(pipe, t)
-    cal = r["calibration"]
-    t.update_settings(temperature=cal["temperature"])
-    again = evaluate_task(pipe, t)
-    assert again["accuracy"] == r["accuracy"]
-    assert again["calibration"]["temperature"] == pytest.approx(cal["temperature"], rel=0.2)
-    assert again["calibration"]["ece"] < cal["ece"]
 
 
 def test_no_calibration_with_few_examples(ws):

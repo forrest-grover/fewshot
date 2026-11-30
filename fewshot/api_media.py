@@ -1,5 +1,5 @@
-"""HTTP API: an example's media. Its image (or thumbnail) or audio file; the part of it highlighted
-as what tells its class; and an audio example drawn as a spectrogram, to highlight a box on."""
+"""HTTP API: an example's media. Its image (or thumbnail) or audio file, and an audio example
+drawn as a spectrogram."""
 
 from __future__ import annotations
 
@@ -12,9 +12,8 @@ from fastapi.responses import FileResponse, Response
 from . import errors
 from .errors import ApiProblem, from_error, refusals
 from .images import thumbnail
-from .responses import ERRORS, PRECONDITION
-from .routing import IF_MATCH, json_only, known_params, task_json
-from .schemas import RegionEdit, TaskDetail
+from .responses import ERRORS
+from .routing import json_only, known_params
 from .server import Server, Srv
 from .spectrogram import spectrogram_png
 
@@ -78,31 +77,6 @@ async def example_image(srv: Srv, name: str, eid: str,
     return await srv.run(_image, srv, name, eid, size)
 
 
-@router.put("/api/tasks/{name}/examples/{eid}/region", response_model=TaskDetail, tags=["examples"],
-            summary="Highlight the part of an example that tells its class", dependencies=IF_MATCH,
-            responses=PRECONDITION)
-def set_region(srv: Srv, name: str, eid: str, body: RegionEdit) -> Response:
-    """Learn the example from part of its image, ``region``, instead of all of it: say, the bird
-    and not the branch it sits on. Images to predict are still seen whole. For audio the region is a
-    box on its spectrogram: the stretch from left to right, keeping the pitches from top to bottom
-    (0 and 1 keep them all). One undo step."""
-    t = srv.task(name)
-    with refusals():
-        x0, y0, x1, y1 = body.region
-        t.set_region(eid, (x0, y0, x1, y1))
-    return task_json(t)
-
-
-@router.delete("/api/tasks/{name}/examples/{eid}/region", response_model=TaskDetail, tags=["examples"],
-               summary="Clear an example's highlight", dependencies=IF_MATCH, responses=PRECONDITION)
-def clear_region(srv: Srv, name: str, eid: str) -> Response:
-    """Learn the example from its whole image again."""
-    t = srv.task(name)
-    with refusals():
-        t.set_region(eid, None)
-    return task_json(t)
-
-
 def _spectrogram(srv: Server, name: str, eid: str, size: int | None) -> Response:
     t = srv.task(name)
     with refusals():
@@ -125,6 +99,5 @@ def _spectrogram(srv: Server, name: str, eid: str, size: int | None) -> Response
                              "content": {"image/png": IMAGE_BYTES}}})
 async def example_spectrogram(srv: Srv, name: str, eid: str,
                               size: int | None = Query(None, ge=32, le=1200)) -> Response:
-    """Draw an audio example as a spectrogram, on which to highlight the box that tells its class (a
-    region's edges are shares of this picture's width and height), or with ``size`` a thumbnail."""
+    """Draw an audio example as a spectrogram, or with ``size`` a thumbnail."""
     return await srv.run(_spectrogram, srv, name, eid, size)

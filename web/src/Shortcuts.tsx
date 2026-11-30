@@ -38,7 +38,6 @@ const KEYS: [string, [string, string][]][] = [
     ["←  →", "Previous / next item"],
     ["Space", "Play or pause a sound"],
     ["Shift+←  →", "Move a sound 5 s back / on"],
-    ["B", "Highlight mode: drag a box over what shows the class (right-drag a sound to move through it)"],
     ["1–9", "Move the example to that class"],
     ["Delete", "Delete it"],
     ["Esc", "Close"],

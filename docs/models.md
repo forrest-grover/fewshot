@@ -44,21 +44,6 @@ In `gda`, each class mean is pulled towards its description as if the descriptio
 
 A class with examples and no description is described by its name, as "a photo of a Beagle.", when the names classify the examples better than chance at p < 0.05. Names that mean nothing to the model, such as `K-104`, fail it when the task has 4 or more named classes, where the test is a permutation test over the classes. With 2 or 3 classes it is a binomial test over the examples, which such names can pass when a class's examples look alike. `fewshot config TASK --no-names` turns names off.
 
-## Crop search
-
-A task with highlighted examples ([labelling.md](labelling.md#highlighting-what-tells-a-class)) learns them from their highlighted parts, while the images it predicts arrive whole. Crop search also embeds each image to predict as a 3 by 3 grid of half-size crops (a clip as 3 half-length windows), and each class takes the crop that fits it best. It costs one embedding per crop, about 9 times the work per image (4 times per clip); evaluation embeds each example's crops once, and they are cached.
-
-`fewshot config TASK --crop-search` (or Settings on the web) takes:
-
-| Value | Scoring |
-|---|---|
-| `auto` (default) | `combined` when an example is highlighted, else `off` |
-| `combined` | the whole image's score plus each class's best crop's |
-| `best` | each class's best crop alone; does better than `combined` when objects are small in busy scenes, and worse when the object fills the image |
-| `off` | the whole image only |
-
-Changing it clears a fitted temperature, as other scoring settings do. Without highlighted examples, crop search changes little.
-
 ## Rejecting unknown files
 
 `--reject-below` answers "unknown" when a file's similarity to its predicted class is below the threshold. Set it on similarity, not confidence: confidence is relative to the task's classes and can be 1.00 for a file of a class the task doesn't have. With one class and a threshold, a task works as an in-or-out detector. Zero-shot predictions have their own threshold, `--reject-below-zero-shot`.

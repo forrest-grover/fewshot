@@ -468,6 +468,25 @@ def _write_task_json(ws, name, edit):
     path.write_text(json.dumps(data))
 
 
+def test_a_task_saved_with_highlights_and_crop_search_loads_without_them(ws):
+    """Highlighted regions and crop search are gone: a task.json that still has an example's
+    ``region`` or the ``crop_search`` setting loads, and the next save drops them."""
+    t = ws.create("t", embedder="fake:color")
+    t.add_example(png(RED), "red")
+
+    def old(data):
+        data["crop_search"] = "combined"
+        data["examples"][0]["region"] = [0.1, 0.1, 0.5, 0.5]
+
+    _write_task_json(ws, "t", old)
+    t = Workspace(ws.root).get("t")
+    assert t.config.examples[0].label == "red"
+    t.upsert_class("blue")
+    data = json.loads((t.path / "task.json").read_text())
+    assert "crop_search" not in data
+    assert "region" not in data["examples"][0]
+
+
 @pytest.mark.parametrize("file", ["../../victim.txt", "/etc/passwd", "images/../../x.png", "images/abc.png"])
 def test_example_files_outside_images_are_refused(ws, file):
     """A task.json pointing an example outside images/ can't be loaded, so nothing follows it."""

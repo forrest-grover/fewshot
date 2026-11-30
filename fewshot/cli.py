@@ -30,7 +30,6 @@ from .cli_common import (
     ROOT_OPT,
     TASK_ARG,
     ClassifierName,
-    CropSearch,
     command_group,
     error_text,
     examples,
@@ -253,7 +252,7 @@ def show(name: str = TASK_ARG, as_json: bool = JSON_OPT, root: Path | None = ROO
     typer.echo(f"{c.name}\n  embedder:    {c.embedder}\n  classifier:  {c.classifier} {params}".rstrip())
     typer.echo(f"  text_weight: {c.text_weight:g}   reject_below: {_number(c.reject_below)}   "
                f"reject_below_zero_shot: {_number(c.reject_below_zero_shot)}   flip: {on_off(c.flip)}   "
-               f"names: {on_off(c.names_as_text)}   temperature: {temperature}   crop_search: {c.crop_search}")
+               f"names: {on_off(c.names_as_text)}   temperature: {temperature}")
     width = max((len(k.name) for k in c.classes), default=0)
     for cd in c.classes:
         desc = "  " + " | ".join(f'"{line}"' for line in cd.description.splitlines() if line.strip())
@@ -290,7 +289,6 @@ def _parse_params(param: list[str]) -> dict[str, Any]:
 @app.command(rich_help_panel="Tasks", epilog=examples(
     "fewshot config pets --classifier knn --param k=3",
     "fewshot config pets --reject-below 0.7 --flip",
-    "fewshot config pets --crop-search best",
     "fewshot config pets -e openclip:PE-Core-L-14-336@meta"))
 def config(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals  # one per CLI option
     name: str = TASK_ARG,
@@ -311,11 +309,6 @@ def config(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
                                                 help="Turn off the zero-shot threshold"),
     flip: bool | None = typer.Option(None, "--flip/--no-flip",
                                      help="Average each image's embedding with its mirror image's"),
-    crop_search: CropSearch | None = typer.Option(
-        None, help="Also embed each image to predict as 9 crops (about 9x the work): combined adds each "
-                   "class's best crop to the whole image's score, best takes the best crop alone (better in "
-                   "cluttered scenes, worse where the object fills the image); auto is combined when some "
-                   "example has a highlighted region (`fewshot example region`), else off"),
     names: bool | None = typer.Option(None, "--names/--no-names",
                                       help="Use class names as text for classes without a description (when "
                                            "the names match the examples)"),
@@ -331,8 +324,7 @@ def config(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     t = get_task(root, name)
     values = {"embedder": embedder, "classifier": classifier or None, "text_weight": text_weight,
               "reject_below": reject_below, "reject_below_zero_shot": reject_below_zero_shot, "flip": flip,
-              "names_as_text": names, "temperature": temperature,
-              "crop_search": crop_search}
+              "names_as_text": names, "temperature": temperature}
     clears = {"reject_below": clear_reject, "reject_below_zero_shot": clear_reject_zero_shot}
     change = services.SettingsChange({k: v for k, v in values.items() if v is not None},
                                      frozenset(k for k, on in clears.items() if on), _parse_params(param))

@@ -30,7 +30,6 @@ from .models import TaskConfig, _now, check_evaluable
 from .pipeline import Pipeline, capped, name_template, new_classifier
 from .store import Task
 from .text import fill_template
-from .views import crop_search, predict_views
 
 EvalProgress = Callable[[str, int, int], None]  # (stage, done, total); may raise to cancel
 TOP_K = (2, 3, 5)  # top-k accuracies reported, for k below the number of classes
@@ -104,8 +103,7 @@ def _cross_val_predict(data: ClassData, cfg: TaskConfig, k: int, seed: int,
     """Held-out predictions per example. A fold whose training part has fewer than 2 classes (or,
     for a one-class task, none) leaves its examples unscored."""
     n, C = len(data.y), len(data.classes)
-    # The closed form scores each example as it was learnt, so not with regions (see ``ClassData.Q``).
-    if k >= n and cfg.classifier in {"prototype", "knn"} and data.Q is None and _text_unused(data, cfg):
+    if k >= n and cfg.classifier in {"prototype", "knn"} and _text_unused(data, cfg):
         return _fast_leave_one_out(data, cfg, progress)
     out = HeldOut.empty(n, C)
     folds = _folds(data.y, k, seed)
@@ -125,10 +123,7 @@ def _fold(data: ClassData, cfg: TaskConfig, test: np.ndarray, out: HeldOut) -> N
     if len(sub.classes) < min(2, C):
         return
     clf = new_classifier(cfg).fit(sub)
-    if data.Q is not None and data.Q.ndim == 3:
-        p, s, _ = predict_views(clf, data.Q[test], crop_search(cfg) == "best")
-    else:
-        p, s = clf.predict((data.X if data.Q is None else data.Q)[test])
+    p, s = clf.predict(data.X[test])
     full = np.zeros((len(test), C))  # probabilities over all classes, 0 for those left out
     full[:, back] = p
     out.record(test, full, s, data.y[test], np.isin(data.y[test], back))

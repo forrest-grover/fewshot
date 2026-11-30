@@ -95,9 +95,6 @@ class ExampleOut(BaseModel):
     added: str
     tags: list[str]
     note: str
-    # The part of the image the example is learnt from, [left, top, right, bottom] as shares of
-    # its width and height; None for the whole image.
-    region: list[float] | None = None
 
 
 class InboxItemOut(BaseModel):
@@ -123,10 +120,6 @@ class TaskDetail(BaseModel):
     reject_below: float | None
     reject_below_zero_shot: float | None
     flip: bool
-    # Whether images to predict are also embedded as crops, and how they are scored: "combined"
-    # (the whole image plus each class's best crop), "best" (the best crop alone), "off", or
-    # "auto": "combined" when some example has a highlighted region, else "off".
-    crop_search: Literal["auto", "off", "combined", "best"]
     names_as_text: bool
     temperature: float | None
     revision: int
@@ -438,7 +431,6 @@ class TaskSettings(_Body):
     reject_below_zero_shot: Similarity | None = None
     clear_reject_zero_shot: bool = Field(False, json_schema_extra={"deprecated": True})  # send ..._zero_shot: null
     flip: bool | None = None
-    crop_search: Literal["auto", "off", "combined", "best"] | None = None
     names_as_text: bool | None = None
     temperature: float | None = Field(None, ge=0.01, le=100)  # 1 means none
     clear_temperature: bool = Field(False, json_schema_extra={"deprecated": True})  # send temperature: null instead
@@ -512,14 +504,6 @@ class ExampleEdit(_Body):
     new_class: bool = NEW_CLASS
     tags: list[str] | None = None
     note: str | None = Field(None, max_length=MAX_NOTE)
-
-
-class RegionEdit(_Body):
-    """Body of PUT .../examples/{eid}/region: the part of the image that tells its class."""
-
-    region: list[float] = Field(min_length=4, max_length=4, description=(
-        "[left, top, right, bottom] as shares (0 to 1) of the image's width and height; for audio, "
-        "of its spectrogram's"))
 
 
 class ExampleIds(_Body):

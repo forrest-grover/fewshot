@@ -18,13 +18,9 @@ A class deleted from the page you are on is not made again by a result or sugges
 
 Press `?` for the keyboard shortcuts. Number keys 1 to 9 move the selected examples to that class, Ctrl+Z undoes and Ctrl+Shift+Z redoes. Large drops upload in batches with a progress bar and a Cancel button.
 
-## Highlighting what tells a class
+## Listening to audio examples
 
-When an image shows more than its class, say a cup on a cluttered desk, you can highlight the part that matters. Open the example on the Examples tab, turn on Highlight under the picture or press B (it stays on as you step through examples with ← and →, and a dashed outline shows it is on), and drag a box over that part; Clear, next to it, removes the box, and undo works as for any change. The example is then learnt from the box alone, and its thumbnail is marked "highlight". From the CLI, `fewshot example region TASK ID LEFT TOP RIGHT BOTTOM` sets a box, each edge a share (0 to 1) of the image's width or height from its top left corner, and `--clear` removes it; `fewshot example ls` shows a box as `@left,top,right,bottom`.
-
-Images to predict are still seen whole, so they need no highlighting. Once a task has a highlighted example, each image to predict is also looked at as 9 crops, so a small object in a busy scene can match its highlighted examples; see [crop search](models.md#crop-search).
-
-In an audio task the viewer shows each clip as a spectrogram, which is also its player: time runs left to right over the whole clip, and pitch bottom to top. A white line shows where the player is, the button and time under it play and pause, and Space does too. Click or drag on the spectrogram to move through the clip, or press Shift+← or Shift+→ to move 5 s. With Highlight on, drag a box on it around the sound that tells the class, say one bark in a clip of street noise: the example is learnt from that stretch of the clip with only the pitches between the box's top and bottom, so a bird call over traffic rumble can be kept and the rumble cut. A box from the spectrogram's top to its bottom edge keeps every pitch, and one that reaches the top also keeps the pitches above 8 kHz, which the spectrogram doesn't draw. While Highlight is on, drag with the right button to move through the clip.
+In an audio task the viewer shows each clip as a spectrogram, which is also its player: time runs left to right over the whole clip, and pitch bottom to top. A white line shows where the player is, the button and time under it play and pause, and Space does too. Click or drag on the spectrogram to move through the clip, or press Shift+← or Shift+→ to move 5 s.
 
 ## The inbox
 

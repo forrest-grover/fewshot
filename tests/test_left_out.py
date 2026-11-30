@@ -253,26 +253,6 @@ def test_a_passing_read_error_of_a_stored_clip_fails_too(ws, monkeypatch):
     assert pipe.fitted(t).n_images == 3
 
 
-def test_an_example_needed_whole_whose_file_is_gone_is_left_out(ws, caplog):
-    """With a highlighted example, the examples are predicted whole in the fit (``ClassData.Q``):
-    one whose region's vector is cached but whose file is gone is left out, not failing the fit."""
-    t = red_blue_task(ws)
-    ex = t.config.examples[0]
-    t.set_region(ex.id, (0.0, 0.0, 0.5, 0.5))
-    pipe = Pipeline(ws)
-    pipe.example_embeddings(t)  # the region's vector is cached, but not the whole image's views
-    (t.path / ex.file).unlink()
-    caplog.set_level(logging.WARNING, "fewshot.pipeline")
-    kept, data, skipped = pipe.readable_data(t)
-    assert ex.id not in {e.id for e in kept.examples}
-    assert data.Q is not None
-    assert len(data.y) == len(data.Q) == 3
-    assert kept.crop_search == "combined"  # still as the task resolves it
-    assert skipped == [f"Example {ex.id} of class {ex.label!r} ({ex.file}) is left out: Not a readable image: "
-                       "No such file or directory"]
-    assert pipe.fitted(t).n_images == 3
-
-
 def test_warnings_of_many_examples_left_out_are_capped(ws, caplog, monkeypatch):
     """The log and an evaluation's warnings name the first WARNINGS_SHOWN examples left out, then
     count the rest; the last warnings are remembered for at most SKIPPED_KEPT tasks, and forgotten

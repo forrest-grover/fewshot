@@ -241,15 +241,11 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
             title: `${e.label}: ${e.source || e.id.slice(0, 12)}`,
             details: [`Added ${e.added.slice(0, 16).replace("T", " ")}`, e.tags.length ? `Tags: ${e.tags.join(", ")}` : "",
               e.note ? `Note: ${e.note}` : ""].filter(Boolean),
-            region: e.region,
             picture: task.media === "audio" ? api.spectrogramUrl(task.name, e.id) : undefined,
           }))}
           index={Math.min(viewer.index, viewed.length - 1)}
           onIndex={(i) => { setViewer((v) => (v ? { ...v, index: i } : v)); }}
           onClose={() => { setViewer(null); }}
-          onRegion={(r, i) => {
-            void save(api.setRegion(task.name, viewed[i].id, r));
-          }}
           onKey={(e, i) => {
             const ex = viewed[i];
             if (/^[1-9]$/.test(e.key)) {
@@ -541,7 +537,6 @@ const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.
 const sameThumb = (a: ThumbProps, b: ThumbProps) => a.task === b.task && a.audio === b.audio && a.list === b.list
   && a.picked === b.picked && a.on === b.on
   && a.ex.id === b.ex.id && a.ex.label === b.ex.label && a.ex.source === b.ex.source && a.ex.note === b.ex.note
-  && (a.ex.region ?? []).join() === (b.ex.region ?? []).join()
   && sameList(a.ex.tags, b.ex.tags) && sameList(a.classes, b.classes);
 
 /** One example's thumbnail: tick box, picture (click, Enter or Space opens it; for audio, its
@@ -567,9 +562,9 @@ const Thumb = memo(function Thumb({ ex, task, audio, list, picked, classes, on }
           onChange={() => { /* handled on click, which knows about Shift */ }}
         />
       </label>
-      {(ex.tags.length > 0 || ex.note || ex.region) && (
-        <span className="tags" title={[ex.tags.join(", "), ex.note, ex.region ? "Learnt from its highlighted part" : ""].filter(Boolean).join("\n")}>
-          {[ex.tags.length > 0 ? ex.tags.join(", ") : ex.note ? "note" : "", ex.region ? "highlight" : ""].filter(Boolean).join(" · ")}
+      {(ex.tags.length > 0 || ex.note) && (
+        <span className="tags" title={[ex.tags.join(", "), ex.note].filter(Boolean).join("\n")}>
+          {ex.tags.length > 0 ? ex.tags.join(", ") : "note"}
         </span>
       )}
       {list

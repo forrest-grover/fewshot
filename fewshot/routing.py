@@ -236,7 +236,6 @@ def _detail(t: Task) -> dict[str, Any]:
         "reject_below": c.reject_below,
         "reject_below_zero_shot": c.reject_below_zero_shot,
         "flip": c.flip,
-        "crop_search": c.crop_search,
         "names_as_text": c.names_as_text,
         "temperature": c.temperature,
         "revision": c.revision,

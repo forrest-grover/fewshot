@@ -67,10 +67,7 @@ def example_ls(
     as_json: bool = JSON_OPT,
     root: Path | None = ROOT_OPT,
 ) -> None:
-    """List examples: id, class, source, tags, region and note (alias: list).
-
-    A highlighted region shows as @left,top,right,bottom (see `fewshot example region`).
-    """
+    """List examples: id, class, source, tags and note (alias: list)."""
     found = get_task(root, name).find_examples(label, tag)
     if as_json:
         echo_json([e.model_dump() for e in found])
@@ -79,8 +76,7 @@ def example_ls(
     for e in found:
         tags = f"  [{', '.join(e.tags)}]" if e.tags else ""
         note = f"  # {e.note}" if e.note else ""
-        region = f"  @{','.join(f'{c:g}' for c in e.region)}" if e.region else ""
-        typer.echo(f"{e.id[:ID_LEN]}  {e.label:{width}}  {e.source}{tags}{region}{note}")
+        typer.echo(f"{e.id[:ID_LEN]}  {e.label:{width}}  {e.source}{tags}{note}")
 
 
 ex_app.command("list", hidden=True)(example_ls)
@@ -154,35 +150,6 @@ def example_note(
     except (KeyError, ValueError) as e:  # KeyError: the task was deleted meanwhile
         fail(error_text(e))
     say("Note saved" if note.strip() else "Note cleared")
-
-
-@ex_app.command("region", epilog=examples("fewshot example region pets 3f2a9c01 0.2 0.1 0.8 0.9",
-                                          "fewshot example region pets 3f2a9c01 --clear"))
-def example_region(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # one per coordinate
-    name: str = TASK_ARG,
-    example_id: str = typer.Argument(..., metavar="ID", help="Example id, or a unique prefix of 4+ characters",
-                                     show_default=False),
-    box: list[float] | None = typer.Argument(None, metavar="LEFT TOP RIGHT BOTTOM", show_default=False,
-                                             help="The region's edges as shares (0 to 1) of the image's width "
-                                                  "and height, from its top left corner"),
-    clear: bool = typer.Option(False, "--clear", help="Learn from the whole image again"),
-    root: Path | None = ROOT_OPT,
-) -> None:
-    """Highlight the part of an example's image that tells its class.
-
-    The example is then learnt from that part only, say the bird and not the branch it sits on.
-    Images to predict are still seen whole. Give the region or --clear. For audio the box is on the
-    clip's spectrogram: LEFT and RIGHT are shares of its length, TOP and BOTTOM of its pitches (mel
-    scale, 8 kHz at 0 down to 0 Hz at 1; 0 and 1 keep them all).
-    """
-    if clear == bool(box) or (box and len(box) != 4):
-        usage("Give the region's 4 edges, LEFT TOP RIGHT BOTTOM, or --clear")
-    t = get_task(root, name)
-    try:
-        t.set_region(_ids(t, [example_id])[0], None if clear else (box[0], box[1], box[2], box[3]) if box else None)
-    except (KeyError, ValueError) as e:  # KeyError: the task was deleted meanwhile
-        fail(error_text(e))
-    say("Highlight cleared" if clear else "Highlight saved")
 
 
 # ---- inbox ----------------------------------------------------------------

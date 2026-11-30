@@ -7,8 +7,7 @@ export interface LightboxItem {
   title: string;
   audio?: boolean; // played, not shown
   details?: string[]; // lines under the title: source, date, tags, note...
-  region?: number[] | null; // the highlighted part, [left, top, right, bottom] as shares of the image
-  picture?: string; // for audio, a spectrogram to show (and highlight a stretch on) above the player
+  picture?: string; // for audio, a spectrogram to show above the player, which seeks in it
 }
 
 /** Seconds of a clip its spectrogram spans at most (the server's ``audio.MAX_SECONDS``). */
@@ -62,9 +61,6 @@ interface Props {
   /** Extra keys while open, e.g. 1-9 to relabel; return true if handled. */
   onKey?: (e: KeyboardEvent, index: number) => boolean;
   footer?: React.ReactNode;
-  /** Given, the viewer has a highlight mode (the Highlight button, or B) in which a drag on the
-   * image highlights the part it covers (see ``RegionImage``), and a Clear button (null). */
-  onRegion?: (region: number[] | null, index: number) => void;
 }
 
 /** Plays ``player`` from ``share`` of the way across its spectrogram. */
@@ -90,19 +86,16 @@ const STEP_SECONDS = 5;
 
 /** A full-size image viewer (or player, for audio): ←/→ step through ``items``, Space plays or
  * pauses audio, Shift+←/→ move it 5 s, Esc closes. An audio clip's spectrogram is its player's
- * seek bar: it shows where the player is, and a press on it plays from there. With ``onRegion``,
- * B (or the Highlight button) toggles highlight mode, in which a left drag highlights and a right
- * drag on a spectrogram moves the player; it stays on from item to item. */
-export default function Lightbox({ items, index, onIndex, onClose, onKey, footer, onRegion }: Props) {
+ * seek bar: it shows where the player is, and a press or drag on it plays from there. */
+export default function Lightbox({ items, index, onIndex, onClose, onKey, footer }: Props) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const player = useRef<HTMLAudioElement>(null);
   useFocusTrap(box);
   const item = items[index] as LightboxItem | undefined;
   const playing = usePlayer(player, item?.audio ? item.url : undefined);
-  const [drawing, setDrawing] = useState(false);
-  const latest = useRef({ index, items, onIndex, onClose, onKey, onRegion });
-  latest.current = { index, items, onIndex, onClose, onKey, onRegion };
+  const latest = useRef({ index, items, onIndex, onClose, onKey });
+  latest.current = { index, items, onIndex, onClose, onKey };
 
   useEffect(() => {
     const prev = document.activeElement;
@@ -126,7 +119,6 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
       else if (e.key === "ArrowRight" || e.key === "j") latest.current.onIndex(Math.min(list.length - 1, i + 1));
       else if (e.key === "ArrowLeft" || e.key === "k") latest.current.onIndex(Math.max(0, i - 1));
       else if (e.key === " " && audio) toggle(audio);
-      else if ((e.key === "b" || e.key === "B") && latest.current.onRegion) setDrawing((on) => !on);
       else handled = latest.current.onKey?.(e, i) ?? false;
       if (handled) { e.preventDefault(); e.stopPropagation(); }
     };
@@ -151,35 +143,19 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
           <button className="ghost small" aria-label="Close" onClick={onClose}>×</button>
         </div>
         {item.audio && item.picture && (
-          <RegionImage key={item.picture} src={item.picture} alt={`Spectrogram of ${item.title}`} region={item.region ?? null}
-            onRegion={drawing && onRegion ? (r) => { onRegion(r, index); } : undefined} spectrogram playhead={playing.at}
+          <Spectrogram key={item.picture} src={item.picture} alt={`Spectrogram of ${item.title}`} playhead={playing.at}
             onSeek={(share) => { seek(player.current, share); }} />
         )}
         {item.audio
           // With a spectrogram to seek on, the bar below is its controls.
           ? <audio ref={player} key={item.url} className={item.picture ? undefined : "lightbox-audio"} src={item.url}
             controls={!item.picture} autoPlay aria-label={item.title} />
-          : onRegion
-            ? <RegionImage key={item.url} src={item.url} alt={item.title} region={item.region ?? null}
-              onRegion={drawing ? (r) => { onRegion(r, index); } : undefined} />
-            : <img className="lightbox-img" src={item.url} alt={item.title} />}
-        {(onRegion !== undefined || (item.audio === true && item.picture !== undefined)) && (
+          : <img className="lightbox-img" src={item.url} alt={item.title} />}
+        {item.audio && item.picture && (
           <div className="row lightbox-tools">
-            {item.audio && item.picture && <>
-              <button className="small player-toggle" aria-label={playing.playing ? "Pause" : "Play"}
-                onClick={() => { toggle(player.current); }}>{playing.playing ? "❚❚" : "▶"}</button>
-              <span className="muted player-time">{clock(playing.time)} / {clock(playing.duration)}</span>
-            </>}
-            <span className="spacer" />
-            {onRegion && (
-              <div className="highlight-tools" role="group" aria-label="Highlight">
-                <button className={drawing ? "small" : "small ghost"} aria-pressed={drawing}
-                  title="Drag on the picture to box what shows the class (B)"
-                  onClick={() => { setDrawing((on) => !on); }}>Highlight</button>
-                <button className="small ghost" aria-label="Clear highlight" disabled={!item.region}
-                  onClick={() => { onRegion(null, index); }}>Clear</button>
-              </div>
-            )}
+            <button className="small player-toggle" aria-label={playing.playing ? "Pause" : "Play"}
+              onClick={() => { toggle(player.current); }}>{playing.playing ? "❚❚" : "▶"}</button>
+            <span className="muted player-time">{clock(playing.time)} / {clock(playing.duration)}</span>
           </div>
         )}
         {item.details && item.details.length > 0 && (
@@ -191,73 +167,38 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
   );
 }
 
-/** Least width and height of a highlight, as a share of the image's (the server's MIN_REGION). */
-const MIN_REGION = 0.02;
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
-/** ``[left, top, right, bottom]`` of the box between two corners, each 0 to 1. */
-function boxOf(a: [number, number], b: [number, number]): number[] {
-  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
-}
-
-/** An image with ``region`` (the saved highlight) drawn over it. With ``onRegion``, a left drag
- * draws a box, and one at least ``MIN_REGION`` wide and tall goes to ``onRegion`` when the drag ends.
- * With ``onSeek``, a press and drag goes to ``onSeek`` all the way (the share of the width it is
- * at), to scrub: with the left button, or with the right one while boxes are drawn. A
- * ``spectrogram`` (a stretch of time over a band of pitches) is stretched to the viewer's width, and
- * ``playhead`` (a share of the width) is drawn on it as a line. */
-function RegionImage({ src, alt, region, onRegion, spectrogram = false, playhead = null, onSeek }: {
-  src: string; alt: string; region: number[] | null; onRegion?: (r: number[]) => void; spectrogram?: boolean;
-  playhead?: number | null; onSeek?: (share: number) => void;
+/** An audio clip's spectrogram, stretched to the viewer's width (time, not its pixels, is what it
+ * shows), as the player's seek bar: ``playhead`` (a share of the width) is drawn on it as a line,
+ * and a left press and drag goes to ``onSeek`` all the way (the share of the width it is at). */
+function Spectrogram({ src, alt, playhead, onSeek }: {
+  src: string; alt: string; playhead: number | null; onSeek: (share: number) => void;
 }) {
-  // ``scrub``: this drag seeks rather than draws.
-  const [drag, setDrag] = useState<{ from: [number, number]; to: [number, number]; scrub: boolean } | null>(null);
-  const scrubButton = onSeek ? (onRegion ? 2 : 0) : -1;
-  const at = (e: React.PointerEvent<HTMLDivElement>): [number, number] => {
+  const [scrubbing, setScrubbing] = useState(false);
+  const at = (e: React.PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    return [clamp((e.clientX - r.left) / (r.width || 1)), clamp((e.clientY - r.top) / (r.height || 1))];
+    return clamp((e.clientX - r.left) / (r.width || 1));
   };
-  const shown = drag && !drag.scrub ? boxOf(drag.from, drag.to) : region;
   return (
-    <div className="region-stage">
+    <div className="spectrogram-stage">
       <div
-        className={["region-frame", spectrogram && "wide", onRegion ? "drawing" : onSeek && "scrub"].filter(Boolean).join(" ")}
-        data-testid="region-frame"
-        // The right button scrubs while boxes are drawn, so it opens no menu there.
-        onContextMenu={(e) => { if (scrubButton === 2) e.preventDefault(); }}
+        className="spectrogram-frame"
+        data-testid="spectrogram-frame"
         onPointerDown={(e) => {
-          const scrub = e.button === scrubButton;
-          if (!scrub && !(e.button === 0 && onRegion)) return;
+          if (e.button !== 0) return;
           e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
-          const p = at(e);
-          setDrag({ from: p, to: p, scrub });
-          if (scrub) onSeek?.(p[0]);
+          setScrubbing(true);
+          onSeek(at(e));
         }}
-        onPointerMove={(e) => {
-          if (!drag) return;
-          const p = at(e);
-          if (drag.scrub) onSeek?.(p[0]);
-          else setDrag({ ...drag, to: p });
-        }}
-        onPointerUp={(e) => {
-          if (!drag) return;
-          setDrag(null);
-          if (drag.scrub) return;
-          const box = boxOf(drag.from, at(e));
-          if (box[2] - box[0] >= MIN_REGION && box[3] - box[1] >= MIN_REGION) onRegion?.(box);
-        }}
-        onPointerCancel={() => { setDrag(null); }}
+        onPointerMove={(e) => { if (scrubbing) onSeek(at(e)); }}
+        onPointerUp={() => { setScrubbing(false); }}
+        onPointerCancel={() => { setScrubbing(false); }}
       >
-        <img className={spectrogram ? "spectrogram" : "lightbox-img region-img"} src={src} alt={alt} draggable={false} />
+        <img className="spectrogram" src={src} alt={alt} draggable={false} />
         {playhead !== null && (
           <div className="playhead" data-testid="playhead" style={{ left: `${String(playhead * 100)}%` }} />
-        )}
-        {shown && (
-          <div className="region-box" data-testid="region-box" style={{
-            left: `${String(shown[0] * 100)}%`, top: `${String(shown[1] * 100)}%`,
-            width: `${String((shown[2] - shown[0]) * 100)}%`, height: `${String((shown[3] - shown[1]) * 100)}%`,
-          }} />
         )}
       </div>
     </div>

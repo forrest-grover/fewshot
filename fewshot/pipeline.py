@@ -19,7 +19,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from .audio import AudioEmbedder, decode_audio
-from .cache import FLIP_KEY, EmbeddingCache, region_key
+from .cache import FLIP_KEY, EmbeddingCache
 from .classifiers import ClassData, Classifier, NotReady, make_classifier
 from .embedders import (
     Embedder,
@@ -32,28 +32,15 @@ from .embedders import (
     wait_for_other,
 )
 from .images import conversion_key, image_id, load_image, to_rgb, white_level
-from .models import Example, Region, TaskConfig
-from .spectrogram import band_pass
+from .models import Example, TaskConfig
 from .store import Task, Workspace
 from .text import fill_template, prompts
-from .views import WHOLE, crop_search, predict_views, views
 
 log = logging.getLogger(__name__)
 
 ImageInput = bytes | str | Path | Image.Image  # an image (or audio clip): its bytes, file or decoded image
 
 
-@dataclass(frozen=True)
-class Crop:
-    """The part ``box`` (left, top, right, bottom, as shares of its size) of ``source``; of a clip,
-    the stretch from ``left`` to ``right`` (shares of its length). Crops of one source object in a
-    batch decode it once."""
-
-    source: ImageInput
-    box: Region
-
-
-Embeddable = ImageInput | Crop  # what ``embed_images`` takes
 Progress = Callable[[int, int], None]  # (done, total); may raise to cancel the work
 
 
@@ -113,7 +100,7 @@ class Pipeline:
         self._skipped: OrderedDict[tuple[str, str], list[str]] = OrderedDict()
 
     # ---- embeddings --------------------------------------------------
-    def embed_images(self, spec: str, items: Sequence[tuple[str | None, Embeddable]],
+    def embed_images(self, spec: str, items: Sequence[tuple[str | None, ImageInput]],
                      errors: dict[int, str] | None = None, progress: Progress | None = None,
                      flip: bool = False) -> Vectors:
         """Embed ``(cache_key or None, image)`` pairs, using and filling the cache.
@@ -136,13 +123,13 @@ class Pipeline:
         with hold(spec):
             return self._embed_images(spec, items, errors, progress, flip)
 
-    def _embed_images(self, spec: str, items: Sequence[tuple[str | None, Embeddable]],  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def _embed_images(self, spec: str, items: Sequence[tuple[str | None, ImageInput]],  # pylint: disable=too-many-arguments,too-many-positional-arguments
                       errors: dict[int, str] | None, progress: Progress | None, flip: bool) -> Vectors:
         """``embed_images`` with the model held."""
         ns = cache_namespace(spec)
         # How the image is converted to RGB is part of the key, so a change to it re-embeds it.
         if spec_media(spec) == "image":
-            items = [(k + conversion_key(im.source if isinstance(im, Crop) else im) + (FLIP_KEY if flip else "")
+            items = [(k + conversion_key(im) + (FLIP_KEY if flip else "")
                       if k else None, im) for k, im in items]
         emb, hit = self._cached(spec, ns, [k for k, _ in items])
         out = {i: hit[k] for i, (k, _) in enumerate(items) if k and k in hit}  # row index -> vector
@@ -175,7 +162,7 @@ class Pipeline:
         return emb, hit
 
     def _embed_uncached(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # internal helper
-            self, emb: Embedder, ns: str, todo: list[tuple[int, str | None, Embeddable]],
+            self, emb: Embedder, ns: str, todo: list[tuple[int, str | None, ImageInput]],
             errors: dict[int, str] | None, progress: Progress | None, flip: bool = False) -> dict[int, Vectors]:
         """Decode, embed and cache ``todo`` one batch at a time; returns row index -> vector."""
         out: dict[int, Vectors] = {}
@@ -191,25 +178,6 @@ class Pipeline:
             if progress:
                 progress(min(start + step, len(todo)), len(todo))
         return out
-
-    def embed_views(self, spec: str, items: Sequence[tuple[str | None, ImageInput]],  # pylint: disable=too-many-arguments,too-many-positional-arguments
-                    errors: dict[int, str] | None = None, progress: Progress | None = None,
-                    flip: bool = False) -> Vectors:
-        """``embed_images`` of each item's ``views``: an (items, views, dim) array. The first view
-        is the whole image, cached under the item's own key; the others under it plus their
-        ``region_key``. An item that can't be read gets its message in ``errors`` (by item index)."""
-        vs = views(spec)
-        if not items:
-            return np.zeros((0, len(vs), 0), np.float32)
-        expanded: list[tuple[str | None, Embeddable]] = [
-            (None if k is None else k + ("" if v == WHOLE else region_key(v)), Crop(im, v))
-            for k, im in items for v in vs]
-        errs: dict[int, str] | None = None if errors is None else {}
-        X = self.embed_images(spec, expanded, errs, progress, flip)
-        if errors is not None and errs:
-            for j, msg in errs.items():
-                errors.setdefault(j // len(vs), msg)
-        return X.reshape(len(items), len(vs), -1)
 
     def embed_files(self, spec: str, paths: Sequence[Path], progress: Progress | None = None,
                     chunk: int = 256, flip: bool = False) -> Vectors:
@@ -260,41 +228,31 @@ class Pipeline:
         return np.stack(out).astype(np.float32) if out else np.zeros((0, 0), np.float32)
 
     def example_embeddings(self, task: Task, cfg: TaskConfig | None = None, progress: Progress | None = None,
-                           whole: bool = False, errors: dict[int, str] | None = None) -> Vectors:
+                           errors: dict[int, str] | None = None) -> Vectors:
         """Embeddings of the task's examples, in ``task.config.examples`` order (or ``cfg``'s).
-
-        An example with a ``region`` is embedded as that part of its image (unless ``whole``), so
-        its class is learnt from what the region shows. Images to predict are still embedded whole:
-        on Oxford Pets with the pets' outlines as regions, this beat embedding them whole by
-        1.7 points at 1 example per class (37 classes), 1.8 at 2 and 0.4 at 8, and searching
-        crops of each image to predict for the best match added nothing.
 
         An example whose file can't be read or decoded raises ``ValueError``, unless ``errors`` is
         given (see ``embed_images``; ``readable`` leaves such examples out)."""
         cfg = cfg or task.config
-        return self.embed_images(cfg.embedder, [_example_item(task, e, whole) for e in cfg.examples],
+        return self.embed_images(cfg.embedder, [(e.id, task.path / e.file) for e in cfg.examples],
                                  errors, progress, cfg.flip)
 
-    def readable(self, task: Task, cfg: TaskConfig | None = None, progress: Progress | None = None,
-                 whole: bool = False) -> tuple[TaskConfig, Vectors, list[str]]:
+    def readable(self, task: Task, cfg: TaskConfig | None = None, progress: Progress | None = None
+                 ) -> tuple[TaskConfig, Vectors, list[str]]:
         """``cfg`` (default the task's config) without the examples whose file can't be read or
         decoded (deleted, damaged, or audio with NaN samples stored before those were refused; one
         that is there but can't be read now, as with EIO or EACCES, raises ``OSError``),
         the embeddings of those kept (see ``example_embeddings``), and a warning naming each one
         left out. Fitting, evaluation and the duplicate check use the rest, so one bad file doesn't
         stop the task. An example whose vector is cached is kept, as its file isn't needed; a
-        failure is never cached, so a file put right is used again.
-
-        The config returned keeps how ``cfg`` resolves ``crop_search``, so leaving out the
-        examples with regions doesn't change how images are predicted."""
+        failure is never cached, so a file put right is used again."""
         cfg = cfg or task.config
         errors: dict[int, str] = {}
-        X = self.example_embeddings(task, cfg, progress, whole, errors)
+        X = self.example_embeddings(task, cfg, progress, errors)
         if not errors:
             return cfg, X, []
         exs = cfg.examples
-        kept = cfg.model_copy(update={"examples": [e for i, e in enumerate(exs) if i not in errors],
-                                      "crop_search": crop_search(cfg)})
+        kept = cfg.model_copy(update={"examples": [e for i, e in enumerate(exs) if i not in errors]})
         return (kept, X[[i not in errors for i in range(len(exs))]],
                 [_left_out(exs[i], m) for i, m in sorted(errors.items())])
 
@@ -305,32 +263,20 @@ class Pipeline:
         example indices in ``exclude``. ``progress`` reports images embedded (see ``embed_images``)."""
         cfg = cfg or task.config  # one snapshot: another thread may swap in a reloaded config
         with hold(cfg.embedder):
-            X = self.example_embeddings(task, cfg, progress)
-            return self._class_data(exclude, cfg, X, self._as_queries(task, cfg, exclude))
+            return self._class_data(exclude, cfg, self.example_embeddings(task, cfg, progress))
 
     def readable_data(self, task: Task, cfg: TaskConfig | None = None, progress: Progress | None = None
                       ) -> tuple[TaskConfig, ClassData, list[str]]:
         """``class_data`` of the examples whose files can be read: the config it is of (``cfg``,
         default the task's, less the others), the data, and a warning per example left out (see
-        ``readable``). A class whose examples are all left out is then one without examples. An
-        example whose vector is cached but whose file is needed again, to predict it as an image
-        (see ``ClassData.Q``), and can't be read, is left out too."""
+        ``readable``). A class whose examples are all left out is then one without examples."""
         cfg = cfg or task.config
         with hold(cfg.embedder):
             kept, X, skipped = self.readable(task, cfg, progress)
-            errors: dict[int, str] = {}
-            Q = self._as_queries(task, kept, None, errors)
-            if errors:
-                keep = [i not in errors for i in range(len(kept.examples))]
-                skipped = skipped + [_left_out(kept.examples[i], m) for i, m in sorted(errors.items())]
-                kept = kept.model_copy(update={"examples": [e for e, k in zip(kept.examples, keep, strict=True) if k],
-                                               "crop_search": crop_search(kept)})
-                X, Q = X[keep], None if Q is None else Q[keep]
-            return kept, self._class_data(None, kept, X, Q), skipped
+            return kept, self._class_data(None, kept, X), skipped
 
-    def _class_data(self, exclude: set[int] | None, cfg: TaskConfig, X: Vectors, Q: Vectors | None) -> ClassData:
-        """``class_data`` with the model held, from ``X``, the embeddings of ``cfg.examples``, and
-        ``Q``, those of the examples (but ``exclude``) as images to predict (see ``_as_queries``)."""
+    def _class_data(self, exclude: set[int] | None, cfg: TaskConfig, X: Vectors) -> ClassData:
+        """``class_data`` with the model held, from ``X``, the embeddings of ``cfg.examples``."""
         classes = [c.name for c in cfg.classes]
         idx = {c: i for i, c in enumerate(classes)}
         y = np.array([idx[e.label] for e in cfg.examples], int)
@@ -347,20 +293,7 @@ class Pipeline:
             y = np.array([remap[i] for i in y], int)
             text = {remap[i]: v for i, v in text.items()}
             names = {remap[i]: v for i, v in names.items()}
-        return ClassData(classes, X, y, text, names, cfg.names_as_text and spec_supports_text(cfg.embedder), Q)
-
-    def _as_queries(self, task: Task, cfg: TaskConfig, exclude: set[int] | None,
-                    errors: dict[int, str] | None = None) -> Vectors | None:
-        """The examples (but those in ``exclude``) as images to predict, where that differs from how
-        they are learnt (see ``ClassData.Q``): their views with crop search; whole, with regions;
-        else None. One that can't be read raises, or with ``errors``, gets its message there (by
-        index among those embedded)."""
-        kept = [e for i, e in enumerate(cfg.examples) if not exclude or i not in exclude]
-        if crop_search(cfg) != "off":
-            return self.embed_views(cfg.embedder, [(e.id, task.path / e.file) for e in kept], errors, flip=cfg.flip)
-        if any(e.region for e in cfg.examples):
-            return self.embed_images(cfg.embedder, [(e.id, task.path / e.file) for e in kept], errors, flip=cfg.flip)
-        return None
+        return ClassData(classes, X, y, text, names, cfg.names_as_text and spec_supports_text(cfg.embedder))
 
     def _texts(self, cfg: TaskConfig, labelled: set[int]) -> tuple[dict[int, Vectors], dict[int, Vectors]]:
         """Embedded descriptions, and names of the classes in ``labelled`` (those with examples)
@@ -499,29 +432,26 @@ class Pipeline:
             if not images:
                 return [], fit
             Q = self._embed_queries(cfg, images, errors, progress)
-        scored = predict_views(clf, Q, crop_search(cfg) == "best") if Q.ndim == 3 else clf.predict_full(Q)
+        scored = clf.predict_full(Q)
         thr = threshold_for(cfg, clf)
         preds = [Prediction.failed(errors[i]) if i in errors else _to_pred(clf, thr, row, top_k)
                  for i, row in enumerate(zip(*scored, strict=True))]
         if evidence > 0:
-            _attach_evidence(clf, fitted_on, Q[:, 0] if Q.ndim == 3 else Q, preds, evidence)
+            _attach_evidence(clf, fitted_on, Q, preds, evidence)
         return [replace(p, revision=cfg.revision) for p in preds], fit
 
     def _embed_queries(self, cfg: TaskConfig, images: Sequence[ImageInput], errors: dict[int, str],
                        progress: Progress | None) -> Vectors:
         """Embed images to predict, reading files ``READ_CHUNK`` at a time, and no more than
         ``READ_BYTES`` of them unless one file is bigger (see ``_chunks``), so only that much is
-        held in memory; unreadable ones get a message in ``errors`` (by index) and a zero row. With
-        crop search, each image's views (see ``embed_views``): an (images, views, dim) array."""
-        search = crop_search(cfg) != "off"
+        held in memory; unreadable ones get a message in ``errors`` (by index) and a zero row."""
         parts = []
         report = None if progress is None else _deduplicated(progress)
         for start, end in _chunks(images, READ_CHUNK):
             part = images[start:end]
             errs: dict[int, str] = {}
             step = None if report is None else _scaled(report, start, len(part), len(images))
-            embed = self.embed_views if search else self.embed_images
-            parts.append(embed(cfg.embedder, _keyed(part, errs), errs, step, cfg.flip))
+            parts.append(self.embed_images(cfg.embedder, _keyed(part, errs), errs, step, cfg.flip))
             errors.update({start + i: m for i, m in errs.items()})
             if report:  # also when the whole chunk was cached
                 report(start + len(part), len(images))
@@ -575,7 +505,7 @@ class Pipeline:
         most similar first (at most ``limit``). Pairs with different labels are often labelling
         mistakes; identical files are already stored once, so these are re-encodes, crops and the like.
         """
-        cfg, X, skipped = self.readable(task, whole=True)  # those that can't be read are left out
+        cfg, X, skipped = self.readable(task)  # those that can't be read are left out
         self._report(cfg.name, "duplicates", skipped)
         exs = cfg.examples
         pairs: list[tuple[float, int, int]] = []
@@ -666,12 +596,6 @@ class _Gate:  # pylint: disable=too-few-public-methods
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.users = 0
-
-
-def _example_item(task: Task, e: Example, whole: bool) -> tuple[str, Embeddable]:
-    """The cache key and image to embed for example ``e``: its region, if it has one and not ``whole``."""
-    path = task.path / e.file
-    return (e.id, path) if whole or e.region is None else (e.id + region_key(e.region), Crop(path, e.region))
 
 
 def _attach_evidence(clf: Classifier, cfg: TaskConfig, Q: Vectors, preds: list[Prediction], k: int) -> None:
@@ -821,12 +745,12 @@ def _embed_decoded(emb: Embedder, images: list[Any], flip: bool) -> Vectors:
     return out
 
 
-def _decode(todo: list[tuple[int, str | None, Embeddable]], errors: dict[int, str] | None, emb: Embedder
+def _decode(todo: list[tuple[int, str | None, ImageInput]], errors: dict[int, str] | None, emb: Embedder
             ) -> list[tuple[int, str | None, Any]]:
     """Decode each ``(index, key, image)`` for ``emb``: to an RGB image, or for an audio embedder
-    to samples at its rate; a ``Crop`` to its part of that, its source decoded once however many
-    crops of it there are. Failures raise, or go to ``errors`` when it is given; but a file (a
-    stored example's: files to predict come as their bytes) that is there and can't be read now
+    to samples at its rate; an image object given more than once is decoded once. Failures raise,
+    or go to ``errors`` when it is given; but a file (a stored example's: files to predict come as
+    their bytes) that is there and can't be read now
     (EIO, EACCES, too many open files...) always raises, as it may well be read later: it isn't
     taken for a damaged or deleted file.
 
@@ -858,14 +782,13 @@ def _decode(todo: list[tuple[int, str | None, Embeddable]], errors: dict[int, st
 
     sources: dict[int, ImageInput] = {}  # id -> each source object, once
     for _, _, im in todo:
-        src = im.source if isinstance(im, Crop) else im
-        sources.setdefault(id(src), src)
+        sources.setdefault(id(im), im)
     done = _decode_sources(sources, one)
     decoded = []
     for i, k, im in todo:
-        r = done[id(im.source if isinstance(im, Crop) else im)]
+        r = done[id(im)]
         if not isinstance(r, Exception):
-            decoded.append((i, k, _cut(r, im.box, emb) if isinstance(im, Crop) else r))
+            decoded.append((i, k, r))
             continue
         if errors is None:
             raise r
@@ -892,22 +815,6 @@ def _decode_sources(sources: dict[int, ImageInput], one: Callable[[ImageInput], 
             if isinstance(done[j], Exception):
                 failed.setdefault(path, sig)
     return done
-
-
-def _cut(decoded: Any, box: Region, emb: Embedder) -> Any:
-    """The part ``box`` of a decoded image; at least a pixel of it. Of a decoded clip (samples at
-    ``emb``'s rate), the stretch from its left to its right edge (at least a sample), keeping only the
-    frequencies between its top and bottom edge as its spectrogram draws them (``band_pass``)."""
-    if box == WHOLE:
-        return decoded
-    x0, y0, x1, y1 = box
-    if isinstance(decoded, Image.Image):
-        w, h = decoded.size
-        left, top = round(x0 * w), round(y0 * h)
-        return decoded.crop((left, top, max(round(x1 * w), left + 1), max(round(y1 * h), top + 1)))
-    n = len(decoded)
-    start = min(round(x0 * n), n - 1)
-    return band_pass(decoded[start : max(round(x1 * n), start + 1)], emb.sample_rate, y0, y1)  # type: ignore[attr-defined]
 
 
 DECODE_THREADS = min(8, os.cpu_count() or 1)

@@ -1,4 +1,4 @@
-"""A picture of an audio clip, for highlighting the stretch of it that tells its class."""
+"""A picture of an audio clip: its loudness at each pitch over time."""
 
 from __future__ import annotations
 
@@ -68,21 +68,6 @@ def _power(x: np.ndarray) -> np.ndarray:
 
 
 COLUMNS = 64  # columns of a spectrogram whose spectra are computed at once
-
-
-def band_pass(x: np.ndarray, rate: int, top: float, bottom: float) -> np.ndarray:
-    """``x`` (samples at ``rate``) keeping only the frequencies between ``top`` and ``bottom``, shares
-    of the spectrogram's height from its top (the 8 kHz row) down (0 Hz). An edge at the very top keeps
-    everything above it too, so a box up to the top doesn't cut what the spectrogram doesn't draw."""
-    if top <= 0 and bottom >= 1:
-        return x
-    top_mel = float(_mel(RATE / 2))
-    lo = float(_hz(np.asarray((1 - bottom) * top_mel)))
-    hi = float(_hz(np.asarray((1 - top) * top_mel))) if top > 0 else np.inf
-    freqs = np.fft.rfftfreq(len(x), 1 / rate)
-    spectrum = np.fft.rfft(x)
-    spectrum[(freqs < lo) | (freqs > hi)] = 0
-    return np.fft.irfft(spectrum, len(x)).astype(x.dtype, copy=False)
 
 
 def _mel(hz: float | np.ndarray) -> np.ndarray:

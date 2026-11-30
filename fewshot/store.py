@@ -62,7 +62,6 @@ from .fsutil import workspace_lock as _workspace_lock
 from .history import TaskHistory
 from .inbox import TaskInbox, chunked, listed, plural
 from .models import MAX_NOTE, ClassDef, Example, TaskConfig, _copy_config, _now, _read_config
-from .regions import TaskRegions
 from .settings import THRESHOLDS, check_media_switch, check_settings, for_new_embedder, for_new_scoring
 from .text import check_class_name, check_description, check_tag, check_template, closest, fill_template, prompts
 from .text import existing as _existing
@@ -77,7 +76,7 @@ ADD_CHUNK = 256
 # A task folder without task.json (or a .tmp-/.trash- folder) this old is left over from a crash.
 STALE_SECONDS = 600
 SETTINGS = {"embedder", "classifier", "classifier_params", "text_weight", "reject_below",
-            "reject_below_zero_shot", "flip", "temperature", "names_as_text", "crop_search"}
+            "reject_below_zero_shot", "flip", "temperature", "names_as_text"}
 
 
 def default_root() -> Path:
@@ -92,7 +91,7 @@ def embedder_loads(spec: str) -> None:
         check_embedder(spec)
 
 
-class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: disable=too-many-public-methods,too-many-instance-attributes  # the whole editing API of a task
+class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many-public-methods,too-many-instance-attributes  # the whole editing API of a task
     """A task folder: its config plus example images. Every mutation is saved immediately.
 
     Mutations are serialised across threads and processes, and start from the latest
