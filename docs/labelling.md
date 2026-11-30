@@ -18,6 +18,14 @@ A class deleted from the page you are on is not made again by a result or sugges
 
 Press `?` for the keyboard shortcuts. Number keys 1 to 9 move the selected examples to that class, Ctrl+Z undoes and Ctrl+Shift+Z redoes. Large drops upload in batches with a progress bar and a Cancel button.
 
+## Highlighting what tells a class
+
+When an image shows more than its class, say a cup on a cluttered desk, you can highlight the part that matters. Open the example on the Examples tab and drag a box over that part; "Clear highlight" removes it, and undo works as for any change. The example is then learnt from the box alone, and its thumbnail is marked "highlight". From the CLI, `fewshot example region TASK ID LEFT TOP RIGHT BOTTOM` sets a box, each edge a share (0 to 1) of the image's width or height from its top left corner, and `--clear` removes it; `fewshot example ls` shows a box as `@left,top,right,bottom`.
+
+Images to predict are still seen whole, so they need no highlighting. Once a task has a highlighted example, each image to predict is also looked at as 9 crops, so a small object in a busy scene can match its highlighted examples; see [crop search](models.md#crop-search).
+
+In an audio task the viewer shows each clip as a spectrogram above its player: time runs left to right over the whole clip, and pitch bottom to top. Drag across it to highlight the stretch with the sound that tells the class, say one bark in a clip of street noise. Only the stretch's start and end count.
+
 ## The inbox
 
 Each task has an inbox for files you haven't labelled yet. The model suggests a class for each one, and you choose the order:

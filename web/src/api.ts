@@ -150,6 +150,9 @@ export const api = {
   tagMany: (n: string, ids: string[], add_tags: string[], remove_tags: string[] = []) =>
     req<TaskDetail>("PATCH", `${t(n)}/examples`, { ids, add_tags, remove_tags }),
   deleteExample: (n: string, id: string) => req<TaskDetail>("DELETE", ex(n, id)),
+  /** Learn example ``id`` from ``region`` ([left, top, right, bottom], shares of the image), or with null from all of it. */
+  setRegion: (n: string, id: string, region: number[] | null) =>
+    region ? req<TaskDetail>("PUT", `${ex(n, id)}/region`, { region }) : req<TaskDetail>("DELETE", `${ex(n, id)}/region`),
   relabelMany: (n: string, ids: string[], label: string) => req<TaskDetail>("PATCH", `${t(n)}/examples`, { ids, label }),
   deleteExamples: (n: string, ids: string[]) => req<TaskDetail>("POST", `${t(n)}/examples/delete`, { ids }),
   predict: (n: string, fs: File[], signal?: AbortSignal) =>
@@ -190,4 +193,6 @@ export const api = {
   /** An example's image; with ``size``, a JPEG scaled down to fit in that many pixels. */
   imageUrl: (n: string, id: string, size?: number) =>
     `${ex(n, id)}/image` + (size ? `?size=${String(size)}` : ""),
+  /** A PNG spectrogram of audio example ``id``: time left to right over the whole clip. */
+  spectrogramUrl: (n: string, id: string) => `${ex(n, id)}/spectrogram`,
 };

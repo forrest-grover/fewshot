@@ -4,6 +4,7 @@ import type { TaskDetail, TaskSettings } from "./api";
 export interface SettingsForm {
   embedder: string; classifier: string; params: Record<string, string>; textWeight: number;
   reject: string; rejectZero: string; temperature: string; flip: boolean; names: boolean;
+  cropSearch: TaskDetail["crop_search"];
 }
 /** Fields the user changed and hasn't saved. Fields not in here show the saved task, so a change
  * made elsewhere (the CLI, another tab, undo) shows up without losing what is being typed. */
@@ -22,6 +23,7 @@ export function formOf(task: TaskDetail): SettingsForm {
     embedder: task.embedder, classifier: task.classifier, params: paramTexts(task.classifier_params),
     textWeight: task.text_weight, reject: optional(task.reject_below), rejectZero: optional(task.reject_below_zero_shot),
     temperature: optional(task.temperature), flip: task.flip, names: task.names_as_text,
+    cropSearch: task.crop_search,
   };
 }
 
@@ -77,6 +79,7 @@ export function settingsPatch(task: TaskDetail, form: SettingsForm): { patch: Ta
 
   if (form.flip !== task.flip) patch.flip = form.flip;
   if (form.names !== task.names_as_text) patch.names_as_text = form.names;
+  if (form.cropSearch !== task.crop_search) patch.crop_search = form.cropSearch;
   return { patch, problems };
 }
 

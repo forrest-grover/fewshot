@@ -12,6 +12,7 @@ fewshot class describe pets "a photo of a {}, a type of pet"
 fewshot eval pets --apply-class-thresholds    # cross-validate, then set per-class thresholds
 fewshot predict pets new/ --jsonl             # also --json, --csv, --top, --evidence
 fewshot config pets --classifier knn --param k=3 --reject-below 0.7
+fewshot example region pets 3f2a9c01 0.2 0.1 0.8 0.9   # learn that example from this box
 fewshot undo pets                             # and fewshot redo pets
 ```
 

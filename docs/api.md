@@ -10,7 +10,7 @@ In this table, `...` stands for `/api/tasks/{name}`.
 | --- | --- |
 | tasks | `GET/POST /api/tasks`; `GET/PATCH/DELETE /api/tasks/{name}`; `POST .../rename`, `.../duplicate`, `.../undo`, `.../redo`; `GET .../export` (zip); `POST /api/tasks/import` |
 | classes | `POST .../classes`; `PATCH/DELETE .../classes/{label}`; `POST .../describe`; `PUT .../class-thresholds` |
-| examples | `GET .../examples?offset=&limit=&label=&tag=`; `POST .../examples` (multipart); `POST .../examples/urls`; `PATCH/DELETE .../examples/{id}`; `PATCH .../examples`; `POST .../examples/delete`; `GET .../examples/{id}/image?size=` |
+| examples | `GET .../examples?offset=&limit=&label=&tag=`; `POST .../examples` (multipart); `POST .../examples/urls`; `PATCH/DELETE .../examples/{id}`; `PATCH .../examples`; `POST .../examples/delete`; `GET .../examples/{id}/image?size=`; `PUT/DELETE .../examples/{id}/region` (highlight); `GET .../examples/{id}/spectrogram` (audio, PNG) |
 | inbox | `POST .../inbox`, `POST .../inbox/urls`; `GET .../inbox?sort=uncertain\|confident\|novel\|added`; `POST .../inbox/accept`, `.../inbox/accept-confident`, `.../inbox/dismiss` |
 | predict | `POST .../predict` (`?top_k=`, `?evidence=`, `?revision=`), `POST .../predict/urls`; `GET .../duplicates` |
 | evaluate | `POST .../evaluate/jobs?folds=`, `POST .../compare/jobs`; `GET .../jobs`; `GET .../evaluation` (the last report); `POST .../evaluate` (waits for the report) |

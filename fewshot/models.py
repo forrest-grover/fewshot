@@ -9,7 +9,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
@@ -26,6 +26,22 @@ log = logging.getLogger(__name__)
 # written by us, and following it could read or delete files outside the task.
 EXAMPLE_FILE_RE = re.compile(r"^images/[0-9a-f]{16}(?:[0-9a-f]{16})?\.[a-z0-9]{1,10}$")
 MAX_NOTE = 2000
+MIN_REGION = 0.02  # a highlighted region's least width and height, as a share of the image's
+Region = tuple[float, float, float, float]  # (left, top, right, bottom), each a share of the image's size
+
+
+def check_region(v: Region) -> Region:
+    """``v`` if it is a box inside the image (0 to 1) at least ``MIN_REGION`` wide and tall; else
+    ``ValueError``. Rounded to 4 places, which is under a pixel at 10,000 pixels across."""
+    x0, y0, x1, y1 = (round(float(c), 4) for c in v)
+    if not all(0 <= c <= 1 for c in (x0, y0, x1, y1)):
+        raise ValueError(f"region coordinates must be between 0 and 1, got {list(v)}")
+    if x1 - x0 < MIN_REGION or y1 - y0 < MIN_REGION:
+        raise ValueError(f"region must be [left, top, right, bottom] with right > left and bottom > top, "
+                         f"at least {MIN_REGION} of the image apart, got {list(v)}")
+    return x0, y0, x1, y1
+
+
 def _copy_config(cfg: TaskConfig) -> TaskConfig:
     """A copy of ``cfg`` that edits can't reach back through. Classes and examples are immutable,
     so new lists of the same objects are enough; only the params dict is copied. This is far
@@ -122,6 +138,13 @@ class Example(ImageRef):
     label: str
     tags: tuple[str, ...] = ()
     note: str = ""
+    # The part of the image that tells its class (see ``Pipeline.example_embeddings``), or None for all of it.
+    region: Region | None = None
+
+    @field_validator("region")
+    @classmethod
+    def _inside_image(cls, v: Region | None) -> Region | None:
+        return None if v is None else check_region(v)
 
     @field_validator("tags")
     @classmethod
@@ -149,6 +172,11 @@ class TaskConfig(BaseModel):
     # far lower (about 0.2-0.35 for CLIP) than image-to-image ones; None never rejects them.
     reject_below_zero_shot: float | None = None
     flip: bool = False  # average each image's embedding with its mirror image's (test-time augmentation)
+    # Whether an image to predict is also embedded as crops (see ``pipeline.IMAGE_VIEWS``), and
+    # how they are scored (see ``Classifier.predict_views``): "combined" adds each class's best
+    # view to the whole image's score, "best" takes the best view alone; "auto" is "combined" when
+    # some example has a highlighted region, else "off".
+    crop_search: Literal["auto", "off", "combined", "best"] = "auto"
     # With a text-capable embedder, a class with examples but no description uses "a photo of a
     # <name>." as its text, unless the names don't match the examples (see Pipeline.class_data).
     names_as_text: bool = True

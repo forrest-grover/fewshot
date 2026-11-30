@@ -23,9 +23,8 @@ Several processes (say ``fewshot serve`` and the CLI) can share a workspace. Eac
 holds an exclusive lock on ``<task>/.lock`` (and ``fsutil.workspace_lock`` shared, which
 ``cache.prune_unused`` takes exclusively to hold every task still), re-reads ``task.json`` if
 another process changed it, and replaces the file atomically, so no process overwrites another's
-changes. Reads pick up other
-processes' changes on the next ``Workspace.get``. The file lock needs ``fcntl`` (Linux, macOS);
-elsewhere only threads within one process are serialised.
+changes. Reads pick up other processes' changes on the next ``Workspace.get``. The file lock needs
+``fcntl`` (Linux, macOS); elsewhere only threads within one process are serialised.
 """
 
 from __future__ import annotations
@@ -65,6 +64,7 @@ from .images import image_id
 from .inbox import TaskInbox, chunked, listed, plural
 from .media import media_ext
 from .models import MAX_NOTE, ClassDef, Example, TaskConfig, _copy_config, _now, _read_config
+from .regions import TaskRegions
 from .settings import THRESHOLDS, check_media_switch, check_settings, for_new_embedder, for_new_scoring
 from .text import check_class_name, check_description, check_tag, check_template, closest, fill_template, prompts
 
@@ -78,7 +78,7 @@ ADD_CHUNK = 256
 # A task folder without task.json (or a .tmp-/.trash- folder) this old is left over from a crash.
 STALE_SECONDS = 600
 SETTINGS = {"embedder", "classifier", "classifier_params", "text_weight", "reject_below",
-            "reject_below_zero_shot", "flip", "temperature", "names_as_text"}
+            "reject_below_zero_shot", "flip", "temperature", "names_as_text", "crop_search"}
 
 
 def default_root() -> Path:
@@ -113,7 +113,7 @@ def _check_item(data: bytes, label: str, source: str, media: str) -> _NewImage |
     return _NewImage(data, image_id(data), ext, label, source)
 
 
-class Task(TaskEvaluations, TaskHistory, TaskInbox):  # pylint: disable=too-many-public-methods,too-many-instance-attributes  # the whole editing API of a task
+class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: disable=too-many-public-methods,too-many-instance-attributes  # the whole editing API of a task
     """A task folder: its config plus example images. Every mutation is saved immediately.
 
     Mutations are serialised across threads and processes, and start from the latest

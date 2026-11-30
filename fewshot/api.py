@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import mimetypes
 import os
 import tempfile
 import threading
@@ -35,6 +34,7 @@ from starlette.types import ASGIApp
 
 from . import __version__, errors, services
 from .access import OPEN_PATHS, SESSION_COOKIE, TOO_MANY_TOKENS, check_token, client_address, guard
+from .api_media import router as media_router
 from .archive import export_task as write_export
 from .archive import import_task as read_export
 from .auth import SESSION_DAYS
@@ -46,7 +46,6 @@ from .embedders import (
 from .errors import ApiProblem, from_error, problem_body, refusals
 from .evaluations import following
 from .guard import LimitBody, Stamp, body_limit
-from .images import thumbnail
 from .jobs import Job, TooManyJobs
 from .models import check_evaluable
 from .responses import ERRORS, PRECONDITION, UI_HEADERS, UPLOAD, json_response
@@ -162,6 +161,7 @@ def create_app(settings: ServerSettings | None = None, workspace: Workspace | No
                generate_unique_id_function=lambda route: route.name)
     app.state.server = server
     app.include_router(router)
+    app.include_router(media_router)
     app.middleware("http")(guard)
     errors.install(app)
     amend_openapi(app)
@@ -621,50 +621,6 @@ def delete_examples(srv: Srv, name: str, body: ExampleIds) -> Response:
     with refusals():
         t.delete_examples(body.ids)
     return task_json(t)
-
-
-# Image ids are content hashes, so an image never changes; "private": kept by the browser only, not by
-# shared caches (it may need the token). Other /api responses get "no-store" (see guard.Stamp).
-CACHE_FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}
-IMAGE_HEADERS = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"}
-
-
-def _image(srv: Server, name: str, eid: str, size: int | None) -> FileResponse | Response:
-    with refusals():
-        path = srv.task(name).image_path(eid)
-    audio = AUDIO_TYPES.get(path.suffix.lower())
-    if size is None or audio:  # audio has no thumbnail: the file itself
-        # Only ever served as an image or audio (never e.g. HTML from a crafted import), and never sniffed.
-        kind = mimetypes.guess_type(path.name)[0] or ""
-        safe = audio or (kind if kind.startswith("image/") and kind != "image/svg+xml" else "application/octet-stream")
-        return FileResponse(path, media_type=safe, headers={**CACHE_FOREVER, **IMAGE_HEADERS})
-    try:
-        data = thumbnail(path.read_bytes(), size)
-    except FileNotFoundError as e:  # deleted between the lookup and the read
-        raise ApiProblem(404, errors.EXAMPLE_NOT_FOUND, f"No example {eid!r}", example_id=eid) from e
-    except ValueError as e:
-        raise from_error(e) from e
-    return Response(data, media_type="image/jpeg", headers={**CACHE_FOREVER, **IMAGE_HEADERS})
-
-
-IMAGE_BYTES = {"schema": {"type": "string", "format": "binary"}}
-# How each audio extension a task stores is served (an audio-only WebM is not video/webm).
-AUDIO_TYPES = {".wav": "audio/wav", ".flac": "audio/flac", ".mp3": "audio/mpeg", ".ogg": "audio/ogg",
-               ".aac": "audio/aac", ".m4a": "audio/mp4", ".webm": "audio/webm", ".aiff": "audio/aiff"}
-
-
-@router.get("/api/tasks/{name}/examples/{eid}/image", response_model=None, response_class=Response, tags=["examples"],
-            summary="Get an example's image or thumbnail, or its audio file", responses={200: {
-                "description": "The image file as stored (image/*, or application/octet-stream for a type not "
-                               "served as an image), or with size a JPEG thumbnail; for an audio task the audio "
-                               "file as stored (audio/*), with or without size",
-                "content": {"image/*": IMAGE_BYTES, "audio/*": IMAGE_BYTES,
-                            "application/octet-stream": IMAGE_BYTES}}})
-async def example_image(srv: Srv, name: str, eid: str,
-                        size: int | None = Query(None, ge=16, le=2048)) -> FileResponse | Response:
-    """Serve an example's image file, or with ``size`` a JPEG scaled down to fit in that many pixels;
-    an audio example's file either way."""
-    return await srv.run(_image, srv, name, eid, size)
 
 
 # ---- inbox --------------------------------------------------------------

@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from .pipeline import Pipeline
 
 MAX_DOWNLOAD = 50 * 1024 * 1024  # largest image fetched from a URL
+CropSearch = Literal["auto", "off", "combined", "best"]  # TaskConfig.crop_search
 ClassifierName = Literal["gda", "knn", "logreg", "prototype"]  # classifiers.CLASSIFIERS (a test keeps them equal)
 CLASSIFIER_LIST = " | ".join(get_args(ClassifierName))
 InboxSort = Literal["uncertain", "confident", "novel", "added"]  # Pipeline.inbox_suggestions's orders

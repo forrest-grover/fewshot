@@ -69,6 +69,7 @@ class ClassData:
     # of the classes with images are their text if they pass ``names_match`` (see ``with_names``).
     names: dict[int, Vectors] = field(default_factory=dict)
     use_names: bool = False
+    Q: Vectors | None = None  # the examples as cross-validation predicts them, if not X (see Pipeline.class_data)
 
     @property
     def dim(self) -> int:

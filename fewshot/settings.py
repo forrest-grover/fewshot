@@ -32,7 +32,7 @@ def for_new_embedder(cfg: TaskConfig, keep: Collection[str] = ()) -> list[str]:
 
 
 # Settings that change a task's confidences, so a temperature fitted under the old ones is stale.
-SCORING = ("classifier", "classifier_params", "text_weight", "names_as_text")
+SCORING = ("classifier", "classifier_params", "text_weight", "names_as_text", "crop_search")
 
 
 def for_new_scoring(cfg: TaskConfig, new: TaskConfig, keep: Collection[str] = ()) -> list[str]:

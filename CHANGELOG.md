@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Highlighted regions and crop search
+
+- **Added:** An example can be highlighted: a box over the part of its image that tells its class, or for audio a stretch of the clip. The example is then learnt from that part alone, while images to predict are still seen whole. Draw it in the example viewer on the Examples tab (audio examples show a spectrogram to drag across), or use `fewshot example region TASK ID LEFT TOP RIGHT BOTTOM` (`--clear` removes it) or `PUT`/`DELETE .../examples/{id}/region`. `fewshot example ls` shows a box as `@left,top,right,bottom`, examples carry `region` in the API, and undo covers it.
+- **Added:** Crop search, the task setting `crop_search` (`fewshot config --crop-search`, Settings in the web UI): `auto` (the default), `combined`, `best` or `off`. With it, each image to predict is also embedded as a 3 by 3 grid of half-size crops (a clip as 3 half-length windows) and each class takes its best crop, alone (`best`) or added to the whole image's score (`combined`). `auto` is `combined` when the task has a highlighted example, else `off`, so tasks without highlights predict as before. Evaluation scores held-out examples the same way, and whole rather than as their highlighted part. `fewshot cache prune` keeps the crops' vectors of tasks that use them.
+- **Added:** `GET .../examples/{id}/spectrogram`: a PNG of an audio example, time left to right over the whole clip as it is embedded.
+
 ### Documentation
 
 - The README is a short front page: install, a worked Quickstart, one example per interface and the model presets. Reference material moved to `docs/`: the CLI, labelling and the web UI, the Python library and client, the REST API (routes, errors and the status policy, concurrent edits, the compatibility policy), models and classifiers with the benchmark protocol, audio, deploying, the workspace, and development with dependency pinning. Earlier entries that cite README sections refer to these pages. The docs give no accuracy or speed figures; `fewshot bench` and `fewshot compare` measure them on your own data.

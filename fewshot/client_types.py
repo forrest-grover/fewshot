@@ -71,6 +71,7 @@ class Example(TypedDict):
     added: str
     tags: list[str]
     note: str
+    region: list[float] | None  # [left, top, right, bottom] the example is learnt from; None: the whole image
 
 
 class InboxItem(TypedDict):
@@ -96,6 +97,7 @@ class TaskDetail(TypedDict):
     reject_below: float | None
     reject_below_zero_shot: float | None
     flip: bool
+    crop_search: str  # "auto", "off", "combined" or "best"
     names_as_text: bool
     temperature: float | None
     revision: int

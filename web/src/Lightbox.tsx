@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { topModal, useFocusTrap } from "./keys";
 
 export interface LightboxItem {
@@ -6,6 +6,8 @@ export interface LightboxItem {
   title: string;
   audio?: boolean; // played, not shown
   details?: string[]; // lines under the title: source, date, tags, note...
+  region?: number[] | null; // the highlighted part, [left, top, right, bottom] as shares of the image
+  picture?: string; // for audio, a spectrogram to show (and highlight a stretch on) above the player
 }
 
 interface Props {
@@ -16,11 +18,13 @@ interface Props {
   /** Extra keys while open, e.g. 1-9 to relabel; return true if handled. */
   onKey?: (e: KeyboardEvent, index: number) => boolean;
   footer?: React.ReactNode;
+  /** Given, a drag on the image highlights the part it covers (see ``RegionImage``). */
+  onRegion?: (region: number[], index: number) => void;
 }
 
 /** A full-size image viewer (or player, for audio): ←/→ step through ``items``, Space plays or
  * pauses audio, Esc closes. */
-export default function Lightbox({ items, index, onIndex, onClose, onKey, footer }: Props) {
+export default function Lightbox({ items, index, onIndex, onClose, onKey, footer, onRegion }: Props) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const player = useRef<HTMLAudioElement>(null);
@@ -73,13 +77,78 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
           <button className="ghost small" aria-label="Next" disabled={index === items.length - 1} onClick={() => { onIndex(index + 1); }}>→</button>
           <button className="ghost small" aria-label="Close" onClick={onClose}>×</button>
         </div>
+        {item.audio && item.picture && (onRegion
+          ? <RegionImage key={item.picture} src={item.picture} alt={`Spectrogram of ${item.title}`} region={item.region ?? null}
+            onRegion={(r) => { onRegion(r, index); }} timeOnly />
+          : <img className="lightbox-img spectrogram" src={item.picture} alt={`Spectrogram of ${item.title}`} />)}
         {item.audio
           ? <audio ref={player} key={item.url} className="lightbox-audio" src={item.url} controls autoPlay aria-label={item.title} />
-          : <img className="lightbox-img" src={item.url} alt={item.title} />}
+          : onRegion
+            ? <RegionImage key={item.url} src={item.url} alt={item.title} region={item.region ?? null}
+              onRegion={(r) => { onRegion(r, index); }} />
+            : <img className="lightbox-img" src={item.url} alt={item.title} />}
         {item.details && item.details.length > 0 && (
           <div className="muted lightbox-details">{item.details.map((d, i) => <div key={i}>{d}</div>)}</div>
         )}
         {footer}
+      </div>
+    </div>
+  );
+}
+
+/** Least width and height of a highlight, as a share of the image's (the server's MIN_REGION). */
+const MIN_REGION = 0.02;
+const clamp = (v: number) => Math.min(1, Math.max(0, v));
+
+/** ``[left, top, right, bottom]`` of the box between two corners, each 0 to 1. */
+function boxOf(a: [number, number], b: [number, number]): number[] {
+  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+}
+
+/** An image on which dragging draws a box, shown over it with ``region`` (the saved one) until
+ * then; a box at least ``MIN_REGION`` across goes to ``onRegion`` when the drag ends. With
+ * ``timeOnly`` (a spectrogram) the box always spans the full height: only a stretch of time is picked. */
+function RegionImage({ src, alt, region, onRegion, timeOnly = false }: {
+  src: string; alt: string; region: number[] | null; onRegion: (r: number[]) => void; timeOnly?: boolean;
+}) {
+  const [drag, setDrag] = useState<{ from: [number, number]; to: [number, number] } | null>(null);
+  const at = (e: React.PointerEvent<HTMLDivElement>): [number, number] => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return [clamp((e.clientX - r.left) / (r.width || 1)), clamp((e.clientY - r.top) / (r.height || 1))];
+  };
+  const boxOf2 = (a: [number, number], b: [number, number]) => {
+    const box = boxOf(a, b);
+    return timeOnly ? [box[0], 0, box[2], 1] : box;
+  };
+  const shown = drag ? boxOf2(drag.from, drag.to) : region;
+  return (
+    <div className="region-stage">
+      <div
+        className={timeOnly ? "region-frame wide" : "region-frame"}
+        data-testid="region-frame"
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const p = at(e);
+          setDrag({ from: p, to: p });
+        }}
+        onPointerMove={(e) => { if (drag) setDrag({ ...drag, to: at(e) }); }}
+        onPointerUp={(e) => {
+          if (!drag) return;
+          const box = boxOf2(drag.from, at(e));
+          setDrag(null);
+          if (box[2] - box[0] >= MIN_REGION && box[3] - box[1] >= MIN_REGION) onRegion(box);
+        }}
+        onPointerCancel={() => { setDrag(null); }}
+      >
+        <img className={timeOnly ? "spectrogram" : "lightbox-img region-img"} src={src} alt={alt} draggable={false} />
+        {shown && (
+          <div className="region-box" data-testid="region-box" style={{
+            left: `${String(shown[0] * 100)}%`, top: `${String(shown[1] * 100)}%`,
+            width: `${String((shown[2] - shown[0]) * 100)}%`, height: `${String((shown[3] - shown[1]) * 100)}%`,
+          }} />
+        )}
       </div>
     </div>
   );

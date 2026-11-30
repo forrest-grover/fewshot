@@ -40,7 +40,7 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
   }
   const form: SettingsForm = { ...formOf(task), ...edits };
   const edit = (e: Edits) => { setEdits((old) => ({ ...old, ...e })); };
-  const { embedder, classifier, params, textWeight, reject, rejectZero, flip, names, temperature } = form;
+  const { embedder, classifier, params, textWeight, reject, rejectZero, flip, names, temperature, cropSearch } = form;
 
   // A task holding files keeps to embedders of their kind (the server refuses the other kind).
   const held = task.examples.length > 0 || task.inbox_count > 0;
@@ -135,6 +135,19 @@ export default function Settings({ task, models, setTask, run, onDeleted, onRena
         <span>Confidence temperature</span>
         <input type="text" inputMode="decimal" value={temperature} placeholder="none (1)" onChange={(e) => { edit({ temperature: e.target.value }); }} />
         <small className="muted">Rescales confidence without changing predictions. Evaluate suggests a value.</small>
+      </label>
+
+      <label>
+        <span>{audio ? "Window search" : "Crop search"}</span>
+        <select value={cropSearch} onChange={(e) => { edit({ cropSearch: e.target.value as typeof cropSearch }); }}>
+          <option value="auto">Auto: combined when an example is highlighted, else off</option>
+          <option value="combined">Combined: whole {audio ? "clip" : "image"} plus best {audio ? "window" : "crop"}</option>
+          <option value="best">Best {audio ? "window" : "crop"} only</option>
+          <option value="off">Off</option>
+        </select>
+        <small className="muted">{audio
+          ? "Also hears each clip to predict as 3 half-length windows, so a short sound in a long clip matches its highlighted examples. Predicting takes about 4 times as long."
+          : "Also looks at each image to predict as 9 half-size crops, so a small object in a busy scene matches its highlighted examples. Predicting takes about 9 times as long. Best crop only does better in cluttered scenes and worse where the object fills the image."}</small>
       </label>
 
       {!audio && (
