@@ -41,6 +41,9 @@ PACKET_SLACK = 1024
 # Mono samples at an embedder's ``sample_rate``: FFmpeg's downmix of a file's channels, which can
 # exceed [-1, 1] even where no channel does (stereo is mixed as (L + R) / sqrt(2), for one).
 Samples = npt.NDArray[np.float32]
+# Decoded samples are clipped to this: a float WAV can hold any value, and one of 1e30 overflows a
+# model's spectrogram to infinity. Sound is within [-1, 1], a downmix of loud channels a little past.
+MAX_AMPLITUDE = 16.0
 
 # The extension stored for each container PyAV reads (its ``format.name``); others are refused.
 _EXTS = {"wav": "wav", "flac": "flac", "mp3": "mp3", "ogg": "ogg", "aac": "aac", "aiff": "aiff",
@@ -58,7 +61,8 @@ def _av() -> Any:
 
 def decode_audio(source: bytes | Path, rate: int, max_seconds: float = MAX_SECONDS) -> Samples:
     """The first ``max_seconds`` of an audio file as mono float32 samples at ``rate`` Hz; raises
-    ``ValueError`` if it isn't a readable audio file or holds no sound at all.
+    ``ValueError`` if it isn't a readable audio file, holds no sound at all or has samples that
+    aren't finite numbers. Samples are clipped to ``MAX_AMPLITUDE``.
 
     A packet FFmpeg can't decode (a damaged frame, or the tag at the start of a second MP3 joined
     to the first) is skipped, as players do; the file is refused if more than ``MAX_BAD_SHARE``
@@ -81,7 +85,9 @@ def decode_audio(source: bytes | Path, rate: int, max_seconds: float = MAX_SECON
         raise ValueError(f"Not a readable audio file: {e or type(e).__name__}") from e
     if samples.size == 0:
         raise ValueError("Not a readable audio file: it holds no sound")
-    return samples
+    if not np.isfinite(samples).all():  # a float WAV can hold NaN or infinity, which no model can embed
+        raise ValueError("Not a readable audio file: some of its samples are NaN or infinite")
+    return np.clip(samples, -MAX_AMPLITUDE, MAX_AMPLITUDE, out=samples)
 
 
 def _decode(av: Any, demuxed: Any, rate: int, limit: int) -> Samples:  # pylint: disable=too-many-locals

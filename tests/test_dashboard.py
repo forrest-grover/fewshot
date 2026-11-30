@@ -224,3 +224,34 @@ def test_cli(tmp_path):
     assert "* evaluated on an older revision; re-run `fewshot eval TASK`" in r.stderr
     assert run("copy", "t", "u", "--no-examples").output.strip() == "Copied t to u (0 examples)"
     assert run("copy", "t", "u").exit_code == 1
+
+
+def test_a_slow_evaluation_of_an_older_revision_doesnt_replace_a_newer_one(ws):
+    """An evaluation (or comparison) that finishes after one of a later revision joins the history
+    in revision order but leaves the later one as the last; one of the same revision replaces it."""
+    t = _task(ws)
+    t.record_evaluation({"revision": 8, "accuracy": 0.8})
+    t.record_evaluation({"revision": 7, "accuracy": 0.7})
+    assert (t.last_evaluation()["revision"], t.evaluation_report()["accuracy"]) == (8, 0.8)
+    assert [h["revision"] for h in t.evaluation_history()] == [7, 8]
+    t.record_evaluation({"revision": 8, "accuracy": 0.9})
+    assert t.evaluation_report()["accuracy"] == 0.9
+    assert [h["accuracy"] for h in t.evaluation_history()] == [0.7, 0.8, 0.9]
+    t.record_comparison({"revision": 8, "best": "new"})
+    t.record_comparison({"revision": 7, "best": "old"})
+    assert t.last_comparison()["best"] == "new"
+    t.record_comparison({"revision": True, "best": "odd"})  # no revision: not in place of one
+    assert t.last_comparison()["best"] == "new"
+
+
+def test_a_rename_keeps_the_evaluation_current(ws):
+    """Renaming a task changes nothing evaluation measures: its evaluation and comparison move to
+    the new revision instead of showing as out of date."""
+    t = _task(ws)
+    rev = t.config.revision
+    t.record_evaluation({"revision": rev, "accuracy": 1.0})
+    t.record_comparison({"revision": rev, "best": "fake:color"})
+    t = ws.rename("t", "u")
+    assert t.config.revision == rev + 1
+    assert (t.last_evaluation()["revision"], t.last_comparison()["revision"]) == (rev + 1, rev + 1)
+    assert t.evaluation_history()[-1]["revision"] == rev + 1

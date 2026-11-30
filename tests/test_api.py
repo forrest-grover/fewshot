@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -186,6 +187,36 @@ def test_update_task_settings(client, task, monkeypatch, request):
     assert client.patch("/api/tasks/missing", json={}).status_code == 404
 
 
+def test_a_task_deleted_while_its_detail_is_read_is_404(client, tmp_path, monkeypatch):
+    """A task deleted between the request's lookup and the reading of its detail is a 404
+    TASK_NOT_FOUND, not a 500."""
+    assert client.post("/api/tasks", json={"name": "t", "embedder": "fake:color"}).status_code == 201
+    found = client.srv.task
+
+    def racing(name):
+        t = found(name)
+        Workspace(tmp_path / "ws").delete(name)  # by another process, just now
+        return t
+
+    monkeypatch.setattr(client.srv, "task", racing)
+    r = client.get("/api/tasks/t")
+    assert (r.status_code, r.json()["code"]) == (404, "TASK_NOT_FOUND")
+
+
+def test_a_task_whose_lock_cant_be_opened_is_read_without_it(client, tmp_path, caplog):
+    """A task whose lock file this user may not open (another user's, in a shared workspace) is
+    read without the lock, with a warning, rather than failing."""
+    assert client.post("/api/tasks", json={"name": "t", "embedder": "fake:color"}).status_code == 201
+    lock = tmp_path / "ws" / "tasks" / "t" / ".lock"
+    lock.chmod(0)
+    try:
+        r = client.get("/api/tasks/t")
+    finally:
+        lock.chmod(0o644)
+    assert (r.status_code, r.json()["name"]) == (200, "t")
+    assert "read without its lock" in caplog.text
+
+
 def test_delete_missing_task(client):
     """Deleting an unknown task is 404."""
     assert client.delete("/api/tasks/missing").status_code == 404
@@ -363,6 +394,26 @@ def test_image_thumbnails(client, task, tmp_path):
     assert bad.json()["detail"].startswith("Not a readable image")
     path.unlink()
     assert client.get(url, params={"size": 120}).status_code == 404
+    path.mkdir()  # a file that can't be read (here a folder) is a 400, as a damaged one is, not a 500
+    r = client.get(url, params={"size": 120})
+    assert (r.status_code, r.json()["detail"]) == (400, f"Example {eid!r}'s file can't be read: Is a directory")
+
+
+def test_an_mpo_image_stored_by_earlier_versions_is_served_as_a_jpeg(client, task, tmp_path):
+    """Earlier versions stored a camera's JPEG holding more pictures (MPO) as .mpo: it is served
+    as the JPEG it is, which browsers show, not as application/octet-stream."""
+    t = tmp_path / "ws" / "tasks" / task
+    cfg = json.loads((t / "task.json").read_text())
+    ex = cfg["examples"][0]
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), RED).save(buf, "MPO", save_all=True, append_images=[Image.new("RGB", (8, 8), RED)])
+    (t / ex["file"]).unlink()
+    ex["file"] = ex["file"].rsplit(".", 1)[0] + ".mpo"
+    (t / ex["file"]).write_bytes(buf.getvalue())
+    (t / "task.json").write_text(json.dumps(cfg))
+    r = client.get(f"/api/tasks/{task}/examples/{ex['id']}/image")
+    assert (r.status_code, r.headers["content-type"], r.content) == (200, "image/jpeg", buf.getvalue())
+    assert client.get(f"/api/tasks/{task}/examples/{ex['id']}/image", params={"size": 32}).status_code == 200
 
 
 def test_spectrogram_of_a_deleted_audio_file_is_404(client, tmp_path):
@@ -374,6 +425,9 @@ def test_spectrogram_of_a_deleted_audio_file_is_404(client, tmp_path):
     (tmp_path / "ws" / "tasks" / "s" / added["file"]).unlink()
     r = client.get(f"/api/tasks/s/examples/{added['id']}/spectrogram")
     assert (r.status_code, r.json()["code"], r.json()["example_id"]) == (404, "EXAMPLE_NOT_FOUND", added["id"])
+    (tmp_path / "ws" / "tasks" / "s" / added["file"]).mkdir()  # can't be read: 400, not 500
+    r = client.get(f"/api/tasks/s/examples/{added['id']}/spectrogram")
+    assert (r.status_code, r.json()["detail"]) == (400, f"Example {added['id']!r}'s file can't be read: Is a directory")
 
 
 def test_relabel_to_new_class(client, task):

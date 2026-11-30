@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .images import image_id
-from .media import MEDIA_EXTS
+from .media import MEDIA_EXTS, media_ext
 from .text import check_class_name
 
 if TYPE_CHECKING:
@@ -354,6 +354,26 @@ def _ordered(found: dict[str, _Folder], where: dict[str, dict[str, str]], rank: 
                 other = None if at is None else found[at].path / where[iid][at]
                 plan.append(copy(iid)._replace(path=f.path / name, label=label, other=other))
     return plan
+
+
+class NewImage(NamedTuple):
+    """An image (or audio file) checked and ready for ``Task.add_examples`` to store."""
+
+    data: bytes
+    id: str
+    ext: str  # file extension from the image's actual format
+    label: str
+    source: str
+
+
+def check_item(data: bytes, label: str, source: str, media: str) -> NewImage | ValueError:
+    """Validate one image (or audio file) to add, decoding it, and its label; the error instead of raising it."""
+    try:
+        label = check_class_name(label)
+        ext = media_ext(data, media)
+    except ValueError as e:
+        return e
+    return NewImage(data, image_id(data), ext, label, source)
 
 
 class DeletedMeanwhile(ValueError):

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, SIGNED_IN_EVENT, type InboxEntry, type InboxSort, type TaskDetail } from "./api";
+import { api, SIGNED_IN_EVENT, trackEdit, type InboxEntry, type InboxSort, type TaskDetail } from "./api";
 import { skipLine } from "./files";
 import { prob, SCORE_HELP, things } from "./format";
 import { fetchInbox, stillGone, type Gone } from "./inboxPages";
@@ -162,6 +162,7 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
       }
     });
     queue.current = done;
+    trackEdit(task.name, done); // queued, it is an edit an undo pressed now waits for
     return next;
   };
   const label = (labels: Record<string, string>) => save(Object.keys(labels), () => api.acceptInbox(task.name, labels));

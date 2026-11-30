@@ -12,7 +12,8 @@ from PIL import Image, ImageOps
 
 from fewshot import images, pipeline
 from fewshot.images import load_image, to_rgb
-from tests.conftest import RED, query_files
+from tests.conftest import BLUE, RED, query_files, red_blue_task
+from tests.conftest import png as png_bytes
 
 
 def _jpeg_of(size):
@@ -344,34 +345,69 @@ def test_images_are_turned_upright_without_a_copy(monkeypatch):
 EPS = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\nnewpath 0 0 moveto 10 10 lineto stroke\nshowpage\n%%EOF\n"
 
 
-@pytest.mark.parametrize("fmt", ["PCX", "TGA", "ICO", "QOI", "SGI", "DDS", "PPM", "EPS"])
-def test_only_formats_browsers_show_are_opened(fmt, tmp_path):
-    """Formats Pillow reads but that aren't behind IMAGE_EXTS (shown by browsers) are unreadable
-    images, as junk is: never stored under an extension a browser can't show, and an EPS never
-    starts Ghostscript."""
-    if fmt == "EPS":
-        data = EPS
-    else:
-        buf = io.BytesIO()
-        Image.new("RGB", (16, 16), RED).save(buf, fmt)
-        data = buf.getvalue()
+def _encoded(fmt, im=None, **kw):
+    buf = io.BytesIO()
+    (im or Image.new("RGB", (16, 16), RED)).save(buf, fmt, **kw)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["PCX", "TGA", "ICO", "QOI", "SGI", "DDS", "PPM", "JPEG2000"])
+def test_new_images_are_only_in_formats_browsers_show(fmt, tmp_path):
+    """Formats Pillow reads but that aren't behind IMAGE_EXTS (shown by browsers) aren't taken as
+    new images, as junk isn't; earlier versions took them, so a stored one is still read, with
+    the cache key it always had."""
+    data = _encoded(fmt, Image.new("RGBA", (16, 16), (*RED, 128)) if fmt in {"ICO", "TGA", "QOI"} else None)
     with pytest.raises(ValueError, match=r"^Not a readable image: unrecognised file format$"):
         images.image_ext(data)
+    assert load_image(data).size == (16, 16)
+    fmt_name = str(Image.open(io.BytesIO(data)).format).lower()
+    assert images.image_exts(data) == (fmt_name,)
+    (tmp_path / f"a.{fmt_name}").write_bytes(data)
+    with Image.open(io.BytesIO(data)) as im:  # as keys were made before formats were limited
+        key = images._changed(im)  # pylint: disable=protected-access
+    assert images.conversion_key(data) == images.conversion_key(tmp_path / f"a.{fmt_name}") == key
+    if fmt in {"ICO", "TGA", "QOI"}:
+        assert key == images.ALPHA_KEY
+
+
+def test_an_eps_is_never_opened(tmp_path, monkeypatch):
+    """An EPS, which Pillow draws by running Ghostscript, is an unreadable image whether new or
+    stored: Ghostscript never runs."""
+    from PIL import EpsImagePlugin  # pylint: disable=import-outside-toplevel
+
+    def no(*_a, **_kw):
+        raise AssertionError("Ghostscript ran")
+
+    monkeypatch.setattr(EpsImagePlugin, "Ghostscript", no)
     with pytest.raises(ValueError, match=r"^Not a readable image: unrecognised file format$"):
-        load_image(data)
-    (tmp_path / "a.png").write_bytes(data)
-    assert images.conversion_key(data) == images.conversion_key(tmp_path / "a.png") == ""
+        images.image_ext(EPS)
+    with pytest.raises(ValueError, match=r"^Not a readable image: unrecognised file format$"):
+        load_image(EPS)
+    with pytest.raises(ValueError, match=r"^Not a readable image: unrecognised file format$"):
+        images.image_exts(EPS)
+    (tmp_path / "a.eps").write_bytes(EPS)
+    assert images.conversion_key(EPS) == images.conversion_key(tmp_path / "a.eps") == ""
 
 
 def test_each_format_behind_the_extensions_is_read():
-    """Every format behind IMAGE_EXTS is read and named by an extension among them; a camera's
-    JPEG holding more pictures (MPO) is a JPEG."""
+    """Every format behind IMAGE_EXTS (AVIF included) is read and named by an extension among
+    them; a camera's JPEG holding more pictures (MPO) is a JPEG, stored as .jpg though earlier
+    versions stored it as .mpo."""
     a = Image.new("RGB", (8, 8), RED)
     for fmt in images.IMAGE_FORMATS:
-        buf = io.BytesIO()
-        a.save(buf, fmt)
-        assert "." + images.image_ext(buf.getvalue()) in images.IMAGE_EXTS
-    buf = io.BytesIO()
-    a.save(buf, "MPO", save_all=True, append_images=[a])
-    assert Image.open(io.BytesIO(buf.getvalue())).format == "MPO"
-    assert images.image_ext(buf.getvalue()) == "jpg"
+        assert "." + images.image_ext(_encoded(fmt, a)) in images.IMAGE_EXTS
+    assert images.image_ext(_encoded("AVIF", a)) == "avif"
+    data = _encoded("MPO", a, save_all=True, append_images=[a])
+    assert Image.open(io.BytesIO(data)).format == "MPO"
+    assert images.image_ext(data) == "jpg"
+    assert images.image_exts(data) == ("jpg", "mpo")
+    assert images.image_exts(_encoded("JPEG", a)) == ("jpg", "jpeg")
+
+
+def test_a_task_holding_an_image_in_a_format_no_longer_taken_still_predicts(ws):
+    """An example stored in a format earlier versions took (AVIF, ICO...) still trains the task."""
+    t = red_blue_task(ws)
+    for ex, fmt in zip(t.config.examples, ("ICO", "PPM"), strict=False):
+        (t.path / ex.file).write_bytes(_encoded(fmt, Image.new("RGB", (16, 16), RED if ex.label == "red" else BLUE)))
+    pred = pipeline.Pipeline(ws).predict(t, [png_bytes(RED, noise=5, seed=7)])[0]
+    assert pred.label == "red"

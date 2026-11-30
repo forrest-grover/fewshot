@@ -3,6 +3,7 @@ fake models), and audio files through the store, the pipeline, import/export, th
 
 import io
 import json
+import struct
 import sys
 import types
 import zipfile
@@ -69,6 +70,27 @@ def test_files_that_arent_audio_are_refused():
         decode_audio(_video_only(), 8000)
     with pytest.raises(ValueError, match="Not a readable image"):
         media_ext(wav(LOW))  # an image task: audio isn't an image
+
+
+def _float_wav(x, rate=TONE_RATE):
+    """WAV bytes of samples ``x`` as 32-bit floats, which can hold any value: NaN and infinity too."""
+    data = np.asarray(x, "<f4").tobytes()
+    return (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVE" + b"fmt "
+            + struct.pack("<IHHIIHH", 16, 3, 1, rate, rate * 4, 4, 32) + b"data" + struct.pack("<I", len(data)) + data)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_samples_that_arent_numbers_are_refused_and_huge_ones_clipped(bad):
+    """A float WAV with one NaN or infinite sample is not a readable audio file (no model can embed
+    it); finite samples far past full scale are clipped to MAX_AMPLITUDE, so no model overflows."""
+    x = tone(LOW)
+    assert np.allclose(decode_audio(_float_wav(x), TONE_RATE), x, atol=1e-6)
+    x[100] = bad
+    with pytest.raises(ValueError, match="Not a readable audio file: some of its samples are NaN or infinite"):
+        audio_ext(_float_wav(x))
+    x[100] = 1e30
+    assert decode_audio(_float_wav(x), TONE_RATE).max() == audio_module.MAX_AMPLITUDE
+    assert decode_audio(_float_wav(-x), TONE_RATE).min() == -audio_module.MAX_AMPLITUDE
 
 
 def _video_only():
@@ -583,6 +605,25 @@ def test_an_audio_task_stores_predicts_and_evaluates(ws):
     assert (pipe.predict(t, [png(RED)])[0].error or "").startswith("Not a readable audio file")
     with pytest.raises(ValueError, match="Not a readable audio file: an image"):
         pipe.embed_images("fake:tone", [(None, Image.new("RGB", (4, 4)))])
+
+
+def test_a_clip_with_nan_samples_is_refused_and_predicted_around(ws):
+    """A clip with a NaN sample isn't added as an example, and as a file to predict gets an error
+    while the rest are classified. One stored before samples were checked fails the task's fit with
+    the file's problem, as a damaged stored image does, not with the embedder returning NaN."""
+    x = tone(LOW)
+    x[100] = np.nan
+    old = tone_task(ws, "old")
+    (old.path / old.config.examples[0].file).write_bytes(_float_wav(x))  # as if stored before the check
+    pipe = Pipeline(ws)
+    with pytest.raises(ValueError, match="Not a readable audio file: some of its samples"):
+        pipe.fitted(old)
+    t = tone_task(ws)
+    bad = t.add_examples([(_float_wav(x), "low", "bad.wav")])
+    assert "some of its samples are NaN or infinite" in str(bad[0])
+    preds = pipe.predict(t, [wav(LOW, seed=9), _float_wav(x), wav(HIGH, seed=9)])
+    assert [p.label for p in preds] == ["low", None, "high"]
+    assert (preds[1].error or "").startswith("Not a readable audio file: some of its samples")
 
 
 def test_audio_names_go_to_a_text_model_as_sounds(ws, monkeypatch):

@@ -197,6 +197,53 @@ def test_an_unexpected_error_opening_the_cache_is_raised(tmp_path, monkeypatch):
         EmbeddingCache(tmp_path / "x" / "cache.sqlite")
 
 
+def test_a_cache_that_cant_be_opened_for_another_reason_is_raised(tmp_path, monkeypatch):
+    """SQLite's "unable to open" counts as unwritable only where the permissions say so: a folder
+    at the cache's path, or no file descriptors left, is raised, not taken for a read-only
+    workspace (whose cache would be empty in memory, unknown to the user)."""
+    path = tmp_path / "cache.sqlite"
+    path.mkdir()
+    with pytest.raises(sqlite3.OperationalError):
+        EmbeddingCache(path)
+    path.rmdir()
+
+    def no_fds(_self):
+        e = sqlite3.OperationalError("unable to open database file")
+        e.sqlite_errorcode = 14  # SQLITE_CANTOPEN, as when out of file descriptors
+        raise e
+
+    monkeypatch.setattr(EmbeddingCache, "_open", no_fds)
+    with pytest.raises(sqlite3.OperationalError, match="unable to open"):
+        EmbeddingCache(path)
+
+
+def test_a_cache_recovery_that_cant_reopen_tries_again_next_time(tmp_path, monkeypatch, caplog):
+    """If the new cache can't be opened after damage was moved aside (another process holds it
+    past BUSY_TIMEOUT), that write isn't cached or that lookup fails, and the next use opens it:
+    never a closed connection."""
+    path = tmp_path / "cache.sqlite"
+    cache = EmbeddingCache(path)
+    opened = EmbeddingCache._open  # pylint: disable=protected-access
+
+    def busy_once(_self):
+        monkeypatch.setattr(EmbeddingCache, "_open", opened)
+        e = sqlite3.OperationalError("database is locked")
+        e.sqlite_errorcode = 5  # SQLITE_BUSY
+        raise e
+
+    for use in ("put", "get"):
+        _break(cache, 11)
+        monkeypatch.setattr(EmbeddingCache, "_open", busy_once)
+        if use == "put":
+            cache.put_many("s", {"k": np.ones(3, np.float32)})
+            assert "is busy" in caplog.text
+        else:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                cache.get_many("s", ["k"])
+        cache.put_many("s", {"j": np.ones(3, np.float32)})
+        assert set(cache.get_many("s", ["j", "k"])) == {"j"}
+
+
 def _corrupt_middle(path):
     """Overwrite the middle of a checkpointed cache file with junk (pages the header doesn't cover)."""
     size = path.stat().st_size
@@ -241,7 +288,7 @@ class _Failing:  # pylint: disable=too-few-public-methods
 
 def _break(cache, code):
     """Make ``cache``'s queries fail with SQLite result ``code``."""
-    cache.__dict__["_conn"] = _Failing(cache.__dict__["_conn"], code)
+    cache.__dict__["_db"] = _Failing(cache.__dict__["_db"], code)
 
 
 def test_damage_found_by_a_write_moves_the_cache_aside_and_keeps_the_vectors(tmp_path):

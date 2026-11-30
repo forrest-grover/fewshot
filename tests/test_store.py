@@ -5,17 +5,27 @@ import io
 import json
 import logging
 import os
+import unicodedata
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from fewshot import embedders, fsutil, history, models, store
+from fewshot import embedders, fsutil, history, models, services, store
 from fewshot.images import image_id, load_image
 from fewshot.models import Example, TaskConfig
 from fewshot.store import Workspace
-from fewshot.text import MAX_DESCRIPTION, MAX_PROMPTS, check_class_name, check_tag, check_template, prompts
-from tests.conftest import GREEN, RED, png, red_green_task, two_each
+from fewshot.text import (
+    MAX_DESCRIPTION,
+    MAX_PROMPTS,
+    check_class_name,
+    check_tag,
+    check_template,
+    closest,
+    near_miss,
+    prompts,
+)
+from tests.conftest import BLUE, GREEN, RED, png, red_green_task, two_each
 
 pytestmark = pytest.mark.posix_fs  # also run on macOS: see .github/workflows/ci.yml
 
@@ -743,3 +753,94 @@ def test_descriptions_are_capped(ws):
     with pytest.raises(ValueError, match="prompts"):
         t.describe_classes("a {}\n" * (MAX_PROMPTS + 1))
     t.upsert_class("red", "a\n" * MAX_PROMPTS)  # at the limit is fine
+
+
+# ---- Unicode normalisation of names ----------------------------------------------------------------
+def _nfd(text):
+    return unicodedata.normalize("NFD", text)
+
+
+def _nfc(text):
+    return unicodedata.normalize("NFC", text)
+
+
+def _stored_as(t, name, new):
+    """Give class ``name`` of ``t`` the name ``new`` in task.json, as a task saved before names were
+    normalised holds a macOS folder's (decomposed) name; returns the task read again."""
+    data = json.loads((t.path / "task.json").read_text())
+    for c in data["classes"]:
+        c["name"] = new if c["name"] == name else c["name"]
+    for e in data["examples"]:
+        e["label"] = new if e["label"] == name else e["label"]
+    (t.path / "task.json").write_text(json.dumps(data))
+    return Workspace(t.path.parent.parent).get(t.name)
+
+
+def test_names_and_tags_are_normalised(ws):
+    """A decomposed name (from a macOS folder or zip) and a composed one typed are one class."""
+    assert check_class_name(_nfd(" café ")) == _nfc("café")
+    assert check_tag(_nfd("crème")) == _nfc("crème")
+    t = ws.create("t", embedder="fake:color")
+    t.add_example(png(RED, noise=10, seed=1), _nfd("café"))
+    t.add_example(png(GREEN, noise=10, seed=1), _nfc("café"))
+    assert t.class_names() == [_nfc("café")]
+    assert len(t.find_examples(label=_nfd("café"))) == 2
+
+
+def test_a_folder_import_normalises_class_names(ws, tmp_path):
+    """Classes imported from decomposed folder names are found by the composed names typed."""
+    t = ws.create("t", embedder="fake:color")
+    src = tmp_path / "imp"
+    for name, rgb in [(_nfd("café"), RED), (_nfd("Zoë"), GREEN)]:
+        (src / name).mkdir(parents=True)
+        (src / name / "1.png").write_bytes(png(rgb, noise=10, seed=1))
+    services.import_folder(t, src)
+    assert sorted(t.class_names()) == sorted([_nfc("café"), _nfc("Zoë")])
+    assert services.check_new_class(t, _nfc("Zoë")) is False
+    t.add_example(png(BLUE, noise=10, seed=4), _nfc("Zoë"))
+    assert len(t.class_names()) == 2
+
+
+def test_a_class_stored_decomposed_is_found_by_its_composed_name(ws):
+    """In a task saved before names were normalised, a composed name reaches the decomposed class
+    in every lookup instead of making a second class that looks the same."""
+    t = _stored_as(red_green_task(ws), "red", _nfd("café"))
+    old = _nfd("café")
+    t.add_example(png(RED, noise=10, seed=7), _nfc("café"))
+    assert t.class_names() == [old, "green"]
+    assert len(t.find_examples(label=_nfc("café"))) == 3
+    assert t.upsert_class(_nfc("café"), "coffee").name == old
+    t.set_class_thresholds({_nfc("café"): 0.5})
+    assert t.config.classes[0].reject_below == 0.5
+    eid = t.find_examples(label="green")[0].id
+    t.relabel(eid, _nfc("café"))
+    assert (t.example(eid).label, t.class_names()) == (old, [old, "green"])
+    item = t.add_to_inbox([(png(RED, noise=10, seed=8), "x.png")])[0]
+    t.accept({item.id: _nfc("café")})
+    assert (t.example(item.id).label, t.class_names()) == (old, [old, "green"])
+    assert services.check_new_class(t, _nfc("café")) is False
+    assert t.delete_class(_nfc("café")) == 5
+    assert t.class_names() == ["green"]
+
+
+def test_renaming_a_decomposed_class(ws):
+    """A decomposed class can be renamed to its composed name, but not to another class's."""
+    t = _stored_as(red_green_task(ws), "red", _nfd("café"))
+    t = _stored_as(t, "green", _nfd("thé"))
+    with pytest.raises(ValueError, match="already exists"):
+        t.edit_class(_nfd("café"), _nfc("thé"))
+    t.rename_class(_nfd("café"), _nfc("café"))
+    assert t.class_names() == [_nfc("café"), _nfd("thé")]
+    rev = t.config.revision
+    assert t.edit_class(_nfd("café"), _nfc("café"), description="coffee").name == _nfc("café")  # not a rename
+    assert (t.config.revision, t.undo_label()) == (rev + 1, "edit class " + _nfc("café"))
+
+
+def test_near_miss_and_closest_compare_normalised_and_case_folded():
+    """near_miss sees through normalisation and case (even for short names), and doesn't call the
+    same name a typo of itself."""
+    names = [_nfd("café"), "Straße"]
+    assert near_miss(_nfc("Café"), names) == _nfd("café")
+    assert near_miss(_nfc("café"), names) is None  # the same class (see text.existing)
+    assert near_miss("STRASSE", names) == "Straße"
+    assert closest(_nfc("CAFÉ"), names) == [_nfd("café")]

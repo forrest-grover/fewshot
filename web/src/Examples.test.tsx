@@ -219,6 +219,18 @@ describe("Examples' tag editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onSave).toHaveBeenCalledWith({ add: [], remove: ["z"] });
   });
+
+  it("for several, keeps a tag marked for removal and then added back", () => {
+    const onSave = vi.fn();
+    render(<TagEditor title="Tags" allTags={[]} tags={["x", "z"]} onSave={onSave} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove tag z" }));
+    const input = screen.getByPlaceholderText(/Enter to add/);
+    fireEvent.change(input, { target: { value: "z" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByRole("button", { name: "Keep tag z" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSave).toHaveBeenCalledWith({ add: ["z"], remove: [] });
+  });
 });
 
 describe("Examples paste", () => {

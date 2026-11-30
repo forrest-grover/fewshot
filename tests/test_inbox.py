@@ -162,7 +162,7 @@ def test_api(client, monkeypatch):
     set_settings(monkeypatch, client, allow_urls=True)
     monkeypatch.setattr(fewshot.services, "fetch_url", lambda url, *a, **k: png(BLUE, noise=10, seed=9))
     r = client.post("/api/tasks/t/inbox/urls", json={"urls": ["http://h/b.png"]})
-    assert r.json()["added"][0]["source"] == "http://h/b.png"
+    assert r.json()["added"][0]["source"] == "b.png"
 
     def broken(*_args):
         raise ValueError("Could not load embedder")

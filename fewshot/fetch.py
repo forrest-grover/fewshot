@@ -27,6 +27,14 @@ def is_url(s: str) -> bool:
     return s.lower().startswith(("http://", "https://"))
 
 
+def url_name(url: str) -> str:
+    """What to keep of ``url`` as the source of an image fetched from it: the last part of its
+    path, else its host; never its query, fragment or user info, which may hold credentials (a
+    presigned URL's signature, say)."""
+    parts = urllib.parse.urlsplit(url)
+    return parts.path.rstrip("/").rsplit("/", 1)[-1] or parts.hostname or ""
+
+
 def _resolve(host: str, port: int, timeout: float | None) -> list[Any]:
     """``socket.getaddrinfo`` for TCP, giving up (``ValueError``) after ``timeout`` seconds: the
     system resolver has no timeout of its own to set, and may wait far longer. The lookup runs in

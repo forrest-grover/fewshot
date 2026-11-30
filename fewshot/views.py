@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 
-from .classifiers import Classifier, Scores, _log_softmax, _softmax
+from .classifiers import Classifier, Scores, _log_softmax, _softmax, temper
 from .embedders import spec_media
 from .models import Region, TaskConfig
 
@@ -40,12 +42,18 @@ def predict_views(clf: Classifier, Q: Scores, best: bool = False) -> tuple[Score
     """``clf.predict_full`` of images each seen as several views, ``Q`` (images, views, dim), the
     first the whole image: each class's log-probability is that of its most probable view
     (normalised over the classes), plus unless ``best`` the whole image's; its similarity is its
-    most similar view's."""
+    most similar view's.
+
+    The views are fused untempered and ``clf.temperature`` is applied once to the result, so, as
+    without views, the temperature changes only confidence, never the predicted class, and the
+    temperature evaluation fits on these probabilities is the one that calibrates them."""
     m, v, d = Q.shape
-    probs, _, per_view = clf.predict_full(Q.reshape(m * v, d))
+    raw = copy.copy(clf)  # shares the fitted state; another thread may be predicting with ``clf``
+    raw.temperature = 1.0
+    probs, _, per_view = raw.predict_full(Q.reshape(m * v, d))
     C = probs.shape[1]
     logp = np.log(probs.clip(1e-300)).reshape(m, v, C)
     z = _log_softmax(logp.max(axis=1))
-    probs = _softmax(z if best else z + logp[:, 0])
+    probs = temper(_softmax(z if best else z + logp[:, 0]), clf.temperature)
     per_class = per_view.reshape(m, v, C).max(axis=1)
     return probs, per_class[np.arange(m), probs.argmax(axis=1)], per_class

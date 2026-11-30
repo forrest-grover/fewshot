@@ -8,6 +8,7 @@ import time
 import zipfile
 
 import pytest
+from PIL import Image
 
 import fewshot.api
 import fewshot.server
@@ -226,6 +227,27 @@ def test_import_refuses_files_that_are_not_images(ws):
     with pytest.raises(ValueError, match=r"is really a \.png image"):
         import_task(ws, _one(png(RED), "jpg"))
     assert import_task(ws, _one(png(RED), "png")).name == "t"
+
+
+def _encoded(fmt, **kw):
+    buf = io.BytesIO()
+    a = Image.new("RGB", (16, 16), RED)
+    a.save(buf, fmt, **kw)
+    return buf.getvalue()
+
+
+def test_an_export_of_images_stored_by_earlier_versions_imports(ws):
+    """Earlier versions stored a camera's JPEG holding more pictures (MPO) as .mpo, and took
+    formats new images no longer may be in (ICO, PPM...): exports of such tasks import, so long
+    as each file is in the format its extension names (an .mpo that is really a PNG isn't)."""
+    mpo = _encoded("MPO", save_all=True, append_images=[Image.new("RGB", (16, 16), BLUE)])
+    for data, ext in ((mpo, "mpo"), (mpo, "jpg"), (_encoded("ICO"), "ico"), (_encoded("PPM"), "ppm")):
+        t = import_task(ws, _one(data, ext), name=f"t-{ext}")
+        assert t.config.examples[0].file.endswith("." + ext)
+    with pytest.raises(ValueError, match=r"is really a \.png image"):
+        import_task(ws, _one(png(RED), "mpo"), name="t-png")
+    with pytest.raises(ValueError, match=r"is really a \.jpg image"):
+        import_task(ws, _one(mpo, "png"), name="t-png")
 
 
 def test_import_stores_only_the_bytes_it_checked(ws, monkeypatch):

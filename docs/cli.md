@@ -46,6 +46,8 @@ Copies left out don't make the command fail (only `--strict` does). When nothing
 
 `add`, `import` and `inbox accept` refuse a new class whose name is close to an existing one: the same name in another case, or within two edits of it (one edit for names of four characters or fewer). `beagle/` next to an existing `Beagle` is refused this way. Pass `--new-class` to create it anyway.
 
+Class names and tags are stored in Unicode's composed form (NFC), so `café` typed and `café` from a macOS folder or zip name, which spell the accent as a separate character, are the same class. A task saved before names were normalised may hold the decomposed spelling; a name typed either way finds that class.
+
 ## Predicting many files
 
 `fewshot predict` classifies 256 files at a time and prints each batch as it finishes. `--from-file -` reads paths from stdin as they arrive, which lets a long list stream through:
@@ -60,14 +62,14 @@ Folders are searched with their subfolders, symlinked ones included (even ones t
 
 ## Sorting files as they arrive
 
-`fewshot watch TASK FOLDER --out OUT` classifies each file that lands in FOLDER and moves it to `OUT/<class>/`. Files the task rejects, or that fall below `--min-confidence`, go to `OUT/_unknown/`, and files it can't read go to `OUT/_error/`. Each file also gets a JSON line in `OUT/predictions.jsonl`.
+`fewshot watch TASK FOLDER --out OUT` classifies each file that lands in FOLDER and moves it to `OUT/<class>/`. Files the task rejects, or that fall below `--min-confidence`, go to `OUT/_unknown/`, and files it can't read go to `OUT/_error/`. Each file also gets a JSON line in `OUT/predictions.jsonl`. A class named like one of these, in any case (`_Unknown`, `Predictions.jsonl`), or starting with `_class_`, goes to `OUT/_class_<name>/` instead. A class name longer than 255 bytes in UTF-8 (about 85 Chinese characters), too long for a folder name, is cut short to fit and ended by `~` and 8 hex digits of its hash.
 
 ```bash
 fewshot watch pets ./incoming --out ./sorted
 fewshot watch pets ./incoming --out ./sorted --copy --once --min-confidence 0.8
 ```
 
-Half-copied files wait: a file is handled once its size has stayed the same for one `--interval`. The task is re-read for each batch of files ready at a look at the folder, and examples you label while it runs change the sorting from the next batch on. `--copy` leaves the originals in place and `--once` stops after the files already there, exiting 1 if any went to `OUT/_error/` or couldn't be moved.
+Half-copied files wait: a file is handled once its size and modification time have stayed the same for one `--interval` and it was last changed at least an `--interval` ago. Moving a file onto another filesystem copies it to a hidden name in its class folder, checks that the original hasn't changed meanwhile, and only then renames the copy into place and removes the original; a file that changed is left for a later look. The task is re-read for each batch of files ready at a look at the folder, and examples you label while it runs change the sorting from the next batch on. `--copy` leaves the originals in place and `--once` stops after the files already there, exiting 1 if any went to `OUT/_error/` or couldn't be moved.
 
 ## Comparing models
 

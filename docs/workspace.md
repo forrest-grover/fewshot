@@ -8,7 +8,7 @@ The server, the CLI and your own code can use one workspace at the same time. A 
 
 ## Undo history
 
-Every change to a task can be undone and redone until the next change. The task's `history/` folder keeps the last 20 versions of `task.json`, and `fewshot predict --revision N` can predict with any of them. A whole upload or import counts as one change.
+Every change to a task can be undone and redone until the next change. The task's `history/` folder keeps the last 20 versions of `task.json`, and `fewshot predict --revision N` can predict with any of them, with a version undone and not yet redone, or with a revision a rename, undo or redo replaced by the same version under a new number (a rename doesn't count as a change to undo, and keeps the evaluation current). A whole upload or import counts as one change.
 
 ## Devices and models
 

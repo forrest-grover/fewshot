@@ -87,7 +87,7 @@ class TaskInbox:
     def _drop_file(self, file: str) -> None:  # pragma: no cover  # Task's
         raise NotImplementedError
 
-    def _ensure_class(self, label: str) -> None:  # pragma: no cover  # Task's
+    def _ensure_class(self, label: str) -> str:  # pragma: no cover  # Task's
         raise NotImplementedError
 
     def _new_files(self, created: list[str]) -> contextlib.AbstractContextManager[None]:  # pragma: no cover
@@ -151,9 +151,8 @@ class TaskInbox:
         with self._writing():
             items = self._inbox_items(clean)
             for item in items:
-                self._ensure_class(clean[item.id])
                 self.config.examples.append(Example(id=item.id, file=item.file, source=item.source,
-                                                    label=clean[item.id]))
+                                                    label=self._ensure_class(clean[item.id])))
             self.config.inbox = [x for x in self.config.inbox if x.id not in clean]
             self._save(label=f"label {plural(len(items))} from the inbox as {listed(sorted(clean.values()))}")
             return len(items)

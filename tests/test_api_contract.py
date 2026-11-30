@@ -353,6 +353,19 @@ def test_new_labels_close_to_each_other_in_one_accept_are_refused(client, task):
     assert r.json()["created_classes"] == ["beagle"]
 
 
+def test_existing_classes_close_to_each_other_are_accepted_together(client, task):
+    """Labels naming existing classes are never near misses, however close to each other (cat and
+    cats, or digits): only a new label is compared with the request's other new ones."""
+    for name in ("cat", "cats", "1", "2"):
+        assert client.post(f"/api/tasks/{task}/classes", json={"name": name, "new_class": True}).status_code == 201
+    client.post(f"/api/tasks/{task}/inbox", files=_files("u", [50, 51, 52, 53, 54], BLUE))
+    inbox = [i["id"] for i in client.get(f"/api/tasks/{task}/inbox").json()["items"]]
+    labels = dict(zip(inbox, ["cat", "cats", "1", "2", "zebra"], strict=True))
+    r = client.post(f"/api/tasks/{task}/inbox/accept", json={"labels": labels})
+    assert r.status_code == 200, r.text
+    assert r.json()["created_classes"] == ["zebra"]
+
+
 # ---- ETag and If-Match --------------------------------------------------------------------
 def test_if_match_refuses_changes_to_a_task_changed_since(client, task):
     """Changes with If-Match naming another revision are refused (412) and change nothing."""

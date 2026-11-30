@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, AUTH_EVENT, changesSettled, HttpError, SIGNED_IN_EVENT, type CompareReport, type EvalReport, type ModelInfo, type TaskDetail, type TaskSummary } from "./api";
+import { api, AUTH_EVENT, editsSettled, HttpError, SIGNED_IN_EVENT, type CompareReport, type EvalReport, type ModelInfo, type TaskDetail, type TaskSummary } from "./api";
 import Evaluate from "./Evaluate";
 import { prepareFor } from "./files";
 import { things } from "./format";
@@ -279,12 +279,25 @@ export default function App() {
     throw e;
   });
   const step = (which: "undo" | "redo") => stepGate.run(async () => {
-    // A change of this page's still in flight (a relabel, an inbox save) comes first: sent before
+    // A change to this task still in flight (a relabel, an inbox save) comes first: sent before
     // its answer, the step would go at a stale revision (refused as a change made elsewhere) or
-    // undo the change before it.
-    await changesSettled();
-    if (!shownTask.current) return;
+    // undo the change before it. Changes made after the key press aren't waited for, and the step
+    // is dropped if the user has moved to another task meanwhile.
+    const name = currentTask.current;
+    if (!name) return;
+    const settled = await editsSettled(name);
+    if (currentTask.current !== name || !shownTask.current) return;
+    if (settled === "slow") {
+      setError(`A change to ${name} is still being saved, so nothing was ${which === "undo" ? "undone" : "redone"}. Try again once it is done.`);
+      return;
+    }
     let shown = shownTask.current;
+    if (settled === "failed") { // what is shown may be out of date: the refusal's reload may not have landed
+      const fresh = await run(api.task(name));
+      if (!fresh || currentTask.current !== name) return;
+      updateTask(fresh);
+      shown = fresh;
+    }
     if (which === "undo" && (exampleUploads.busy || inboxUploads.busy)) {
       const [a, b] = await Promise.all([exampleUploads.stop(), inboxUploads.stop()]);
       const batches = new Map([...a, ...b]);

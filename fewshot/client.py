@@ -342,8 +342,10 @@ def _batches(images: Iterable[Any], max_bytes: int) -> Iterator[list[Any]]:
     """``images`` in lists of at most ``BATCH`` images and ``max_bytes`` (an image larger than that
     goes alone, for the server to judge). A list of images is checked whole before the first batch;
     a single image given as ``images`` (a path, bytes or file object, which would be iterated by
-    character, byte or line) is a ``TypeError``."""
-    if isinstance(images, str | bytes | bytearray | memoryview | os.PathLike) or hasattr(images, "read"):
+    character, byte or line, or a ``(name, bytes)`` pair, as two images) is a ``TypeError``."""
+    pair = (isinstance(images, tuple) and len(images) == 2 and isinstance(images[0], str)
+            and isinstance(images[1], bytes | bytearray | memoryview))
+    if pair or isinstance(images, str | bytes | bytearray | memoryview | os.PathLike) or hasattr(images, "read"):
         raise TypeError(f"images: expected a list of images, got a single {type(images).__name__}: "
                         "wrap it in a list")
     if isinstance(images, Sequence):

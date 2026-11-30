@@ -636,3 +636,73 @@ def test_moving_redo_aside_is_durable_before_the_commit(ws, monkeypatch):
     t.upsert_class("x")
     aside, commit = events.index(("rename", ".redo-")), events.index(("replace", "task.json"))
     assert ("sync", "history") in events[aside:commit]
+
+
+# ---- versions undone or renamed ------------------------------------------------------
+def test_undone_and_restored_versions_are_still_found(ws):
+    """version finds a revision undone (kept for redo), and one an undo or redo restored as a new
+    revision: predictions made at either name it."""
+    t = red_green_task(ws)
+    before = t.config.revision
+    t.upsert_class("blue")
+    undone = t.config.revision
+    t.undo()
+    assert [c.name for c in t.version(undone).classes] == ["red", "green", "blue"]
+    assert t.version(before) is t.config  # restored as the current revision
+    t.redo()
+    assert t.version(undone) is t.config
+    assert [c.name for c in t.version(before).classes] == ["red", "green"]
+    t.undo()
+    assert t.version(before) is t.config  # through two undos
+
+
+def test_a_renamed_version_is_still_found(ws):
+    """The revision a rename replaced is found as the version it became (but for its name), also
+    through several renames, while that version is kept."""
+    t = red_green_task(ws)
+    first = t.config.revision
+    t = ws.rename("t", "u")
+    second = t.config.revision
+    t = ws.rename("u", "v")
+    assert t.version(first) is t.config
+    assert t.version(second) is t.config
+    t.upsert_class("blue")
+    old = t.version(first)
+    assert (old.name, old.revision, [c.name for c in old.classes]) == ("v", second + 1, ["red", "green"])
+
+
+def test_notes_of_what_versions_became_are_pruned_with_them(ws, monkeypatch):
+    """A note of the version a revision became goes once that version is no longer kept; a damaged
+    one is ignored."""
+    monkeypatch.setattr(history, "HISTORY_KEPT", 1)
+    t = red_green_task(ws)
+    first = t.config.revision
+    t = ws.rename("t", "u")
+    hist = t.path / "history"
+    (hist / "stray.became").write_text("1")
+    (hist / f"{first - 1:010d}.became").write_text(str(first - 1))  # leads nowhere: ignored
+    t.upsert_class("blue")
+    assert sorted(p.name for p in hist.glob("*.became")) == [f"{first:010d}.became"]  # to the kept version
+    t.version(first)
+    with pytest.raises(KeyError, match="is not kept"):
+        t.version(first - 1)
+    t.upsert_class("black")
+    assert not list(hist.glob("*.became"))
+    with pytest.raises(KeyError, match="is not kept"):
+        t.version(first)
+
+
+def test_a_rename_stands_if_its_notes_fail(ws, monkeypatch, caplog):
+    """If carrying the evaluation over or noting the revision a rename replaced fails, the rename
+    stands (and an undo too), with the failure logged."""
+    t = red_green_task(ws)
+
+    def fail(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(type(t), "_carry_evaluation", fail)
+    monkeypatch.setattr(history, "_write_atomic", fail)
+    t = ws.rename("t", "u")
+    assert (t.name, [x.name for x in ws.list_tasks()]) == ("u", ["u"])
+    assert "wasn't carried over" in caplog.text
+    assert "can't be found by its number" in caplog.text

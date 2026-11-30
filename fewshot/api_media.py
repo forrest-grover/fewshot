@@ -4,6 +4,7 @@ as what tells its class; and an audio example drawn as a spectrogram, to highlig
 from __future__ import annotations
 
 import mimetypes
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, Response
@@ -31,16 +32,31 @@ def _image(srv: Server, name: str, eid: str, size: int | None) -> FileResponse |
     audio = AUDIO_TYPES.get(path.suffix.lower())
     if size is None or audio:  # audio has no thumbnail: the file itself
         # Only ever served as an image or audio (never e.g. HTML from a crafted import), and never sniffed.
-        kind = mimetypes.guess_type(path.name)[0] or ""
+        kind = IMAGE_TYPES.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or ""
         safe = audio or (kind if kind.startswith("image/") and kind != "image/svg+xml" else "application/octet-stream")
         return FileResponse(path, media_type=safe, headers={**CACHE_FOREVER, **IMAGE_HEADERS})
+    data = _read(path, eid)
     try:
-        data = thumbnail(path.read_bytes(), size)
-    except FileNotFoundError as e:  # deleted between the lookup and the read
-        raise ApiProblem(404, errors.EXAMPLE_NOT_FOUND, f"No example {eid!r}", example_id=eid) from e
+        data = thumbnail(data, size)
     except ValueError as e:
         raise from_error(e) from e
     return Response(data, media_type="image/jpeg", headers={**CACHE_FOREVER, **IMAGE_HEADERS})
+
+
+def _read(path: Path, eid: str) -> bytes:
+    """The bytes of example ``eid``'s file at ``path``: 404 if it is gone (deleted between the
+    lookup and the read); 400 if it can't be read (no permission, say), as for a damaged file."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError as e:
+        raise ApiProblem(404, errors.EXAMPLE_NOT_FOUND, f"No example {eid!r}", example_id=eid) from e
+    except OSError as e:  # the reason only: the path is the server's business
+        raise from_error(ValueError(f"Example {eid!r}'s file can't be read: {e.strerror or type(e).__name__}")) from e
+
+
+# Image extensions ``mimetypes`` doesn't know: earlier versions stored a camera's JPEG holding more
+# pictures (MPO) as ``.mpo``.
+IMAGE_TYPES = {".mpo": "image/jpeg"}
 
 
 # How each audio extension a task stores is served (an audio-only WebM is not video/webm).
@@ -93,10 +109,9 @@ def _spectrogram(srv: Server, name: str, eid: str, size: int | None) -> Response
         if t.media != "audio":
             raise ValueError("Only audio examples have a spectrogram; this task's are images")
         path = t.image_path(eid)
+    data = _read(path, eid)
     try:
-        data = spectrogram_png(path.read_bytes(), size)
-    except FileNotFoundError as e:  # deleted between the lookup and the read
-        raise ApiProblem(404, errors.EXAMPLE_NOT_FOUND, f"No example {eid!r}", example_id=eid) from e
+        data = spectrogram_png(data, size)
     except ValueError as e:
         raise from_error(e) from e
     return Response(data, media_type="image/png", headers={**CACHE_FOREVER, **IMAGE_HEADERS})

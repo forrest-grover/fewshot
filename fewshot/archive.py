@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from . import blobs as _blobs
 from .embedders import check_embedder, spec_media
 from .fsutil import dir_lock, fsync_dir
-from .images import image_id
+from .images import image_exts, image_id
 from .media import AUDIO_EXTS, NOUN, media_ext
 from .models import ClassDef, TaskConfig
 from .settings import check_settings, for_new_embedder
@@ -244,18 +244,20 @@ def _check_members(z: zipfile.ZipFile, infos: list[zipfile.ZipInfo], embedder: s
 
 def _check_member(z: zipfile.ZipFile, info: zipfile.ZipInfo, media: str) -> None:
     """``ValueError`` unless the member is a file of ``media`` (an image or an audio file) whose
-    content hashes to the id in its name and whose extension matches its real format."""
+    content hashes to the id in its name and whose extension matches its real format. An image may
+    be in any format a stored one may (see ``images.image_exts``), under the extension earlier
+    versions gave it too (``.mpo``), as a task stored then is exported."""
     data = _read_member(z, info)
     filename = info.filename
     name = filename.rsplit("/", 1)[-1]
     if not image_id(data).startswith(name.split(".", 1)[0]):
         raise ValueError(f"Not a valid task export: {filename} doesn't match its id")
     try:
-        ext = media_ext(data, media)
+        exts = image_exts(data) if media == "image" else (media_ext(data, media),)
     except ValueError as e:
         raise ValueError(f"Not a valid task export: {filename}: {e}") from None
-    if not name.endswith("." + ext):
-        kind = "file" if media == "audio" else "image"
+    if not any(name.endswith("." + ext) for ext in exts):
+        ext, kind = exts[0], "file" if media == "audio" else "image"
         raise ValueError(f"Not a valid task export: {filename} is really a .{ext} {kind}")
 
 

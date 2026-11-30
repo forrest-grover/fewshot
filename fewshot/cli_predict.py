@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import itertools
 import json
 import os
 import shutil
 import time
+import uuid
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -218,11 +221,12 @@ WATCH_MAX_BACKOFF = 300.0  # longest wait before trying again to move a file tha
     Each image is classified and moved to OUT/<class>/, and logged as a JSON line in
     OUT/predictions.jsonl.
 
-    A file is handled once its size has stayed the same for one interval (so half-copied files
-    wait); one that can't be read yet is retried until it is {WATCH_SETTLE:g} seconds old, then goes to
-    _error. The task is re-read for each batch of files, so labelling more examples improves the
-    sorting as it runs. With --once, exits 1 if any file went to _error or couldn't be moved.
-    Ctrl-C stops it.""", epilog=examples(
+    A file is handled once its size and modification time have stayed the same for one interval
+    and it was last changed at least an interval ago (so half-copied files wait); one that can't
+    be read yet is retried until it is {WATCH_SETTLE:g} seconds old, then goes to _error. A class
+    name too long for a folder name is cut short and ended by a hash. The task is re-read for each
+    batch of files, so labelling more examples improves the sorting as it runs. With --once, exits 1
+    if any file went to _error or couldn't be moved. Ctrl-C stops it.""", epilog=examples(
     "fewshot watch pets ./incoming --out ./sorted",
     "fewshot watch pets ./incoming --out ./sorted --copy --once --min-confidence 0.8"))
 def watch(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals  # one per CLI option
@@ -230,7 +234,7 @@ def watch(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
     folder: Path = typer.Argument(..., metavar="FOLDER", help="Folder new images arrive in", show_default=False),
     out: Path = typer.Option(..., help="Where images go: OUT/<class>/, OUT/_unknown/ (rejected or not confident "
                                        "enough) or OUT/_error/ (a class named _unknown, _error or "
-                                       "predictions.jsonl goes to OUT/_class_<name>/)"),
+                                       "predictions.jsonl, in any case, goes to OUT/_class_<name>/)"),
     copy: bool = typer.Option(False, "--copy", help="Copy instead of moving (then each file is handled once per run)"),
     min_confidence: float | None = typer.Option(None, min=0, max=1,
                                                 help="Below this, an image goes to _unknown"),
@@ -244,15 +248,15 @@ def watch(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
     ws = workspace(root)
     media = get_task(root, name).media
     pipe = make_pipeline(ws)
-    last: dict[Path, int] = {}  # files seen in the last look, and their sizes
+    last: dict[Path, tuple[int, int]] = {}  # files seen in the last look, and their sizes and mtimes
     done: set[Path] = set()  # with --copy, files already copied
     retry = Backoff(interval)
     failed = 0  # with --once, files that went to _error or couldn't be moved
     try:
         while True:
             sizes = _sizes(folder, media)
-            ready = [f for f, n in sizes.items() if f not in done and n > 0 and (once or last.get(f) == n)
-                     and not retry.waiting(f)]
+            ready = [f for f, n in sizes.items() if f not in done and n[0] > 0 and not retry.waiting(f)
+                     and (once or (last.get(f) == n and time.time() - n[1] / 1e9 >= interval))]
             last, done = sizes, done & sizes.keys()  # forget files that went away
             retry.keep(sizes.keys())
             try:
@@ -304,14 +308,16 @@ class Backoff:
         self._failed = {f: v for f, v in self._failed.items() if f in present}
 
 
-def _sizes(folder: Path, media: str = "image") -> dict[Path, int]:
-    """The images (or audio files) in ``folder`` and their sizes, skipping any gone since they were listed."""
+def _sizes(folder: Path, media: str = "image") -> dict[Path, tuple[int, int]]:
+    """The images (or audio files) in ``folder`` with their sizes and modification times (in ns),
+    skipping any gone since they were listed."""
     out = {}
     for f in images_in(folder, recursive=False, media=media):
         try:
-            out[f] = f.stat().st_size
+            st = f.stat()
         except OSError:
             continue
+        out[f] = (st.st_size, st.st_mtime_ns)
     return out
 
 
@@ -351,26 +357,69 @@ def _sort_files(ws: Workspace, pipe: Pipeline, name: str, files: list[Path], out
 
 WATCH_RESERVED = {"_unknown", "_error", "predictions.jsonl"}  # watch's own names in OUT
 CLASS_PREFIX = "_class_"  # put before a class name that would be one of them
+MAX_FOLDER_BYTES = 255  # the longest file name most filesystems take, in UTF-8 bytes
+HASH_LEN = 8  # hex digits of a class name's hash ending a folder name cut short
 
 
 def _folder_for(p: Prediction, min_confidence: float | None) -> str:
     """The folder under OUT a prediction sends its image to: its class's, except that a class
-    named like one of watch's own (or like such a folder, starting with CLASS_PREFIX) goes to
-    CLASS_PREFIX + its name, so no class shares a folder with another or with watch's own."""
+    named like one of watch's own, in any case (or like such a folder, starting with
+    CLASS_PREFIX), goes to CLASS_PREFIX + its name, so no class shares a folder with another or
+    with watch's own; see ``class_folder`` for a name too long to be a folder's."""
     unsure = p.rejected or (min_confidence is not None and p.confidence < min_confidence)
     if p.error:
         return "_error"
     if unsure or not p.label:
         return "_unknown"
-    return CLASS_PREFIX + p.label if p.label in WATCH_RESERVED or p.label.startswith(CLASS_PREFIX) else p.label
+    folded = p.label.casefold()
+    own = folded in WATCH_RESERVED or folded.startswith(CLASS_PREFIX)
+    return class_folder(CLASS_PREFIX + p.label if own else p.label)
+
+
+def class_folder(name: str) -> str:
+    """``name`` as a folder name: itself, or if it is longer than ``MAX_FOLDER_BYTES`` in UTF-8
+    (a class name of 100 Chinese characters is 300 bytes), cut to fit (between characters) and
+    ended by ``~`` and ``HASH_LEN`` hex digits of its hash, so different long names stay apart."""
+    raw = name.encode("utf-8")
+    if len(raw) <= MAX_FOLDER_BYTES:
+        return name
+    digest = hashlib.sha256(raw).hexdigest()[:HASH_LEN]
+    return raw[:MAX_FOLDER_BYTES - HASH_LEN - 1].decode("utf-8", "ignore") + "~" + digest
 
 
 def _place(f: Path, folder: Path, copy: bool) -> Path:
     """Move (or copy) ``f`` into ``folder`` under a free name; returns where it went."""
     dest = _free_name(folder / f.name)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    (shutil.copy2 if copy else shutil.move)(str(f), str(dest))
+    if copy:
+        shutil.copy2(f, dest)
+        return dest
+    try:
+        os.rename(f, dest)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        _move_across(f, dest)
     return dest
+
+
+def _move_across(f: Path, dest: Path) -> None:
+    """Move ``f`` to ``dest`` on another filesystem: copy it to a hidden temporary name beside
+    ``dest``, and only if ``f`` is unchanged since (size and modification time: a writer may still
+    be at it) rename the copy into place and delete ``f``. Otherwise the copy is removed and
+    ``OSError`` raised, leaving ``f`` for a later look."""
+    before = f.stat()
+    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        shutil.copy2(f, tmp)
+        after = f.stat()
+        if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+            raise OSError(errno.EAGAIN, "changed while it was being moved; left for the next look")
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    f.unlink()
 
 
 def _free_name(path: Path) -> Path:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import unicodedata
 from collections.abc import Sequence
 
 MAX_CLASS_NAME = 200
@@ -12,8 +13,15 @@ MAX_DESCRIPTION = 10_000  # characters
 MAX_PROMPTS = 64  # non-blank lines
 
 
+def nfc(text: str) -> str:
+    """``text`` in Unicode's composed form (NFC): "café" typed and "café" from a macOS folder name
+    (decomposed, NFD) look the same, and are the same name once normalised."""
+    return unicodedata.normalize("NFC", text)
+
+
 def check_class_name(name: str) -> str:
-    """Return ``name`` stripped; raise ``ValueError`` if it can't be a class name.
+    """Return ``name`` stripped and normalised (``nfc``); raise ``ValueError`` if it can't be a
+    class name.
 
     Class names appear as URL path segments, so ``/``, ``\\``, ``.`` and ``..`` are refused (a
     client would resolve ``.../classes/..`` to the task itself), as are control characters and
@@ -26,6 +34,7 @@ def check_class_name(name: str) -> str:
         name.encode("utf-8")
     except UnicodeEncodeError:
         raise ValueError(f"Class name {name!r} isn't valid UTF-8") from None
+    name = nfc(name)
     if name in {".", ".."} or any(ch in "/\\" or ord(ch) < 32 or ord(ch) == 127 for ch in name):
         raise ValueError(f"Class name {name!r} can't be '.' or '..' or contain '/', '\\' or control characters")
     if len(name) > MAX_CLASS_NAME:
@@ -34,9 +43,9 @@ def check_class_name(name: str) -> str:
 
 
 def check_tag(tag: str) -> str:
-    """Return ``tag`` stripped; raise ``ValueError`` if it is empty, too long, or holds a comma or
-    control character."""
-    tag = tag.strip()
+    """Return ``tag`` stripped and normalised (``nfc``); raise ``ValueError`` if it is empty, too
+    long, or holds a comma or control character."""
+    tag = nfc(tag.strip())
     if not tag:
         raise ValueError("Tag is empty")
     if len(tag) > MAX_TAG:
@@ -80,10 +89,20 @@ def check_template(template: str) -> None:
         raise ValueError("Template must contain '{}' (on every line, for several prompts)")
 
 
+def existing(name: str, names: Sequence[str]) -> str:
+    """The one of ``names`` that is ``name`` but for Unicode normalisation (a class made before
+    names were normalised may be stored decomposed, as a macOS folder name is), else ``name``."""
+    if name in names:
+        return name
+    key = nfc(name)
+    return next((n for n in names if nfc(n) == key), name)
+
+
 def closest(name: str, names: Sequence[str]) -> list[str]:
     """The names among ``names`` closest to ``name``, best first: those the same but for case,
     else up to 3 similar ones (``[]`` if none is)."""
-    same_case = [n for n in names if n.lower() == name.lower()]
+    key = nfc(name).casefold()
+    same_case = [n for n in names if nfc(n).casefold() == key]
     return same_case or difflib.get_close_matches(name, names, n=3, cutoff=0.6)
 
 
@@ -99,9 +118,15 @@ def _edits(a: str, b: str) -> int:
 
 def near_miss(name: str, names: Sequence[str]) -> str | None:
     """An existing class name that ``name`` (not one of them) is probably a typo of: the same but
-    for case, or within 2 edits (1 for names of 4 characters or fewer)."""
-    allowed = 1 if len(name) <= 4 else 2
+    for case, or within 2 edits (1 for names of 4 characters or fewer), compared normalised
+    (``nfc``) and case-folded. A name that is one of them but for normalisation is that class,
+    not a typo of it (see ``existing``): None."""
+    key = nfc(name)
+    if any(nfc(n) == key for n in names):
+        return None
+    key = key.casefold()
+    allowed = 1 if len(key) <= 4 else 2
     for n in names:
-        if n.lower() == name.lower() or _edits(n.lower(), name.lower()) <= allowed:
+        if (other := nfc(n).casefold()) == key or _edits(other, key) <= allowed:
             return n
     return None

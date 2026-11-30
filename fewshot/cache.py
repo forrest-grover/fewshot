@@ -82,11 +82,17 @@ def _busy(e: sqlite3.OperationalError) -> bool:
     return _code(e) in (_SQLITE_BUSY, _SQLITE_LOCKED)
 
 
-def _unwritable(e: OSError | sqlite3.OperationalError) -> bool:
-    """Whether ``e`` says the cache file, or its folder, can't be written (or made) by this process."""
+def _unwritable(e: OSError | sqlite3.OperationalError, path: Path) -> bool:
+    """Whether ``e`` says the cache file ``path``, or its folder, can't be written (or made) by
+    this process. SQLite's "can't open" says so too, but also for a folder at ``path`` or no file
+    descriptors left: it counts only where the permissions say this user can't write there."""
     if isinstance(e, OSError):
         return e.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
-    return _code(e) in (_SQLITE_PERM, _SQLITE_READONLY, _SQLITE_CANTOPEN)
+    code = _code(e)
+    if code == _SQLITE_CANTOPEN:
+        writable = os.access(path.parent, os.W_OK) and (not path.exists() or os.access(path, os.W_OK))
+        return not writable and not path.is_dir()
+    return code in (_SQLITE_PERM, _SQLITE_READONLY)
 
 
 class EmbeddingCache:
@@ -102,14 +108,15 @@ class EmbeddingCache:
         self.read_only = read_only
         self._lock = threading.Lock()
         self._ino: int | None = None  # of the file the connection opened
+        self._db: sqlite3.Connection | None = None  # None after ``_recover`` couldn't reopen it: see ``_conn``
         if read_only:
-            self._conn = self._open_read_only()
+            self._db = self._open_read_only()
             return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             self._ino = _inode(path)
             try:
-                self._conn = self._open()
+                self._db = self._open()
             except sqlite3.DatabaseError as e:
                 if not _damaged(e):  # busy, full, unreadable: the file may be fine, and in use
                     raise
@@ -118,9 +125,9 @@ class EmbeddingCache:
                 # the damage at the same time may have done so already: then its new cache stays.
                 if _inode(path) == self._ino:
                     self._move_aside(e)
-                self._conn = self._open()
+                self._db = self._open()
         except (OSError, sqlite3.OperationalError) as e:
-            if not _unwritable(e):
+            if not _unwritable(e, path):
                 raise
             self._fall_back_to_read_only(e)
 
@@ -131,9 +138,9 @@ class EmbeddingCache:
                     "aren't cached", self.path, e)
         self.read_only = True
         try:
-            self._conn = self._open_read_only()
+            self._db = self._open_read_only()
         except FileNotFoundError:  # no cache yet, and none can be made: an empty one in memory
-            self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+            self._db = sqlite3.connect(":memory:", check_same_thread=False)
             self._conn.execute(_SCHEMA)
 
     def _open_read_only(self) -> sqlite3.Connection:
@@ -166,9 +173,18 @@ class EmbeddingCache:
         if not _damaged(e) or self.read_only:  # read-only: nothing may be moved
             raise e
         self._conn.close()
+        self._db = None  # if the new one can't be opened now (busy, say), the next use tries again
         if _inode(self.path) == self._ino:
             self._move_aside(e)
-        self._conn = self._open()
+        self._db = self._open()
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        """The open connection; opened again if ``_recover`` closed it and couldn't open the new
+        file (raising why, if it still can't), never a closed one. Use holding ``_lock``."""
+        if self._db is None:
+            self._db = self._open()
+        return self._db
 
     def _open(self) -> sqlite3.Connection:
         # The server and CLI may share this file: wait up to BUSY_TIMEOUT for the other's write

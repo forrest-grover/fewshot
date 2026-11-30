@@ -41,6 +41,12 @@ def _read_json(path: Path) -> Any:
         return None
 
 
+def _revision(report: Any) -> int:
+    """The revision a kept report was made at (-1 if it names none)."""
+    rev = report.get("revision") if isinstance(report, dict) else None
+    return rev if isinstance(rev, int) and not isinstance(rev, bool) else -1
+
+
 def holds_task(path: Path, uid: str) -> bool:
     """Whether the folder ``path`` holds the task with ``uid`` (a readable one)."""
     try:
@@ -109,21 +115,28 @@ class TaskEvaluations:
         give it, since this object follows the task's name and may hold a task made again under
         it by the time the evaluation ends). Does nothing if the task was deleted, or deleted and
         made again, since: an evaluation that finishes late must not land on a different task of
-        the same name. If the task can't be written to (a workspace this process may only read),
-        it is logged and nothing is kept: the evaluation itself still stands."""
+        the same name. Nor does one that finishes after an evaluation of a later revision (started
+        later, but quicker) replace it: it only joins the history, in revision order. If the task
+        can't be written to (a workspace this process may only read), it is logged and nothing is
+        kept: the evaluation itself still stands."""
         uid = uid or self.config.uid
         at = report.get("finished_at") or _now()
         try:
             with self._writing():
                 if self.config.uid == uid:
-                    history = [*self.evaluation_history(),  # before eval.json, which it falls back on
-                               {"at": at, **{k: report.get(k) for k in (*HEADLINE, *PROVENANCE)}}]
+                    latest = _revision(report) >= _revision(self.last_evaluation())
+                    # Read before eval.json, which it falls back on. Sorted stably: a revision's
+                    # evaluations stay in the order they finished.
+                    entry = {"at": at, **{k: report.get(k) for k in (*HEADLINE, *PROVENANCE)}}
+                    history = sorted([*self.evaluation_history(), entry], key=_revision)
+                    if latest:
+                        _write_atomic(self.path / "eval-report.json", json.dumps(report).encode())
+                    _write_atomic(self.path / "eval-history.json", json.dumps(history[-EVAL_HISTORY:]).encode())
                     # eval.json, which readers (``fewshot list``, undo's notes) take as the last
                     # evaluation, goes last: written only once the report and history it heads are.
-                    _write_atomic(self.path / "eval-report.json", json.dumps(report).encode())
-                    _write_atomic(self.path / "eval-history.json", json.dumps(history[-EVAL_HISTORY:]).encode())
-                    _write_atomic(self.path / "eval.json",
-                                  json.dumps({"at": at, **{k: report.get(k) for k in HEADLINE}}).encode())
+                    if latest:
+                        _write_atomic(self.path / "eval.json",
+                                      json.dumps({"at": at, **{k: report.get(k) for k in HEADLINE}}).encode())
         except KeyError:  # deleted
             pass
         except OSError as e:  # a task this process can't write to: the report is still returned
@@ -131,11 +144,11 @@ class TaskEvaluations:
 
     def record_comparison(self, report: dict[str, Any], uid: str | None = None) -> None:
         """Remember a comparison of embedders (``compare.json``) of the task with ``uid``, as
-        ``record_evaluation`` does."""
+        ``record_evaluation`` does: not in place of one of a later revision."""
         uid = uid or self.config.uid
         try:
             with self._writing():
-                if self.config.uid == uid:
+                if self.config.uid == uid and _revision(report) >= _revision(self.last_comparison()):
                     _write_atomic(self.path / "compare.json", json.dumps(report).encode())
         except KeyError:  # deleted
             pass

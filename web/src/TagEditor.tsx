@@ -54,10 +54,14 @@ export default function TagEditor({ title, allTags, tags, note, onSave, onClose 
   const save = () => {
     const pending = text.split(",").map((w) => w.trim()).filter(Boolean); // typed but not yet added
     if (single) onSave({ tags: [...new Set([...kept, ...pending])], note: noteText });
-    else onSave({ add: [...new Set([...added, ...pending])], remove: opened.filter((t) => !kept.includes(t)) });
+    else {
+      const add = [...new Set([...added, ...pending])];
+      onSave({ add, remove: removed.filter((t) => !add.includes(t)) });
+    }
   };
   const chips = single ? kept : [...kept, ...added.filter((a) => !kept.includes(a))];
-  const removed = single ? [] : opened.filter((t) => !kept.includes(t));
+  // Removed, unless added back since.
+  const removed = single ? [] : opened.filter((t) => !kept.includes(t) && !added.includes(t));
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>

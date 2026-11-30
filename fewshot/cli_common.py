@@ -17,7 +17,6 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, get_args
-from urllib.parse import urlsplit
 
 import typer
 from typer.core import TyperCommand, TyperGroup
@@ -26,7 +25,7 @@ from . import services
 from .classifiers import NotReady
 from .embedders import report_loading
 from .exceptions import ClassNameNearMiss
-from .fetch import fetch_url, is_url
+from .fetch import fetch_url, is_url, url_name
 from .folders import deleted_meanwhile, image_files, moved_meanwhile, readable_name
 from .inbox import ALREADY_LABELLED
 from .services import Added, Blob
@@ -400,13 +399,9 @@ def read_source(src: Source) -> bytes:
 
 
 def source_name(src: Source) -> str:
-    """The file name of a path or URL (as valid Unicode, see ``readable_name``): of a URL, the last
-    part of its path, else its host; never its query, fragment or user info, which may hold
-    credentials (a presigned URL's signature, say) that mustn't be stored as the image's source."""
-    if isinstance(src, Path):
-        return readable_name(src.name)
-    url = urlsplit(src)
-    return readable_name(url.path.rstrip("/").rsplit("/", 1)[-1] or url.hostname or "")
+    """The file name of a path or URL (as valid Unicode, see ``readable_name``); of a URL, see
+    ``fetch.url_name``."""
+    return readable_name(src.name if isinstance(src, Path) else url_name(src))
 
 
 Update = Callable[..., None]  # update(done, total, stage=None)

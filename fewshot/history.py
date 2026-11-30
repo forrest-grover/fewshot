@@ -3,7 +3,10 @@
 ``history/<rev>.json`` is the task as it was at revision ``rev`` (a hard link to the replaced
 task.json, so keeping it is free), ``<rev>.gone`` lists the image files the following change
 stopped using, and ``<rev>.label`` describes that change. ``history/redo/`` holds undone versions
-until another change is made. Image files stay while any kept version names them.
+until another change is made. Image files stay while any kept version names them. A version that
+is no longer kept as itself, but is another but for name and revision (the one a rename replaced,
+which isn't kept for undo, or the one an undo or redo restored as a new revision), has
+``<rev>.became`` name that revision, so ``version`` still finds it.
 
 Saves that add images can share one undo step (an *undo group*: the chunks of one call, or the
 requests of one upload a client sent in several): ``<rev>.group`` records the group, what it
@@ -320,6 +323,10 @@ class TaskHistory:
         """Task's."""
         raise NotImplementedError
 
+    def _carry_evaluation(self, before: int) -> None:  # pragma: no cover  # Task's
+        """Task's."""
+        raise NotImplementedError
+
     def _history(self) -> list[tuple[int, Path]]:
         """Kept versions as ``(revision, path)``, oldest first."""
         hist = self.path / "history"
@@ -350,6 +357,7 @@ class TaskHistory:
         gone = set().union(*(self._gone(p) for _, p in old))
         for _, p in old:
             self._forget(p)
+        self._prune_became()
         # A file dropped again later is deleted when that later version goes. Most changes drop
         # no file, so the kept versions are only read while some file may still be deleted.
         if gone:
@@ -394,11 +402,14 @@ class TaskHistory:
 
     def version(self, revision: int) -> TaskConfig:
         """The task as it was at ``revision``: the current version, or one kept for undo (the last
-        ``HISTORY_KEPT``, whose images are kept too). Raises ``KeyError`` for any other."""
-        if revision == self.config.revision:
+        ``HISTORY_KEPT``, whose images are kept too), or undone and kept for redo. A revision that
+        a rename replaced, or that an undo or redo restored as a new one, is the version it became
+        (see ``_became``), the same but for its name. Raises ``KeyError`` for any other."""
+        target = self._follow(revision)
+        if target == self.config.revision:
             return self.config
-        for rev, snap in self._history():
-            if rev == revision:
+        for rev, snap in [*self._history(), *self._redo_list()]:
+            if rev == target:
                 try:
                     with open(snap, "rb") as f:
                         st = os.fstat(f.fileno())
@@ -414,6 +425,49 @@ class TaskHistory:
                 return cfg.model_copy(update={"name": self.config.name})
         raise RevisionNotKept(f"Revision {revision} of {self.config.name!r} is not kept (the last {HISTORY_KEPT} are)",
                               task=self.config.name)
+
+    def _renamed(self, before: int) -> None:
+        """After a rename's save, which isn't kept for undo: version ``before`` became the current
+        one (see ``_became``), and an evaluation of it is carried over (see ``_carry_evaluation``),
+        as a rename changes nothing evaluation measures. Call inside ``_writing``, after ``_save``.
+        If carrying it fails (logged), the rename stands: the evaluation only shows as out of date."""
+        try:
+            self._carry_evaluation(before)
+        except OSError:
+            log.exception("%s: renamed, but the evaluation of revision %d wasn't carried over", self.path, before)
+        self._became(before)
+
+    def _became(self, revision: int) -> None:
+        """Note (``<revision>.became``) that version ``revision``, no longer kept as itself, is the
+        current one but for name and revision, so ``version`` still finds it: predictions name the
+        revision they were made at. If the note can't be written it is logged: the change stands."""
+        hist = self.path / "history"
+        try:
+            hist.mkdir(exist_ok=True)
+            _write_atomic(hist / f"{revision:010d}.became", str(self.config.revision).encode())
+        except OSError:
+            log.exception("%s: revision %d can't be found by its number any more", self.path, revision)
+
+    def _became_of(self, revision: int) -> int | None:
+        """The revision version ``revision`` became (see ``_became``), if it did."""
+        try:
+            to = int((self.path / "history" / f"{revision:010d}.became").read_text())
+        except (OSError, ValueError):
+            return None
+        return to if to > revision else None  # (a hand edit can't send it round in circles)
+
+    def _follow(self, revision: int) -> int:
+        """``revision``, or the revision it became (see ``_became``), and that one became..."""
+        while (to := self._became_of(revision)) is not None:
+            revision = to
+        return revision
+
+    def _prune_became(self) -> None:
+        """Forget the notes of ``_became`` that lead to no version still kept (for undo or redo)."""
+        kept = {self.config.revision, *(rev for rev, _ in [*self._history(), *self._redo_list()])}
+        for f in (self.path / "history").glob("*.became"):
+            if not f.stem.isdigit() or self._follow(int(f.stem)) not in kept:
+                f.unlink(missing_ok=True)
 
     def can_undo(self) -> bool:
         """Whether there is an earlier version to go back to."""
@@ -474,6 +528,7 @@ class TaskHistory:
                 raise
             self._forget(snap)
             _fsync_dir(snap.parent)  # else a power cut could bring the step back as a no-op one
+            self._became(rev)
             return rev
 
     def _same(self, cfg: TaskConfig) -> bool:
@@ -498,6 +553,7 @@ class TaskHistory:
             # The version redo replaces is kept for undo: name the files the redo stops using.
             self._restore(new, label=self._label(snap), gone=self.config.files() - new.files())
             self._forget(snap)
+            self._became(rev)
             return rev
 
     def _restorable(self, snap: Path, what: str) -> TaskConfig:

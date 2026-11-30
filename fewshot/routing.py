@@ -5,8 +5,9 @@ extra responses, and what FastAPI can't declare: see ``amend_openapi``)."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, FastAPI, Header, Request, UploadFile, params
@@ -18,7 +19,8 @@ from starlette.concurrency import run_in_threadpool
 from . import errors, preconditions, services
 from .embedders import spec_supports_text
 from .errors import ApiProblem, from_error
-from .exceptions import ClassNameNearMiss
+from .exceptions import ClassNameNearMiss, TaskNotFound
+from .fsutil import os_reason
 from .responses import json_response
 from .schemas import AddResult, InboxAdded, TaskDetail, TaskEdited
 from .store import Task
@@ -183,29 +185,39 @@ def added_status(r: services.Added, what: str) -> int:
                      errors=file_errors(r))
 
 
-def check_label(t: Task, label: str, new_class: bool, pointer: str, earlier: Sequence[str] = ()) -> str:
+def check_label(t: Task, label: str, new_class: bool, pointer: str, created: list[str] | None = None) -> None:
     """Refuse (422) a new class name close to an existing class's, unless ``new_class`` (see
-    ``services.check_new_class``), or to one of the ``earlier`` names labels of the same request
-    gave (which are created together); ``pointer`` locates the label in the request. Returns the
-    label as a class name."""
+    ``services.check_new_class``); ``pointer`` locates the label in the request. With ``created``,
+    the new class names earlier labels of the same request gave (which are created together): a
+    new one close to one of those is refused too, and is added to them. A label naming an existing
+    class is never refused, however close to others it is."""
     try:
         name = check_class_name(label)
-        services.check_new_class(t, name, new_class)
-        if not new_class and name not in earlier and (close := near_miss(name, earlier)):
+        is_new = services.check_new_class(t, name, new_class)
+        if created is None or not is_new or name in created:
+            return
+        if not new_class and (close := near_miss(name, created)):
             raise ClassNameNearMiss(f"No class {name!r} in {t.name}; did you mean {close!r}, as another image in "
                                     "this request is labelled?", task=t.name, label=name, similar_to=[close])
+        created.append(name)
     except ClassNameNearMiss as e:
         raise from_error(e, pointer=pointer) from e
     except ValueError as e:
         raise from_error(e) from e
-    return name
 
 
 def task_detail(t: Task) -> dict[str, Any]:
     """The task as ``TaskDetail``: its settings, classes (with their counts) and examples, all of
     one revision, as is the ETag made from it (see ``etag``): read with the task held still, so a
-    change committed meanwhile can't tear it."""
-    with t.locked():
+    change committed meanwhile can't tear it. 404 if the task was deleted meanwhile; read as it is
+    if its lock file can't be opened (one this user may not read, in a shared workspace)."""
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(t.locked())
+        except TaskNotFound as e:  # deleted (or renamed) since the request looked it up
+            raise from_error(e) from e
+        except PermissionError as e:
+            log.warning("Task %r read without its lock, which can't be opened: %s", t.name, os_reason(e))
         return _detail(t)
 
 

@@ -63,27 +63,42 @@ export class HttpError extends Error {
     readonly label?: string) { super(message); }
 }
 
-/** The edits of a task sent and not answered yet: JSON requests other than GET that change it
- * (uploads and reads such as predict are left out). ``changesSettled`` waits for them. */
-const edits = new Set<Promise<unknown>>();
-const NOT_EDITS = /\/(predict(\/urls)?|evaluate(\/jobs)?|compare\/jobs|login|logout)(\?|$)/;
+/** Edits sent (or queued) and not answered yet, with the name of the task each changes: JSON
+ * requests other than GET under ``/api/tasks/{name}`` (uploads, and reads such as predict, are
+ * left out). ``editsSettled`` waits for them. */
+const edits = new Map<Promise<unknown>, string>();
+const NOT_EDITS = /\/(predict(\/urls)?|evaluate(\/jobs)?|compare\/jobs)(\?|$)/;
+const taskIn = (url: string) => {
+  const m = /^\/api\/tasks\/([^/?]+)/.exec(url);
+  return m ? decodeURIComponent(m[1]) : null;
+};
 
-/** Resolves once no edit of this page's is in flight, nor queued behind one that was (a turn is
- * let pass after each, so their answers can be shown and queued edits sent). */
-export async function changesSettled(): Promise<void> {
-  while (edits.size) {
-    await Promise.allSettled(edits);
-    await new Promise((r) => setTimeout(r));
-  }
+/** Counts ``p`` as an edit of task ``task`` until it settles (an edit queued before it is sent). */
+export function trackEdit(task: string, p: Promise<unknown>): void {
+  edits.set(p, task);
+  const done = () => { edits.delete(p); };
+  p.then(done, done);
+}
+
+/** Waits for the edits of task ``task`` made so far, not for later ones, nor for more than ``ms``:
+ * "done", "failed" when one was refused (what is shown of the task may be out of date), or "slow".
+ * A turn passes after them, so their answers can be shown. */
+export async function editsSettled(task: string, ms = 10_000): Promise<"done" | "failed" | "slow"> {
+  const pending = [...edits].filter(([, t]) => t === task).map(([p]) => p);
+  if (!pending.length) return "done";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<"slow">((r) => { timer = setTimeout(() => { r("slow"); }, ms); });
+  const all = Promise.allSettled(pending).then((rs) => (rs.some((r) => r.status === "rejected") ? "failed" as const : "done" as const));
+  const out = await Promise.race([all, slow]);
+  clearTimeout(timer);
+  await new Promise((r) => setTimeout(r));
+  return out;
 }
 
 function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal, headers: Record<string, string> = {}): Promise<T> {
   const p = send<T>(method, url, body, signal, headers);
-  if (method !== "GET" && !(body instanceof FormData) && !NOT_EDITS.test(url)) {
-    edits.add(p);
-    const done = () => { edits.delete(p); };
-    p.then(done, done);
-  }
+  const task = method !== "GET" && !(body instanceof FormData) && !NOT_EDITS.test(url) ? taskIn(url) : null;
+  if (task !== null) trackEdit(task, p);
   return p;
 }
 

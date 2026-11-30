@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .classifiers import SETTING_MAX
 from .embedders import check_embedder
 from .exceptions import ClassNameNearMiss
-from .fetch import fetch_url
+from .fetch import fetch_url, url_name
 from .folders import (
     Changed,
     DeletedMeanwhile,
@@ -38,7 +38,7 @@ from .folders import (
 )
 from .fsutil import abandoned, name_taken, os_reason
 from .store import NAME_RE, STALE_SECONDS
-from .text import check_class_name, near_miss
+from .text import check_class_name, existing, near_miss
 
 if TYPE_CHECKING:
     from .models import Example
@@ -159,7 +159,7 @@ def check_new_class(task: Task, label: str, new_class: bool = False) -> bool:
     away) is refused with ``ClassNameNearMiss`` as a likely typo: every interface that labels
     images applies this one rule."""
     names = task.class_names()
-    if label in names:
+    if existing(label, names) in names:  # also a class stored with another Unicode normalisation
         return False
     if not new_class and (close := near_miss(label, names)):
         raise ClassNameNearMiss(f"No class {label!r} in {task.name}; did you mean {close!r}?", task=task.name,
@@ -178,7 +178,7 @@ def fetch_urls(urls: Sequence[str], max_bytes: int, *, public_only: bool = False
     instead of data. With ``spool`` (a folder), each body is written to a file there and its blob
     holds the file, so only the downloads in progress are held in memory; one that can't be
     written there (a full or unwritable folder) is held in memory instead, which ``max_total``
-    still bounds."""
+    still bounds. A blob's ``source`` is the URL's file name (see ``fetch.url_name``)."""
     deadline = None if seconds is None else time.monotonic() + seconds
     total = 0
     lock = threading.Lock()
@@ -200,7 +200,8 @@ def fetch_urls(urls: Sequence[str], max_bytes: int, *, public_only: bool = False
             over = max_total is not None and total > max_total
         if over:
             return Blob(url, None, f"Not used: the images together exceed {limit}")
-        return Blob(url, data if spool is None else _spooled(data, spool / f"{i}.download"))
+        return Blob(url, data if spool is None else _spooled(data, spool / f"{i}.download"),
+                    source=readable_name(url_name(url)))
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(one, range(len(urls)), urls))

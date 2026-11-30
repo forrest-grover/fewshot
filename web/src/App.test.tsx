@@ -335,6 +335,24 @@ describe("App", () => {
     expect(await screen.findByText(/Undid relabel 1 example/)).toBeDefined();
   });
 
+  it("an undo waiting for a change is dropped if the user opens another task meanwhile", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    serve((c) => {
+      if (c.method === "PATCH") return new Promise<Response>((res) => { answers.push(res); });
+      return undefined;
+    });
+    render(<App />);
+    const sel = await screen.findByLabelText("Move to class");
+    fireEvent.focus(sel);
+    fireEvent.change(sel, { target: { value: "dog" } });
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await open("#/birds/examples");
+    await screen.findByRole("heading", { name: "birds" });
+    answers[0](json({ ...pets, revision: 4, can_undo: true, undo_label: "relabel 1 example" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.some((c) => c.url.endsWith("/undo"))).toBe(false);
+  });
+
   it.each([["undo", "z", false, "undone"], ["redo", "z", true, "redone"]])(
     "a refused %s (the task changed elsewhere) says so and reloads the task", async (which, key, shiftKey, done) => {
       let rev = 3;

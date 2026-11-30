@@ -39,7 +39,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -49,7 +49,7 @@ from . import preconditions
 from .classifiers import CLASSIFIERS
 from .embedders import check_embedder, loaded_embedders
 from .evaluations import TaskEvaluations
-from .folders import add_from_dir, changed_since
+from .folders import add_from_dir, changed_since, check_item
 from .fsutil import FileStamp, create_lock_file, move_back, reclaim, replace_reserved, spelt_as_listed, unreadable_task
 from .fsutil import dir_lock as _dir_lock
 from .fsutil import file_lock as _file_lock
@@ -60,13 +60,12 @@ from .fsutil import reclaim_leftovers as _reclaim_leftovers
 from .fsutil import stamp as _stamp
 from .fsutil import workspace_lock as _workspace_lock
 from .history import TaskHistory
-from .images import image_id
 from .inbox import TaskInbox, chunked, listed, plural
-from .media import media_ext
 from .models import MAX_NOTE, ClassDef, Example, TaskConfig, _copy_config, _now, _read_config
 from .regions import TaskRegions
 from .settings import THRESHOLDS, check_media_switch, check_settings, for_new_embedder, for_new_scoring
 from .text import check_class_name, check_description, check_tag, check_template, closest, fill_template, prompts
+from .text import existing as _existing
 
 log = logging.getLogger(__name__)
 _unreadable = unreadable_task  # why a task can't be loaded, as API clients may be told
@@ -91,26 +90,6 @@ def embedder_loads(spec: str) -> None:
     an embedder loaded already, such as one an interface has just checked."""
     if spec not in loaded_embedders():
         check_embedder(spec)
-
-
-class _NewImage(NamedTuple):
-    """An image checked and ready to store."""
-
-    data: bytes
-    id: str
-    ext: str  # file extension from the image's actual format
-    label: str
-    source: str
-
-
-def _check_item(data: bytes, label: str, source: str, media: str) -> _NewImage | ValueError:
-    """Validate one image (or audio file) to add, decoding it, and its label; the error instead of raising it."""
-    try:
-        label = check_class_name(label)
-        ext = media_ext(data, media)
-    except ValueError as e:
-        return e
-    return _NewImage(data, image_id(data), ext, label, source)
 
 
 class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: disable=too-many-public-methods,too-many-instance-attributes  # the whole editing API of a task
@@ -438,17 +417,18 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
 
         Raises ``ValueError`` for a name ``check_class_name`` refuses.
         """
-        name = name.strip()
+        name = check_class_name(name)
         if description is not None:
             check_description(description)
         with self._writing():
+            name = _existing(name, self.class_names())
             for i, c in enumerate(self.config.classes):
                 if c.name == name:
                     if description is not None:
                         c = self.config.classes[i] = c.model_copy(update={"description": description})
                     self._save(label=f"edit class {name}")
                     return c
-            c = ClassDef(name=check_class_name(name), description=description or "")
+            c = ClassDef(name=name, description=description or "")
             self.config.classes.append(c)
             self._save(label=f"add class {c.name}")
             return c
@@ -462,8 +442,10 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
         if description is not None:
             check_description(description)
         with self._writing():
-            c = self._class(name)
-            if new is not None and new in self.class_names():
+            name = (c := self._class(name)).name
+            new = None if new == name else new
+            names = self.class_names()
+            if new is not None and _existing(new, names) in names and _existing(new, names) != name:
                 raise exc.ClassExists(f"Class {new!r} already exists", label=new)
             cfg = self.config
             update: dict[str, Any] = {} if description is None else {"description": description}
@@ -503,7 +485,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
     def delete_class(self, name: str) -> int:
         """Delete a class and its examples; returns the number of examples removed."""
         with self._writing():
-            self._class(name)
+            name = self._class(name).name
             gone = [e for e in self.config.examples if e.label == name]
             self.config.examples = [e for e in self.config.examples if e.label != name]
             self.config.classes = [c for c in self.config.classes if c.name != name]
@@ -523,8 +505,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
         with self._writing():
             if uid and self.config.uid != uid:
                 raise exc.TaskNotFound(f"Task {self.name!r} was deleted and made again since", task=self.name)
-            for k in thresholds:
-                self._class(k)
+            thresholds = {self._class(k).name: v for k, v in thresholds.items()}
             cfg = self.config
             cfg.classes = [c.model_copy(update={"reject_below": thresholds[c.name]}) if c.name in thresholds else c
                            for c in cfg.classes]
@@ -535,6 +516,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
             self._carry_evaluation(before)
 
     def _class(self, name: str) -> ClassDef:
+        name = _existing(name, self.class_names())
         for c in self.config.classes:
             if c.name == name:
                 return c
@@ -573,7 +555,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
                    was: Mapping[str, str] | None) -> list[Example | ValueError]:
         """Add one chunk (saving unless every item failed), in undo group ``group`` (see
         ``_save_in_group``), so one undo takes back the whole call or group."""
-        checked = [_check_item(*item, self.media) for item in batch]  # decoding happens here, before locking
+        checked = [check_item(*item, self.media) for item in batch]  # decoding happens here, before locking
         out: list[Example | ValueError] = []
         created: list[str] = []
         changed: list[str] = []  # the label of each image added or moved (not one there already)
@@ -590,7 +572,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
                 if ex := changed_since(was, c.id, examples[i] if i >= 0 else None):
                     out.append(ex)  # (left: changed since ``was``)
                     continue
-                self._ensure_class(c.label)
+                c = c._replace(label=self._ensure_class(c.label))
                 if c.id in waiting:  # labelled now: no longer waiting in the inbox
                     self.config.inbox = [x for x in self.config.inbox if x.id != c.id]
                     waiting.discard(c.id)
@@ -610,10 +592,13 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
                                     lambda n, names: f"add {_n(n)} to {listed(names)}")
         return out
 
-    def _ensure_class(self, label: str) -> None:
-        """Add class ``label`` (already checked) if missing, without saving."""
+    def _ensure_class(self, label: str) -> str:
+        """Add class ``label`` (already checked) if missing, without saving; returns its name (an
+        existing class's, though stored otherwise normalised: see ``text.existing``)."""
+        label = _existing(label, self.class_names())
         if label not in self.class_names():
             self.config.classes.append(ClassDef(name=label))
+        return label
 
     def add_examples_from_dir(self, folder: Path | str, shots: int | None = None) -> int:
         """Import ``folder/<class>/<image>`` as ``fewshot import`` does (at most ``shots`` per class, hidden
@@ -701,7 +686,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
         with self._writing():
             ids = {e.id for e in self._examples(eids)}
             if label is not None:
-                self._ensure_class(label)
+                label = self._ensure_class(label)
             self.config.examples = [edited(e) if e.id in ids else e for e in self.config.examples]
             verb = "tag" if note is None and label is None else "edit"
             self._save(label=f"{verb} {_n(len(ids))}" if tagging else f"move {_n(len(ids))} to {label}")
@@ -709,6 +694,7 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
 
     def find_examples(self, label: str | None = None, tag: str | None = None) -> list[Example]:
         """Examples with ``label`` and/or ``tag`` (all of them if neither is given)."""
+        label = None if label is None else _existing(label, self.class_names())
         return [e for e in self.config.examples
                 if (label is None or e.label == label) and (tag is None or tag in e.tags)]
 
@@ -964,6 +950,7 @@ class Workspace:
                 os.rename(src, dest)
             t.path = dest
             t.config.name = new
+            before = t.config.revision
             try:
                 t._save(record=False)  # pylint: disable=protected-access
             except BaseException:
@@ -973,6 +960,7 @@ class Workspace:
                     log.warning("%s: the rename failed to save, and its name was taken since: now %s", src, dest)
                 raise
             _fsync_dir(dest.parent)
+            t._renamed(before)  # pylint: disable=protected-access
         with self._lock:
             self._tasks.pop(old, None)
             self._tasks[new] = t

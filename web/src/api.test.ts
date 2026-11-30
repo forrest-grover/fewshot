@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, changesSettled, HttpError } from "./api";
+import { api, editsSettled, HttpError, trackEdit } from "./api";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -46,26 +46,46 @@ describe("api errors", () => {
   });
 });
 
-describe("changesSettled", () => {
-  it("waits for edits in flight, but not for reads, predictions or uploads", async () => {
+describe("editsSettled", () => {
+  it("waits for the task's edits made so far, not reads, uploads, other tasks' or later edits", async () => {
     const answers: ((r: Response) => void)[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise<Response>((r) => { answers.push(r); }));
-    const reads = [api.task("pets"), api.predict("pets", [new File(["x"], "a.png")]), api.predictUrls("pets", ["http://x/a.png"])];
-    const upload = api.addExamples("pets", "cat", [new File(["x"], "a.png")]);
-    let settled = false;
-    void changesSettled().then(() => { settled = true; });
-    await new Promise((r) => setTimeout(r, 5));
-    expect(settled).toBe(true); // nothing to wait for
+    const others = [api.task("pets"), api.predict("pets", [new File(["x"], "a.png")]), api.predictUrls("pets", ["http://x/a.png"]),
+      api.addExamples("pets", "cat", [new File(["x"], "a.png")]), api.relabel("birds", "e1", "owl")];
+    expect(await editsSettled("pets")).toBe("done"); // nothing to wait for
 
     const edit = api.relabel("pets", "e1", "dog");
-    settled = false;
-    const waiting = changesSettled().then(() => { settled = true; });
+    let settled: string | null = null;
+    const waiting = editsSettled("pets").then((s) => { settled = s; });
+    const later = api.relabel("pets", "e2", "dog"); // after: not waited for
+    await new Promise((r) => setTimeout(r, 5));
+    expect(settled).toBeNull();
+    answers[5](new Response("{}", { status: 200 }));
+    await Promise.all([edit, waiting]);
+    expect(settled).toBe("done");
+    for (const a of [...answers.slice(0, 5), answers[6]]) a(new Response("[]", { status: 200 }));
+    await Promise.all([...others, later]);
+  });
+
+  it("says when an edit was refused, and gives up on a slow one", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("{}", { status: 412 }))
+      .mockImplementationOnce(() => new Promise<Response>(() => undefined));
+    const refused = api.relabel("pets", "e1", "dog").catch(() => undefined);
+    expect(await editsSettled("pets")).toBe("failed");
+    await refused;
+    void api.relabel("stuck", "e1", "cat"); // never answered
+    expect(await editsSettled("stuck", 5)).toBe("slow");
+  });
+
+  it("counts an edit queued with trackEdit", async () => {
+    let send: (() => void) | undefined;
+    trackEdit("pets", new Promise<void>((r) => { send = r; }));
+    let settled = false;
+    const waiting = editsSettled("pets").then(() => { settled = true; });
     await new Promise((r) => setTimeout(r, 5));
     expect(settled).toBe(false);
-    answers[4](new Response("{}", { status: 200 }));
-    await Promise.all([edit, waiting]);
+    send?.();
+    await waiting;
     expect(settled).toBe(true);
-    for (const a of answers.slice(0, 4)) a(new Response("[]", { status: 200 }));
-    await Promise.all([...reads, upload]);
   });
 });

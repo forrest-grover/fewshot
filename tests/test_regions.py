@@ -8,6 +8,7 @@ from PIL import Image
 
 from fewshot import cli_data
 from fewshot.cache import EmbeddingCache, image_keys, prune_unused, region_key
+from fewshot.classifiers import Classifier, temper
 from fewshot.embedders import cache_namespace
 from fewshot.evaluate import evaluate_task
 from fewshot.models import MIN_REGION, Example, check_region
@@ -220,6 +221,36 @@ def test_predict_views_best_and_combined(ws):
     assert pc[0].sum() == pytest.approx(1)
 
 
+class _Fixed(Classifier):  # pylint: disable=abstract-method  # never fitted: its probabilities are given
+    """A classifier whose probabilities for the queries are given (``P``), tempered as a real one's are."""
+
+    def __init__(self, P):
+        super().__init__()
+        self.P = P
+
+    def predict_full(self, Q):
+        p = temper(self.P, self.temperature)
+        return p, p.max(1), p
+
+
+def test_a_temperature_never_changes_a_crop_search_prediction():
+    """The views are fused untempered and the task's temperature applied once, to the result: under
+    crop search, as without, it changes confidence and never the predicted class."""
+    rng = np.random.default_rng(0)
+    m, v, C = 500, len(IMAGE_VIEWS), 5
+    clf = _Fixed(rng.dirichlet(np.full(C, 0.5), size=m * v))
+    Q = np.zeros((m, v, 3))
+    for best in (False, True):
+        clf.temperature = 1.0
+        base = predict_views(clf, Q, best)[0]
+        for T in (0.1, 0.5, 2.0, 10.0):
+            clf.temperature = T
+            p = predict_views(clf, Q, best)[0]
+            assert np.allclose(p, temper(base, T))
+            assert (p.argmax(1) == base.argmax(1)).all()
+            assert clf.temperature == T  # left as it was, for other threads predicting with it
+
+
 def test_audio_regions_and_window_search(ws):
     """An audio example highlighted where its tone is, and window search over clips to predict."""
     t = ws.create("s", embedder="fake:tone")
@@ -361,13 +392,7 @@ def test_api_spectrogram(client, task_t, monkeypatch):
     assert client.get(f"/api/tasks/s/examples/{eid}/spectrogram?size=8").status_code == 422
     assert client.get("/api/tasks/s/examples/nope/spectrogram").status_code == 404
 
-    def gone(_path, _size):
-        raise FileNotFoundError
-
-    monkeypatch.setattr("fewshot.api_media.spectrogram_png", gone)
-    assert client.get(f"/api/tasks/s/examples/{eid}/spectrogram").status_code == 404
-
-    def bad(_path, _size):
+    def bad(_data, _size):
         raise ValueError("Not a readable audio file")
 
     monkeypatch.setattr("fewshot.api_media.spectrogram_png", bad)

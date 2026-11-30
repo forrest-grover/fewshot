@@ -224,11 +224,25 @@ def test_urls(client, task, monkeypatch):
     r = client.post(f"/api/tasks/{task}/examples/urls", json={"label": "blue", "urls": ["http://h/new.png",
                                                                                           "http://h/bad.png"]})
     assert r.status_code == 201
-    assert [a["source"] for a in r.json()["added"]] == ["http://h/new.png"]
+    assert [a["source"] for a in r.json()["added"]] == ["new.png"]
     assert r.json()["errors"][0]["file"] == "http://h/bad.png"
     r = client.post(f"/api/tasks/{task}/examples/urls", json={"label": "blue", "urls": ["http://h/bad.png"]})
     assert r.status_code == 400
     assert client.post(f"/api/tasks/{task}/predict/urls", json={"urls": []}).status_code == 422
+
+
+def test_an_url_added_over_the_api_keeps_no_credentials(client, task, monkeypatch):
+    """The source stored for an image added by URL over the API, as an example or to the inbox, is
+    the URL's file name (see the CLI's): never its query or user info, where a presigned URL keeps
+    its credentials."""
+    set_settings(monkeypatch, client, allow_urls=True)
+    monkeypatch.setattr(fewshot.services, "fetch_url", lambda url, *_a, **_kw: png(BLUE, noise=10, seed=len(url)))
+    url = "https://user:pw@bucket.test/a/cat.png?X-Amz-Signature=secret#frag"
+    r = client.post(f"/api/tasks/{task}/examples/urls", json={"label": "blue", "urls": [url]})
+    assert [a["source"] for a in r.json()["added"]] == ["cat.png"]
+    r = client.post(f"/api/tasks/{task}/inbox/urls", json={"urls": ["https://bucket.test/?token=secret"]})
+    assert [a["source"] for a in r.json()["added"]] == ["bucket.test"]
+    assert "secret" not in client.get(f"/api/tasks/{task}").text
 
 
 @pytest.mark.parametrize("fault", ["full", "no folder"])
@@ -250,7 +264,7 @@ def test_downloads_are_held_in_memory_without_room_to_spool(client, task, monkey
     r = client.post(f"/api/tasks/{task}/examples/urls", json={"label": "blue", "urls": ["http://h/a.png",
                                                                                           "http://h/bb.png"]})
     assert r.status_code == 201
-    assert [a["source"] for a in r.json()["added"]] == ["http://h/a.png", "http://h/bb.png"]
+    assert [a["source"] for a in r.json()["added"]] == ["a.png", "bb.png"]
     assert ("No space left on device" if fault == "full" else "no temporary folder could be made") in caplog.text
 
 

@@ -1,8 +1,10 @@
 """Predicting at an earlier revision, streaming predict output, and `fewshot watch`."""
 
 import csv
+import errno
 import io
 import json
+import os
 import shutil
 import time
 
@@ -12,6 +14,8 @@ from fewshot import cli_predict
 from fewshot.cli_common import images_in
 from fewshot.store import Workspace
 from tests.conftest import BLUE, RED, api_client, png, write_images
+
+pytestmark = pytest.mark.posix_fs  # also run on macOS: see .github/workflows/ci.yml
 
 
 @pytest.fixture(name="task")
@@ -96,6 +100,13 @@ def test_predict_value_error(run, task, tmp_path, monkeypatch):
 
 
 # ---- CLI watch -------------------------------------------------------------
+def _age(path, seconds=10.0):
+    """Date ``path`` back ``seconds``: watch handles only files last changed an interval ago."""
+    then = time.time() - seconds
+    os.utime(path, (then, then))
+    return path
+
+
 def test_watch_once_sorts_and_logs(run, task, tmp_path):
     """--once moves each image into OUT/<class>, OUT/_unknown or OUT/_error and logs a JSON line each."""
     inbox, out = tmp_path / "in", tmp_path / "out"
@@ -118,6 +129,7 @@ def test_watch_once_sorts_and_logs(run, task, tmp_path):
 @pytest.mark.parametrize(("label", "folder"), [
     ("_unknown", "_class__unknown"), ("_error", "_class__error"), ("predictions.jsonl", "_class_predictions.jsonl"),
     ("_class_x", "_class__class_x"), ("_other", "_other"),
+    ("_Unknown", "_class__Unknown"), ("Predictions.JSONL", "_class_Predictions.JSONL"), ("_CLASS_x", "_class__CLASS_x"),
 ])
 def test_watch_keeps_classes_apart_from_its_own_folders(run, root, tmp_path, label, folder):
     """A class named like watch's own outputs (_unknown, _error, predictions.jsonl) gets a folder
@@ -150,6 +162,7 @@ def test_watch_waits_for_stable_size_until_interrupted(run, task, tmp_path, monk
     inbox, out = tmp_path / "in", tmp_path / "out"
     inbox.mkdir()
     (inbox / "r.png").write_bytes(png(RED, seed=9))
+    _age(inbox / "r.png")
     looks = []
 
     def sleep(_seconds):
@@ -185,6 +198,7 @@ def test_watch_waits_for_a_task_that_can_predict(run, root, tmp_path, monkeypatc
     inbox, out = tmp_path / "in", tmp_path / "out"
     inbox.mkdir()
     (inbox / "r.png").write_bytes(png(RED, seed=9))
+    _age(inbox / "r.png")
     r = run("watch", "empty", inbox, "--out", out, "--once")
     assert (r.exit_code, "Need at least 1 class" in r.output) == (1, True)
     _watch_looks(monkeypatch, 4, lambda look: look == 2 and t.add_example(png(RED), "red"))
@@ -204,6 +218,7 @@ def test_watch_stops_on_an_error_waiting_wont_fix(run, task, tmp_path, monkeypat
         raise ValueError("FEWSHOT_DEVICE='cuda:7' isn't available")
 
     monkeypatch.setattr("fewshot.pipeline.Pipeline.predict", broken)
+    _age(inbox / "r.png")
     _watch_looks(monkeypatch, 5)  # a watch that waits would stop here, exiting 0
     r = run("watch", task, inbox, "--out", out)
     assert (r.exit_code, "Error: FEWSHOT_DEVICE='cuda:7'" in r.output, "Waiting" in r.output) == (1, True, False)
@@ -216,16 +231,16 @@ def test_watch_survives_files_that_vanish(run, task, tmp_path, monkeypatch):
     inbox.mkdir()
     (inbox / "r.png").write_bytes(png(RED, seed=9))
     (inbox / "b.png").write_bytes(png(BLUE, seed=9))
-    real_move = shutil.move
+    real_move = os.rename
     monkeypatch.setattr("fewshot.cli_predict.images_in",
                         lambda folder, recursive, media="image": [folder / "gone.png", *images_in(folder, recursive)])
 
     def move(src, dest):
-        if src.endswith("b.png"):
+        if str(src).endswith("b.png"):
             raise FileNotFoundError(f"No such file: {src}")
         return real_move(src, dest)
 
-    monkeypatch.setattr("fewshot.cli_predict.shutil.move", move)
+    monkeypatch.setattr("fewshot.cli_predict.os.rename", move)
     r = run("watch", task, inbox, "--out", out, "--once")
     assert r.exit_code == 1, r.output  # one file couldn't be moved
     assert "b.png: No such file" in r.output
@@ -239,6 +254,7 @@ def test_watch_retries_unreadable_files_until_settled(run, task, tmp_path, monke
     inbox, out = tmp_path / "in", tmp_path / "out"
     inbox.mkdir()
     (inbox / "half.png").write_bytes(b"not yet an image")
+    _age(inbox / "half.png")  # settled for watch's interval, but not WATCH_SETTLE
     _watch_looks(monkeypatch, 3)
     assert run("watch", task, inbox, "--out", out).exit_code == 0
     assert (inbox / "half.png").exists()
@@ -257,6 +273,7 @@ def test_watch_stops_when_the_task_goes(run, task, root, tmp_path, monkeypatch):
         if look == 1:
             Workspace(root).delete(task)
 
+    _age(inbox / "r.png")
     _watch_looks(monkeypatch, 5, delete)
     r = run("watch", task, inbox, "--out", out)
     assert (r.exit_code, "is gone (renamed or deleted)" in r.output) == (1, True)
@@ -362,6 +379,8 @@ def test_watch_retries_a_failed_move_later(run, task, tmp_path, monkeypatch):
     """watch doesn't retry a file it couldn't move at every look."""
     inbox = tmp_path / "in"
     write_images(inbox, RED, 1)
+    for f in inbox.iterdir():
+        _age(f, 1000)
     tries = []
 
     def place(f, folder, copy):  # pylint: disable=unused-argument
@@ -382,3 +401,90 @@ def test_watch_retries_a_failed_move_later(run, task, tmp_path, monkeypatch):
     r = run("watch", task, inbox, "--out", tmp_path / "out", "--interval", "100")
     assert "trying again in 100 s" in r.output
     assert len(tries) == 1  # waits out its back-off instead of retrying every look
+
+
+# ---- CLI watch: settling, long class names, moves across filesystems ----------
+def test_watch_waits_for_a_file_changed_within_an_interval(run, task, tmp_path, monkeypatch):
+    """A file of unchanged size is handled only once its modification time is unchanged too and
+    an interval old: a file rewritten in place, or changed just now, waits."""
+    inbox, out = tmp_path / "in", tmp_path / "out"
+    inbox.mkdir()
+    fresh, rewritten = inbox / "fresh.png", inbox / "rewritten.png"
+    fresh.write_bytes(png(RED, seed=9))
+    rewritten.write_bytes(png(BLUE, seed=9))
+    _age(rewritten, 100)
+
+    def look(n):
+        if n == 1:  # the same size, written again since the first look
+            _age(rewritten, 50)
+        if n == 3:
+            _age(fresh, 50)
+
+    _watch_looks(monkeypatch, 4, look)
+    assert run("watch", task, inbox, "--out", out, "--interval", "10").exit_code == 0
+    assert [p.name for p in out.rglob("*.png")] == ["rewritten.png"]  # handled at the third look
+    assert fresh.exists()  # too new until the third look, and changed then
+
+
+def test_class_folder_cuts_long_names_short(run, root, tmp_path):
+    """A class name over 255 bytes (100 Chinese characters are 300) gets a folder name cut to fit,
+    between characters, and ended by a hash, so two long names that start alike stay apart."""
+    long = "猫" * 100
+    a, b = cli_predict.class_folder(long), cli_predict.class_folder(long + "x")
+    assert a != b
+    assert all(len(x.encode()) <= 255 and x.startswith("猫" * 80) and x[-9] == "~" for x in (a, b))
+    assert cli_predict.class_folder("猫" * 85) == "猫" * 85  # 255 bytes: fits
+    t = Workspace(root).create("c", embedder="fake:color")
+    t.add_examples([(png(RED, noise=15, seed=i), long, "") for i in range(2)] + [(png(BLUE, noise=15), "b", "")])
+    inbox, out = tmp_path / "in", tmp_path / "out"
+    inbox.mkdir()
+    (inbox / "r.png").write_bytes(png(RED, seed=9))
+    assert run("watch", "c", inbox, "--out", out, "--once").exit_code == 0
+    assert (out / a / "r.png").exists()
+
+
+def _across_filesystems(monkeypatch, inbox):
+    """Make renaming a file out of ``inbox`` fail as it does onto another filesystem."""
+    real = os.rename
+
+    def rename(src, dest):
+        if os.path.dirname(src) == str(inbox):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real(src, dest)
+
+    monkeypatch.setattr("fewshot.cli_predict.os.rename", rename)
+
+
+def test_watch_moves_across_filesystems_by_copy(run, task, tmp_path, monkeypatch):
+    """Onto another filesystem a file is copied to a hidden name beside its place, renamed into
+    place, and only then removed from the inbox."""
+    inbox, out = tmp_path / "in", tmp_path / "out"
+    inbox.mkdir()
+    (inbox / "r.png").write_bytes(png(RED, seed=9))
+    _across_filesystems(monkeypatch, inbox)
+    assert run("watch", task, inbox, "--out", out, "--once").exit_code == 0
+    assert [p.name for p in (out / "red").iterdir()] == ["r.png"]
+    assert not list(inbox.iterdir())
+
+
+def test_watch_leaves_a_file_written_to_while_it_is_copied(run, task, tmp_path, monkeypatch):
+    """A file that changes while it is copied to another filesystem stays where it is, for the
+    next look, and leaves no copy behind."""
+    inbox, out = tmp_path / "in", tmp_path / "out"
+    inbox.mkdir()
+    src = inbox / "r.png"
+    src.write_bytes(png(RED, seed=9))
+    _across_filesystems(monkeypatch, inbox)
+    real_copy = shutil.copy2
+
+    def copy_while_written(a, b):
+        real_copy(a, b)
+        with open(a, "ab") as f:  # the writer isn't done
+            f.write(b"more")
+
+    monkeypatch.setattr("fewshot.cli_predict.shutil.copy2", copy_while_written)
+    r = run("watch", task, inbox, "--out", out, "--once")
+    assert r.exit_code == 1, r.output
+    assert "changed while it was being moved" in r.output
+    assert src.exists()
+    assert not list((out / "red").iterdir())

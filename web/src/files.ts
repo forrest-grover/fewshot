@@ -7,7 +7,7 @@ import { topModal, typingAt } from "./keys";
 /** What a task holds: images, or audio files (its embedder's kind; see the API's ``media``). */
 export type Media = "image" | "audio";
 
-const IMAGE_RE = /\.(jpe?g|png|webp|bmp|gif|tiff?)$/i;
+const IMAGE_RE = /\.(jpe?g|png|webp|bmp|gif|tiff?|avif)$/i;
 const AUDIO_RE = /\.(wav|flac|mp3|ogg|oga|opus|m4a|aac|webm|aiff?)$/i;
 
 /** The file picker's ``accept`` for each kind. WebM and Ogg files may be typed as video. */

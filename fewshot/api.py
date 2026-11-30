@@ -111,7 +111,7 @@ from .schemas import (
 from .server import Server, Srv
 from .server_settings import ServerSettings, requested_processes
 from .store import Workspace
-from .text import closest
+from .text import closest, existing
 
 log = logging.getLogger(__name__)
 
@@ -494,7 +494,7 @@ def list_examples(srv: Srv, name: str, offset: int = Query(0, ge=0), limit: int 
     """One page of the task's examples, optionally only those with ``label`` (404 CLASS_NOT_FOUND
     if the task has no such class) and/or ``tag``; ``total`` counts every match."""
     t = srv.task(name)
-    if label is not None and label not in t.class_names():
+    if label is not None and existing(label, t.class_names()) not in t.class_names():
         near = closest(label, t.class_names())
         raise ApiProblem(404, errors.CLASS_NOT_FOUND, f"No class {label!r} in {name}"
                          + (f"; did you mean {' or '.join(map(repr, near))}?" if near else ""),
@@ -689,9 +689,9 @@ def accept_inbox(srv: Srv, name: str, body: InboxLabels) -> Response:
     first: dict[str, str] = {}  # each label, with the first id given it
     for iid, label in body.labels.items():
         first.setdefault(label, iid)
-    names: list[str] = []  # as class names, to check each new one against the others too
+    created: list[str] = []  # the new class names, to check each against the others too
     for label, iid in first.items():
-        names.append(check_label(t, label, body.new_class, "/labels/" + errors.escape(iid), names))
+        check_label(t, label, body.new_class, "/labels/" + errors.escape(iid), created)
     with refusals():
         t.accept(body.labels)
     return edited_json(t, before)

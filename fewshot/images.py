@@ -10,18 +10,25 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
-# The Pillow formats behind ``IMAGE_EXTS``, the only ones opened: any other Pillow reads (EPS through
-# a Ghostscript process, PCX, TGA, ICO...) would run more code on untrusted files and be stored under
-# an extension browsers can't show. A JPEG with more pictures (MPO, from some cameras) opens as JPEG.
-IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "BMP", "GIF", "TIFF")
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif"}
+# Formats Pillow reads that are never opened: EPS (and PostScript) is drawn by running a Ghostscript
+# process on the file. No other format Pillow reads runs an outside program.
+UNSAFE_FORMATS = frozenset({"EPS"})
+# The formats of new images (uploads, imports, inbox): those behind ``IMAGE_EXTS``, which browsers
+# show. A JPEG with more pictures (MPO, from some cameras) opens as JPEG. Stored images may be in
+# any format Pillow reads but ``UNSAFE_FORMATS``: earlier versions took them all.
+IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "BMP", "GIF", "TIFF", "AVIF")
 _EXT = {"jpeg": "jpg", "mpo": "jpg"}  # file extension of each format whose name isn't one
 
 
-def open_image(source: bytes | str | Path) -> Image.Image:
-    """``Image.open`` of image bytes or a file, in one of ``IMAGE_FORMATS`` only (else
-    ``UnidentifiedImageError``)."""
-    return Image.open(io.BytesIO(source) if isinstance(source, bytes) else source, formats=IMAGE_FORMATS)
+def open_image(source: bytes | str | Path, formats: tuple[str, ...] | None = None) -> Image.Image:
+    """``Image.open`` of image bytes or a file, in one of ``formats`` (default: any Pillow reads
+    but ``UNSAFE_FORMATS``), else ``UnidentifiedImageError``."""
+    im = Image.open(io.BytesIO(source) if isinstance(source, bytes) else source, formats=formats)
+    if im.format in UNSAFE_FORMATS:  # only its header was read: nothing has run yet
+        im.close()
+        raise UnidentifiedImageError(f"{im.format} images aren't opened")
+    return im
 
 
 def image_id(data: bytes) -> str:
@@ -37,16 +44,18 @@ VERIFY_SIDE = 2048  # JPEGs are checked decoded at about this size, so huge phot
 MAX_PIXELS = 50_000_000  # largest image decoded (after any JPEG draft scaling): 150 MB as RGB, 200 MB as RGBA
 
 
-def load_image(data: bytes, draft: int | None = None, max_side: int | None = None) -> Image.Image:
-    """Decode image bytes to an upright RGB image; raises ``ValueError`` if unreadable or over
-    ``MAX_PIXELS`` (a small file can hold a huge, highly compressible image).
+def load_image(data: bytes, draft: int | None = None, max_side: int | None = None,
+               formats: tuple[str, ...] | None = None) -> Image.Image:
+    """Decode image bytes to an upright RGB image; raises ``ValueError`` if unreadable (or in none
+    of ``formats``: see ``open_image``) or over ``MAX_PIXELS`` (a small file can hold a huge,
+    highly compressible image).
 
     With ``draft``, a JPEG may be decoded at a reduced scale that is still at least ``draft``
     pixels on each side (much faster for large photos); other formats decode in full. With
     ``max_side``, the result is scaled down to fit in ``max_side`` x ``max_side``.
     """
     try:
-        im = open_image(data)
+        im = open_image(data, formats)
         if draft:
             im.draft("RGB", (draft, draft))
         if im.width * im.height > MAX_PIXELS:
@@ -246,9 +255,19 @@ def thumbnail(data: bytes, size: int) -> bytes:
 
 
 def image_ext(data: bytes) -> str:
-    """File extension for image bytes from their actual format (e.g. "jpg", "png"), after decoding
-    them (a JPEG at a reduced scale); raises ``ValueError`` if they aren't a readable image."""
-    load_image(data, draft=VERIFY_SIDE)
-    with open_image(data) as im:
+    """File extension for the bytes of a new image from their actual format (e.g. "jpg", "png"),
+    after decoding them (a JPEG at a reduced scale); raises ``ValueError`` if they aren't a
+    readable image in one of ``IMAGE_FORMATS``."""
+    return image_exts(data, IMAGE_FORMATS)[0]
+
+
+def image_exts(data: bytes, formats: tuple[str, ...] | None = None) -> tuple[str, ...]:
+    """The file extensions an image of these bytes may be stored under, after decoding them as
+    ``image_ext`` does but in any of ``formats`` (default: any but ``UNSAFE_FORMATS``): the one
+    ``image_ext`` gives first, then the format's own name if that differs ("mpo" for a "jpg"), as
+    earlier versions named stored images. ``ValueError`` if they aren't a readable image."""
+    load_image(data, draft=VERIFY_SIDE, formats=formats)
+    with open_image(data, formats) as im:
         fmt = (im.format or "png").lower()
-    return _EXT.get(fmt, fmt)
+    ext = _EXT.get(fmt, fmt)
+    return (ext,) if ext == fmt else (ext, fmt)
