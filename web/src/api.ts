@@ -193,6 +193,7 @@ export const api = {
   /** An example's image; with ``size``, a JPEG scaled down to fit in that many pixels. */
   imageUrl: (n: string, id: string, size?: number) =>
     `${ex(n, id)}/image` + (size ? `?size=${String(size)}` : ""),
-  /** A PNG spectrogram of audio example ``id``: time left to right over the whole clip. */
-  spectrogramUrl: (n: string, id: string) => `${ex(n, id)}/spectrogram`,
+  /** A PNG spectrogram of audio example ``id``: time left to right over the whole clip; with
+   * ``size``, a thumbnail at most that wide and half as tall. */
+  spectrogramUrl: (n: string, id: string, size?: number) => `${ex(n, id)}/spectrogram${size ? `?size=${String(size)}` : ""}`,
 };

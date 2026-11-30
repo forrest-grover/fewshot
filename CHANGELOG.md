@@ -13,7 +13,8 @@
 - **Added:** An audio example's highlight is a box on its spectrogram: the stretch of the clip between its left and right edges, keeping only the pitches between its top and bottom, so a bird call can be kept and the traffic under it cut. A box that reaches the spectrogram's top also keeps the pitches above 8 kHz.
 - **Added:** In the example viewer, an audio example's spectrogram is its player: a line shows where it is, a click or drag moves through the clip (with the right button while highlighting), and a play button and the time sit under it. Space plays and pauses, and Shift+← and Shift+→ move 5 s.
 - **Added:** Crop search, the task setting `crop_search` (`fewshot config --crop-search`, Settings in the web UI): `auto` (the default), `combined`, `best` or `off`. With it, each image to predict is also embedded as a 3 by 3 grid of half-size crops (a clip as 3 half-length windows) and each class takes its best crop, alone (`best`) or added to the whole image's score (`combined`). `auto` is `combined` when the task has a highlighted example, else `off`, so tasks without highlights predict as before. Evaluation scores held-out examples the same way, and whole rather than as their highlighted part. `fewshot cache prune` keeps the crops' vectors of tasks that use them.
-- **Added:** `GET .../examples/{id}/spectrogram`: a PNG of an audio example, time left to right over the whole clip as it is embedded.
+- **Added:** `GET .../examples/{id}/spectrogram`: a PNG of an audio example, time left to right over the whole clip as it is embedded; `?size=` makes it a thumbnail at most that wide and half as tall.
+- **Added:** The Examples tab's View switch: a grid of pictures or a list of files, one row each with its name, tags and class. An audio task starts as a list and an image task as a grid, and the browser remembers the choice per task. In the grid a sound shows as its spectrogram, with a play button.
 
 ### Documentation
 

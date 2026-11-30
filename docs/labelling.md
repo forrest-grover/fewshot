@@ -4,7 +4,7 @@ Run `fewshot serve` and open http://127.0.0.1:8000, or start the Docker containe
 
 The home page lists every task with its size, its inbox, the accuracy of its last evaluation, and warnings such as classes with too few examples. A task has five tabs:
 
-- Examples: drop or paste images onto a class, drag thumbnails between classes, tag, search and filter.
+- Examples: drop or paste images onto a class, drag thumbnails between classes, tag, search and filter. View switches between a grid of pictures and a list of files, one row each; an audio task starts as a list and an image task as a grid, and the browser remembers the choice per task. In the grid a sound shows as its spectrogram, with a play button.
 - Inbox: label unlabelled images from the model's suggestions.
 - Predict: drop or paste images, or link them when the server runs with `--allow-urls`, and see the most similar examples behind each answer.
 - Evaluate: accuracy, a confusion matrix, suggested thresholds, near-duplicate examples, and "Compare models".

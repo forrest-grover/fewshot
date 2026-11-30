@@ -576,8 +576,8 @@ export interface paths {
         };
         /**
          * Get a picture of an audio example
-         * @description Draw an audio example as a spectrogram, on which to highlight the stretch that tells its
-         *     class (a region's left and right edges are shares of this picture's width).
+         * @description Draw an audio example as a spectrogram, on which to highlight the box that tells its class (a
+         *     region's edges are shares of this picture's width and height), or with ``size`` a thumbnail.
          */
         get: operations["example_spectrogram"];
         put?: never;
@@ -5786,7 +5786,9 @@ export interface operations {
     };
     example_spectrogram: {
         parameters: {
-            query?: never;
+            query?: {
+                size?: number | null;
+            };
             header?: never;
             path: {
                 name: string;
@@ -5796,7 +5798,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A PNG spectrogram: time left to right over the whole clip as it is embedded, frequency (mel scale, up to 8 kHz) bottom to top */
+            /** @description A PNG spectrogram: time left to right over the whole clip as it is embedded, frequency (mel scale, up to 8 kHz) bottom to top; with size, at most that wide and half as tall */
             200: {
                 headers: {
                     [name: string]: unknown;

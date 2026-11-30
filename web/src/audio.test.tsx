@@ -56,6 +56,45 @@ describe("audio files", () => {
   });
 });
 
+describe("the Examples tab's view", () => {
+  afterEach(() => { localStorage.clear(); });
+  const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
+
+  it("lists sounds as files by default, and in the grid shows each as its spectrogram", () => {
+    const { container, unmount } = render(<Examples task={sounds()} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
+    expect([pressed("List"), pressed("Grid")]).toEqual(["true", "false"]);
+    expect(container.querySelector(".thumbs.list")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "a.wav" }).className).toBe("file-name");
+    fireEvent.click(screen.getByRole("button", { name: "Grid" }));
+    expect(container.querySelector(".thumbs.grid")).toBeTruthy();
+    const tile = screen.getByRole("button", { name: "a.wav" });
+    expect(tile.querySelector("img")?.getAttribute("src")).toBe(api.spectrogramUrl("sounds", "a", 240));
+    expect(within(tile).getByRole("button", { name: "Play a.wav" })).toBeTruthy();
+    unmount();
+    render(<Examples task={sounds()} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
+    expect(pressed("Grid")).toBe("true"); // remembered for the task
+  });
+
+  it("shows images as a grid by default, which can be a list of files", () => {
+    const pics = sounds({ name: "pics", media: "image" });
+    const { container } = render(<Examples task={pics} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
+    expect(pressed("Grid")).toBe("true");
+    expect(screen.getByAltText("a.wav")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(container.querySelector(".thumbs.list .thumb img")?.getAttribute("src")).toBe(api.imageUrl("pics", "a", 240));
+    fireEvent.click(screen.getByRole("button", { name: "a.wav" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("falls back to the default when storage fails", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("private"); });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("private"); });
+    render(<Examples task={sounds()} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Grid" }));
+    expect(pressed("Grid")).toBe("true");
+  });
+});
+
 describe("an audio task", () => {
   it("shows its examples as players, played one at a time, and opens them in a player", async () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);

@@ -1583,3 +1583,124 @@ main:focus {
   width: min(560px, 100%);
   margin: 24px auto;
 }
+
+/* ---- the Examples tab's view: a grid of pictures, or a list of files ---- */
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.segmented > button.small {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+}
+
+.segmented > button.small[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+/* A sound in the grid: its spectrogram, with a play button over it. */
+.thumbs .thumb .audio-tile:has(img) {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+}
+
+.thumb .audio-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  border-radius: 0;
+}
+
+.thumb .audio-tile .audio-clip {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+}
+
+.thumbs .thumb.picked .audio-tile {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+
+/* A list row: tick box, small picture or play button, name, tags, class menu, edit, delete. */
+.thumbs.list {
+  flex-flow: column nowrap;
+  gap: 2px;
+}
+
+.thumbs.list .thumb {
+  width: auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+
+.thumbs.list .thumb:hover, .thumbs.list .thumb.picked {
+  background: var(--bg);
+}
+
+.thumbs.list .thumb img {
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+}
+
+.thumbs.list .thumb.picked img {
+  outline: none;
+}
+
+.thumbs.list .thumb .pick {
+  position: static;
+  opacity: 1;
+  background: transparent;
+}
+
+.thumbs.list .file-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.thumbs.list .file-name:hover {
+  text-decoration: underline;
+}
+
+.thumbs.list .thumb .tags {
+  position: static;
+  order: 1;
+  max-width: 30%;
+  color: var(--muted);
+  background: transparent;
+}
+
+.thumbs.list .thumb figcaption {
+  order: 2;
+  width: 220px;
+  flex-shrink: 0;
+}
+
+.thumbs.list .more {
+  width: auto;
+  height: auto;
+  align-self: flex-start;
+}
+
+/* In a list, adding files is a slim row too. */
+.thumbs.list .drop.compact {
+  width: auto;
+  height: auto;
+  padding: 8px 12px;
+}

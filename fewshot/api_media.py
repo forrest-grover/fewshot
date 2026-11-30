@@ -87,14 +87,14 @@ def clear_region(srv: Srv, name: str, eid: str) -> Response:
     return task_json(t)
 
 
-def _spectrogram(srv: Server, name: str, eid: str) -> Response:
+def _spectrogram(srv: Server, name: str, eid: str, size: int | None) -> Response:
     t = srv.task(name)
     with refusals():
         if t.media != "audio":
             raise ValueError("Only audio examples have a spectrogram; this task's are images")
         path = t.image_path(eid)
     try:
-        data = spectrogram_png(path)
+        data = spectrogram_png(path, size)
     except FileNotFoundError as e:  # deleted between the lookup and the read
         raise ApiProblem(404, errors.EXAMPLE_NOT_FOUND, f"No example {eid!r}", example_id=eid) from e
     except ValueError as e:
@@ -105,9 +105,11 @@ def _spectrogram(srv: Server, name: str, eid: str) -> Response:
 @router.get("/api/tasks/{name}/examples/{eid}/spectrogram", response_model=None, response_class=Response,
             tags=["examples"], summary="Get a picture of an audio example",
             responses={200: {"description": "A PNG spectrogram: time left to right over the whole clip as it is "
-                                            "embedded, frequency (mel scale, up to 8 kHz) bottom to top",
+                                            "embedded, frequency (mel scale, up to 8 kHz) bottom to top; "
+                                            "with size, at most that wide and half as tall",
                              "content": {"image/png": IMAGE_BYTES}}})
-async def example_spectrogram(srv: Srv, name: str, eid: str) -> Response:
-    """Draw an audio example as a spectrogram, on which to highlight the stretch that tells its
-    class (a region's left and right edges are shares of this picture's width)."""
-    return await srv.run(_spectrogram, srv, name, eid)
+async def example_spectrogram(srv: Srv, name: str, eid: str,
+                              size: int | None = Query(None, ge=32, le=1200)) -> Response:
+    """Draw an audio example as a spectrogram, on which to highlight the box that tells its class (a
+    region's edges are shares of this picture's width and height), or with ``size`` a thumbnail."""
+    return await srv.run(_spectrogram, srv, name, eid, size)

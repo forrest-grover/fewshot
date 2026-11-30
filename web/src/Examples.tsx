@@ -29,6 +29,8 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
   const [query, setQuery] = useState(""); // show only examples whose source, tags, note or id contain this
   const [order, setOrder] = useState<"task" | "newest" | "oldest" | "source">("task");
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => loadFolded(task.name)); // collapsed classes
+  const [views, setViews] = useState<Partial<Record<string, View>>>({}); // task -> view picked here
+  const view = views[task.name] ?? loadView(task);
   const [viewer, setViewer] = useState<{ ids: string[]; index: number } | null>(null); // full-size viewer
   const [editing, setEditing] = useState<{ one: Example } | { ids: string[] } | null>(null); // tag editor
   const pointed = useRef<string | null>(null); // class card last hovered or focused: where a paste goes
@@ -335,6 +337,14 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
               <option value="source">by file name</option>
             </select>
           </label>
+          <div className="segmented" role="group" aria-label="View">
+            {(["grid", "list"] as const).map((v) => (
+              <button key={v} className="small" aria-pressed={view === v} onClick={() => {
+                saveView(task.name, v);
+                setViews((m) => ({ ...m, [task.name]: v }));
+              }}>{v === "grid" ? "Grid" : "List"}</button>
+            ))}
+          </div>
           {task.classes.length > 1 && (
             <button className="ghost small" onClick={() => {
               const all = nFolded < task.classes.length;
@@ -419,10 +429,10 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
                 }}
               />
             )}
-            {!folded.has(c.name) && <NearViewport initially={near} items={Math.min(list.length, limit) + 2}>{() => <div className="thumbs">
+            {!folded.has(c.name) && <NearViewport initially={near} items={Math.min(list.length, limit) + 2}>{() => <div className={`thumbs ${view}`}>
               {list.slice(0, limit).map((ex) => (
-                <Thumb key={ex.id} ex={ex} task={task.name} audio={task.media === "audio"} picked={picked.has(ex.id)}
-                  classes={classNames} on={thumbActions} />
+                <Thumb key={ex.id} ex={ex} task={task.name} audio={task.media === "audio"} list={view === "list"}
+                  picked={picked.has(ex.id)} classes={classNames} on={thumbActions} />
               ))}
               {list.length > limit && (
                 <button
@@ -524,19 +534,21 @@ interface ThumbActions {
   annotate: (ex: Example) => void; remove: (ex: Example) => void;
 }
 
-interface ThumbProps { ex: Example; task: string; audio: boolean; picked: boolean; classes: string[]; on: ThumbActions }
+interface ThumbProps { ex: Example; task: string; audio: boolean; list: boolean; picked: boolean; classes: string[]; on: ThumbActions }
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 /** Whether a thumbnail would show the same: every response brings new example objects and class
  * lists, so they are compared by what is shown, not by identity. */
-const sameThumb = (a: ThumbProps, b: ThumbProps) => a.task === b.task && a.audio === b.audio && a.picked === b.picked && a.on === b.on
+const sameThumb = (a: ThumbProps, b: ThumbProps) => a.task === b.task && a.audio === b.audio && a.list === b.list
+  && a.picked === b.picked && a.on === b.on
   && a.ex.id === b.ex.id && a.ex.label === b.ex.label && a.ex.source === b.ex.source && a.ex.note === b.ex.note
   && (a.ex.region ?? []).join() === (b.ex.region ?? []).join()
   && sameList(a.ex.tags, b.ex.tags) && sameList(a.classes, b.classes);
 
-/** One example's thumbnail: tick box, image (click, Enter or Space opens it; for audio, a play
- * button and the file's name), class menu, edit and delete. Memoised (see sameThumb): a class can
- * show hundreds. */
-const Thumb = memo(function Thumb({ ex, task, audio, picked, classes, on }: ThumbProps) {
+/** One example's thumbnail: tick box, picture (click, Enter or Space opens it; for audio, its
+ * spectrogram with a play button), class menu, edit and delete. As a ``list`` row: tick box, a small
+ * picture (for audio, a play button), the file's name (which opens it), tags, class menu, edit and
+ * delete. Memoised (see sameThumb): a class can show hundreds. */
+const Thumb = memo(function Thumb({ ex, task, audio, list, picked, classes, on }: ThumbProps) {
   const name = ex.source || ex.id;
   const title = [ex.source, ex.note].filter(Boolean).join(" · ") || undefined;
   const opener = {
@@ -560,9 +572,19 @@ const Thumb = memo(function Thumb({ ex, task, audio, picked, classes, on }: Thum
           {[ex.tags.length > 0 ? ex.tags.join(", ") : ex.note ? "note" : "", ex.region ? "highlight" : ""].filter(Boolean).join(" · ")}
         </span>
       )}
-      {audio
-        ? <div className="audio-tile" aria-label={name} {...opener}><AudioClip src={api.imageUrl(task, ex.id)} name={name} /></div>
-        : <img src={api.imageUrl(task, ex.id, THUMB_SIZE)} alt={name} loading="lazy" draggable={false} {...opener} />}
+      {list
+        ? <>
+          {audio
+            ? <AudioClip src={api.imageUrl(task, ex.id)} name={name} compact />
+            : <img src={api.imageUrl(task, ex.id, THUMB_SIZE)} alt="" loading="lazy" draggable={false} />}
+          <span className="file-name" {...opener}>{name}</span>
+        </>
+        : audio
+          ? <div className="audio-tile" aria-label={name} {...opener}>
+            <img src={api.spectrogramUrl(task, ex.id, THUMB_SIZE)} alt="" loading="lazy" draggable={false} />
+            <AudioClip src={api.imageUrl(task, ex.id)} name={name} compact />
+          </div>
+          : <img src={api.imageUrl(task, ex.id, THUMB_SIZE)} alt={name} loading="lazy" draggable={false} {...opener} />}
       <figcaption>
         <ClassSelect value={ex.label} classes={classes} aria-label="Move to class" onPick={(label) => { on.relabel(ex, label); }} />
         <button className="ghost small" aria-label="Tags and note" title="Tags and note" onClick={() => { on.annotate(ex); }}><EditIcon /></button>
@@ -571,6 +593,25 @@ const Thumb = memo(function Thumb({ ex, task, audio, picked, classes, on }: Thum
     </figure>
   );
 }, sameThumb);
+
+type View = "grid" | "list";
+const VIEW_KEY = "fewshot:view:";
+
+/** How a task's examples are shown, as last picked in this browser (if storage works): else as a
+ * list of files for sounds, a grid of pictures for images. */
+function loadView(task: TaskDetail): View {
+  try {
+    const v = localStorage.getItem(VIEW_KEY + task.name);
+    if (v === "grid" || v === "list") return v;
+  } catch { /* private mode: the default */ }
+  return task.media === "audio" ? "list" : "grid";
+}
+
+function saveView(task: string, view: View) {
+  try {
+    localStorage.setItem(VIEW_KEY + task, view);
+  } catch { /* private mode: not remembered */ }
+}
 
 const FOLD_KEY = "fewshot:folded:";
 

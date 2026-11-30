@@ -18,10 +18,11 @@ WIDTH, HEIGHT = 1200, 256  # at most; a short clip gets a column per spectrum
 _STOPS = np.array([[0, 0, 4], [80, 18, 123], [182, 54, 121], [251, 136, 97], [252, 253, 191]], float)
 
 
-def spectrogram_png(source: bytes | Path) -> bytes:
+def spectrogram_png(source: bytes | Path, width: int | None = None) -> bytes:
     """A PNG of ``source``'s spectrogram: time left to right over the whole clip as it is embedded
     (its first ``audio.MAX_SECONDS``), so a share of the width is the same share of the clip;
-    frequency bottom to top on the mel scale, up to 8 kHz. ``ValueError`` if it isn't audio."""
+    frequency bottom to top on the mel scale, up to 8 kHz. ``WIDTH`` by ``HEIGHT`` pixels at most,
+    or with ``width`` a thumbnail at most that wide and half as tall. ``ValueError`` if it isn't audio."""
     x = decode_audio(source, RATE)
     if len(x) < N_FFT:
         x = np.pad(x, (0, N_FFT - len(x)))
@@ -35,8 +36,9 @@ def spectrogram_png(source: bytes | Path) -> bytes:
     rows = np.stack([np.interp(bins, np.arange(db.shape[1]), col) for col in db], axis=1)  # (height, time)
     rgb = np.stack([np.interp(rows, np.linspace(0, 1, len(_STOPS)), _STOPS[:, c]) for c in range(3)], axis=-1)
     im = Image.fromarray(rgb.astype(np.uint8))
-    if im.width > WIDTH:
-        im = im.resize((WIDTH, HEIGHT), Image.Resampling.BOX)
+    w, h = (WIDTH, HEIGHT) if width is None else (min(width, WIDTH), min(width // 2, HEIGHT))
+    if im.width > w or im.height > h:
+        im = im.resize((min(im.width, w), h), Image.Resampling.BOX)
     out = io.BytesIO()
     im.save(out, "PNG", optimize=True)
     return out.getvalue()
