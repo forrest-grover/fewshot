@@ -69,7 +69,7 @@ A 422 lists every problem in the request at once under `errors`, each with a JSO
 | 422 | a field's type, range or choice is invalid | `VALIDATION_FAILED`, `CLASS_NAME_NEAR_MISS` |
 | 429 | too many wrong tokens or jobs, with `Retry-After` | `TOO_MANY_WRONG_TOKENS`, `TOO_MANY_JOBS` |
 | 500 | a bug, which the server logs | `INTERNAL` |
-| 503 | the model the request needs is still loading for another request (a first download can take minutes), with `Retry-After`: try again | `MODEL_LOADING` |
+| 503 | the model the request needs is still loading for another request (a first download can take minutes), or the task is being fitted or its inbox suggestions computed for another request, with `Retry-After`: try again | `MODEL_LOADING` |
 
 ## Concurrent edits
 

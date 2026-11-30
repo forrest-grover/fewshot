@@ -681,3 +681,17 @@ def test_typed_dicts_mirror_the_schemas():
         keys = set(getattr(fewshot.client, typed).__annotations__)
         assert keys == set(getattr(schemas, model).model_fields), typed
     assert set(responses.Problem.model_fields) >= {"type", "title", "status", "detail", "instance", "code"}
+
+
+def test_a_model_still_loading_raises_model_loading_error():
+    """503 MODEL_LOADING is a ModelLoadingError (a ServerError) with retry_after; another 503 (from
+    a proxy, say) stays a plain ServerError."""
+    err = fewshot.client._api_error(503, b'{"code": "MODEL_LOADING", "detail": "still loading"}',  # pylint: disable=protected-access
+                                    {"Retry-After": "5"})
+    assert isinstance(err, fewshot.client.ModelLoadingError)
+    assert isinstance(err, fewshot.client.ServerError)
+    assert (err.code, err.retry_after) == ("MODEL_LOADING", 5.0)
+    other = fewshot.client._api_error(503, b"<html>down</html>", {"Retry-After": "5"})  # pylint: disable=protected-access
+    assert isinstance(other, fewshot.client.ServerError)
+    assert not isinstance(other, fewshot.client.ModelLoadingError)
+    assert "ModelLoadingError" in fewshot.client.__all__

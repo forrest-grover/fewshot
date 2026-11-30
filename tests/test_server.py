@@ -606,7 +606,7 @@ def test_inbox_listings_kept_are_capped_by_their_items(client, monkeypatch):
     monkeypatch.setattr(fewshot.server, "INBOX_ITEMS", 2)
     for sort in ("added", "uncertain"):
         client.get(f"/api/tasks/{task}/inbox?sort={sort}")
-    assert [len(v) for v in client.srv._inbox.values()] == [3]  # pylint: disable=protected-access
+    assert [len(v[0]) for v in client.srv._inbox.values()] == [3]  # pylint: disable=protected-access
 
 
 @pytest.mark.usefixtures("task_t")

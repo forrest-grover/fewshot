@@ -27,7 +27,7 @@ from .embedders import preset_label, spec_media, spec_supports_text
 from .exceptions import NoExamples, http_status, message
 from .folders import class_folders
 from .models import TaskConfig, _now, check_evaluable
-from .pipeline import Pipeline, name_template, new_classifier
+from .pipeline import Pipeline, capped, name_template, new_classifier
 from .store import Task
 from .text import fill_template
 from .views import crop_search, predict_views
@@ -425,9 +425,10 @@ def evaluate_task(pipe: Pipeline, task: Task, folds: int | None = None, seed: in
         "suggested_reject_below": _suggest_threshold(h, data.y),
         "suggested_class_thresholds": _suggest_class_thresholds(h, data.y, data.classes),
         "calibration": _calibration(h, data.y, cfg.temperature or 1.0),
-        "warnings": skipped + ([f"Only one class ({data.classes[0]}): every example is predicted as it, so accuracy "
-                                "is always 1.0; what this tells is how far its images reach (suggested_reject_below, "
-                                "for one-class detection)"] if C == 1 else []),
+        "warnings": capped(skipped) + (
+            [f"Only one class ({data.classes[0]}): every example is predicted as it, so accuracy is always 1.0; what "
+             "this tells is how far its images reach (suggested_reject_below, for one-class detection)"]
+            if C == 1 else []),
         # How it was made, to compare or reproduce it.
         "embedder": cfg.embedder,
         "embedder_label": preset_label(cfg.embedder),

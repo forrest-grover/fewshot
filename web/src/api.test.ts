@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, editsSettled, HttpError, trackEdit } from "./api";
+import { api, editsSettled, HttpError, LOADING_TRIES, trackEdit } from "./api";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -87,5 +87,42 @@ describe("editsSettled", () => {
     send?.();
     await waiting;
     expect(settled).toBe(true);
+  });
+});
+
+describe("a model still loading", () => {
+  const loading = () => new Response(JSON.stringify({ status: 503, code: "MODEL_LOADING", detail: "Model is loading" }),
+    { status: 503, headers: { "Retry-After": "2" } });
+
+  it("is waited for as the server says, and the request sent again", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(loading())
+        .mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }));
+      const out = api.tasks();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await out).toEqual([]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails after LOADING_TRIES, and another 503 at once", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(loading()));
+      const out = api.tasks().catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(2000 * LOADING_TRIES);
+      expect(((await out) as HttpError).status).toBe(503);
+      expect(fetch).toHaveBeenCalledTimes(LOADING_TRIES + 1);
+      fetch.mockResolvedValueOnce(new Response(JSON.stringify({ status: 503, code: "OTHER" }), { status: 503 }));
+      expect(((await api.tasks().catch((e: unknown) => e)) as HttpError).status).toBe(503);
+      expect(fetch).toHaveBeenCalledTimes(LOADING_TRIES + 2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

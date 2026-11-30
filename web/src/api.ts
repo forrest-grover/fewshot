@@ -102,6 +102,9 @@ function req<T>(method: string, url: string, body?: unknown, signal?: AbortSigna
   return p;
 }
 
+/** How many times a request answered 503 MODEL_LOADING is sent again. */
+export const LOADING_TRIES = 12;
+
 async function send<T>(method: string, url: string, body: unknown, signal: AbortSignal | undefined, headers: Record<string, string>): Promise<T> {
   const init: RequestInit = { method, signal };
   if (body instanceof FormData) init.body = body;
@@ -110,7 +113,17 @@ async function send<T>(method: string, url: string, body: unknown, signal: Abort
     headers = { ...headers, "Content-Type": "application/json" };
   }
   if (Object.keys(headers).length) init.headers = headers;
-  const r = await fetch(url, init);
+  let r = await fetch(url, init);
+  // 503 MODEL_LOADING: the model the request needs is still loading (a first download, say), and
+  // nothing was done. Sent again when the server says, a few times, before it counts as failed.
+  for (let tries = 0; r.status === 503 && tries < LOADING_TRIES; tries++) {
+    const code = ((await r.clone().json().catch(() => null)) as { code?: unknown } | null)?.code;
+    if (code !== "MODEL_LOADING") break;
+    const wait = Number(r.headers.get("Retry-After") ?? "5");
+    await new Promise((res) => setTimeout(res, 1000 * (Number.isFinite(wait) ? Math.min(Math.max(wait, 1), 30) : 5)));
+    if (signal?.aborted) throw signal.reason;
+    r = await fetch(url, init);
+  }
   if (r.status === 401 && url !== "/api/login") {
     // The server wants its token: the App shows the sign-in form.
     window.dispatchEvent(new Event(AUTH_EVENT));

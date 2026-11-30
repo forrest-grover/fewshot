@@ -14,7 +14,9 @@ runtime: a newer server's extra fields are kept, and code must ignore the ones i
 Errors: every exception is a ``FewshotError``. An error response raises an ``ApiError`` subclass
 by status (``NotFoundError``, ``ConflictError``, ``ValidationError``...) carrying the server's
 stable ``code``, its ``detail`` and the whole problem ``body``; a server that can't be reached
-raises ``APIConnectionError``, and one that doesn't answer in time ``APITimeoutError``. Redirects
+raises ``APIConnectionError``, and one that doesn't answer in time ``APITimeoutError``. A 503
+``MODEL_LOADING`` (a model still loading for another request) raises ``ModelLoadingError``, a
+``ServerError`` with ``retry_after``; the client leaves retrying to the caller. Redirects
 aren't followed, so the token is never sent to another server and a POST is never repeated as a
 GET. Background jobs (``start_evaluate``, ``start_compare``) are ``Job`` handles; one that fails
 raises a ``JobError``.
@@ -115,6 +117,7 @@ __all__ = [
     "JobInfo",
     "JobResultExpiredError",
     "LastEvaluation",
+    "ModelLoadingError",
     "MovedExample",
     "NotFoundError",
     "PermissionDeniedError",
@@ -205,6 +208,14 @@ class ServerError(ApiError):
     """5xx: the server failed (see its log)."""
 
 
+class ModelLoadingError(ServerError):
+    """503 ``MODEL_LOADING``: the model the request needs is still loading for another request (a
+    first download can take minutes), or the task is being fitted for one. Try again after
+    ``retry_after`` seconds (if said); the client doesn't retry by itself."""
+
+    retry_after: float | None = None
+
+
 _BY_STATUS: dict[int, type[ApiError]] = {400: BadRequestError, 401: AuthenticationError, 403: PermissionDeniedError,
                                         404: NotFoundError, 409: ConflictError, 412: PreconditionFailedError,
                                         422: ValidationError, 429: RateLimitError}
@@ -267,8 +278,10 @@ def _api_error(status: int, raw: bytes, headers: Any = None) -> ApiError:
         detail = json.dumps(detail)
     code = body.get("code") if isinstance(body, dict) else None
     kind = _BY_STATUS.get(status, ServerError if status >= 500 else ApiError)
+    if status == 503 and code == "MODEL_LOADING":
+        kind = ModelLoadingError
     err = kind(status, detail, code if isinstance(code, str) else None, body)
-    if isinstance(err, RateLimitError) and headers is not None:
+    if isinstance(err, (RateLimitError, ModelLoadingError)) and headers is not None:
         try:
             err.retry_after = float(headers.get("Retry-After"))
         except (TypeError, ValueError):

@@ -6,6 +6,8 @@ import heapq
 import logging
 import os
 import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -18,7 +20,17 @@ from PIL import Image, ImageOps
 from .audio import AudioEmbedder, decode_audio
 from .cache import FLIP_KEY, EmbeddingCache, region_key
 from .classifiers import ClassData, Classifier, NotReady, make_classifier
-from .embedders import Embedder, Vectors, cache_namespace, get_embedder, hold, spec_media, spec_supports_text
+from .embedders import (
+    Embedder,
+    Vectors,
+    cache_namespace,
+    get_embedder,
+    hold,
+    spec_media,
+    spec_supports_text,
+    wait_budget,
+    wait_for_other,
+)
 from .images import conversion_key, image_id, load_image, to_rgb, white_level
 from .models import Example, Region, TaskConfig
 from .spectrogram import band_pass
@@ -87,9 +99,9 @@ class Pipeline:
     def __init__(self, workspace: Workspace) -> None:
         self.ws = workspace
         self.cache = EmbeddingCache(workspace.cache_path)
-        # task name -> ((task uid, revision, cache namespace), classifier). The uid stops a
+        # task name -> its last fit, stamped (task uid, revision, cache namespace). The uid stops a
         # deleted-and-recreated task that reaches the same revision from reusing a stale fit.
-        self._fitted: dict[str, tuple[tuple[str, int, str], Classifier]] = {}
+        self._fitted: dict[str, _Fit] = {}
         self._lock = threading.Lock()
         # (task name, stamp) -> lock held while that version is fitted, with the requests using it,
         # so concurrent requests for a task that isn't fitted yet wait for one fit instead of each
@@ -97,7 +109,8 @@ class Pipeline:
         # fit a newcomer queues behind the waiters (which try again one at a time) instead of
         # fitting alongside them.
         self._fitting: dict[tuple[str, tuple[str, int, str]], _Gate] = {}
-        self._skipped: dict[str, list[str]] = {}  # task name -> the warnings last logged by ``_report``
+        # (task name, what) -> the warnings last logged by ``_report``, the most recent last
+        self._skipped: OrderedDict[tuple[str, str], list[str]] = OrderedDict()
 
     # ---- embeddings --------------------------------------------------
     def embed_images(self, spec: str, items: Sequence[tuple[str | None, Embeddable]],
@@ -113,8 +126,10 @@ class Pipeline:
         Uncached images are decoded, embedded and cached one batch at a time, so memory stays
         bounded however many there are, and an interrupted run keeps what it finished. An
         undecodable image raises ``ValueError``, unless ``errors`` is given: then the message is
-        stored there under the item's index and that row is all zeros. ``progress(done, total)`` is
-        called after each batch with counts of images needing the model; it may raise to cancel.
+        stored there under the item's index and that row is all zeros (a file that is there but
+        can't be read now, as with EIO or EACCES, raises ``OSError`` even then; see ``_decode``).
+        ``progress(done, total)`` is called after each batch with counts of images needing the
+        model; it may raise to cancel.
         """
         if not items:
             return np.zeros((0, 0), np.float32)
@@ -263,7 +278,8 @@ class Pipeline:
     def readable(self, task: Task, cfg: TaskConfig | None = None, progress: Progress | None = None,
                  whole: bool = False) -> tuple[TaskConfig, Vectors, list[str]]:
         """``cfg`` (default the task's config) without the examples whose file can't be read or
-        decoded (deleted, damaged, or audio with NaN samples stored before those were refused),
+        decoded (deleted, damaged, or audio with NaN samples stored before those were refused; one
+        that is there but can't be read now, as with EIO or EACCES, raises ``OSError``),
         the embeddings of those kept (see ``example_embeddings``), and a warning naming each one
         left out. Fitting, evaluation and the duplicate check use the rest, so one bad file doesn't
         stop the task. An example whose vector is cached is kept, as its file isn't needed; a
@@ -280,8 +296,7 @@ class Pipeline:
         kept = cfg.model_copy(update={"examples": [e for i, e in enumerate(exs) if i not in errors],
                                       "crop_search": crop_search(cfg)})
         return (kept, X[[i not in errors for i in range(len(exs))]],
-                [f"Example {exs[i].id} of class {exs[i].label!r} ({exs[i].file}) is left out: {m}"
-                 for i, m in sorted(errors.items())])
+                [_left_out(exs[i], m) for i, m in sorted(errors.items())])
 
     # ---- training data -----------------------------------------------
     def class_data(self, task: Task, exclude: set[int] | None = None, cfg: TaskConfig | None = None,
@@ -290,20 +305,32 @@ class Pipeline:
         example indices in ``exclude``. ``progress`` reports images embedded (see ``embed_images``)."""
         cfg = cfg or task.config  # one snapshot: another thread may swap in a reloaded config
         with hold(cfg.embedder):
-            return self._class_data(task, exclude, cfg, self.example_embeddings(task, cfg, progress))
+            X = self.example_embeddings(task, cfg, progress)
+            return self._class_data(exclude, cfg, X, self._as_queries(task, cfg, exclude))
 
     def readable_data(self, task: Task, cfg: TaskConfig | None = None, progress: Progress | None = None
                       ) -> tuple[TaskConfig, ClassData, list[str]]:
         """``class_data`` of the examples whose files can be read: the config it is of (``cfg``,
         default the task's, less the others), the data, and a warning per example left out (see
-        ``readable``). A class whose examples are all left out is then one without examples."""
+        ``readable``). A class whose examples are all left out is then one without examples. An
+        example whose vector is cached but whose file is needed again, to predict it as an image
+        (see ``ClassData.Q``), and can't be read, is left out too."""
         cfg = cfg or task.config
         with hold(cfg.embedder):
             kept, X, skipped = self.readable(task, cfg, progress)
-            return kept, self._class_data(task, None, kept, X), skipped
+            errors: dict[int, str] = {}
+            Q = self._as_queries(task, kept, None, errors)
+            if errors:
+                keep = [i not in errors for i in range(len(kept.examples))]
+                skipped = skipped + [_left_out(kept.examples[i], m) for i, m in sorted(errors.items())]
+                kept = kept.model_copy(update={"examples": [e for e, k in zip(kept.examples, keep, strict=True) if k],
+                                               "crop_search": crop_search(kept)})
+                X, Q = X[keep], None if Q is None else Q[keep]
+            return kept, self._class_data(None, kept, X, Q), skipped
 
-    def _class_data(self, task: Task, exclude: set[int] | None, cfg: TaskConfig, X: Vectors) -> ClassData:
-        """``class_data`` with the model held, from ``X``, the embeddings of ``cfg.examples``."""
+    def _class_data(self, exclude: set[int] | None, cfg: TaskConfig, X: Vectors, Q: Vectors | None) -> ClassData:
+        """``class_data`` with the model held, from ``X``, the embeddings of ``cfg.examples``, and
+        ``Q``, those of the examples (but ``exclude``) as images to predict (see ``_as_queries``)."""
         classes = [c.name for c in cfg.classes]
         idx = {c: i for i, c in enumerate(classes)}
         y = np.array([idx[e.label] for e in cfg.examples], int)
@@ -320,18 +347,19 @@ class Pipeline:
             y = np.array([remap[i] for i in y], int)
             text = {remap[i]: v for i, v in text.items()}
             names = {remap[i]: v for i, v in names.items()}
-        return ClassData(classes, X, y, text, names, cfg.names_as_text and spec_supports_text(cfg.embedder),
-                         self._as_queries(task, cfg, exclude))
+        return ClassData(classes, X, y, text, names, cfg.names_as_text and spec_supports_text(cfg.embedder), Q)
 
-    def _as_queries(self, task: Task, cfg: TaskConfig, exclude: set[int] | None) -> Vectors | None:
+    def _as_queries(self, task: Task, cfg: TaskConfig, exclude: set[int] | None,
+                    errors: dict[int, str] | None = None) -> Vectors | None:
         """The examples (but those in ``exclude``) as images to predict, where that differs from how
         they are learnt (see ``ClassData.Q``): their views with crop search; whole, with regions;
-        else None."""
+        else None. One that can't be read raises, or with ``errors``, gets its message there (by
+        index among those embedded)."""
         kept = [e for i, e in enumerate(cfg.examples) if not exclude or i not in exclude]
         if crop_search(cfg) != "off":
-            return self.embed_views(cfg.embedder, [(e.id, task.path / e.file) for e in kept], flip=cfg.flip)
+            return self.embed_views(cfg.embedder, [(e.id, task.path / e.file) for e in kept], errors, flip=cfg.flip)
         if any(e.region for e in cfg.examples):
-            return self.embed_images(cfg.embedder, [(e.id, task.path / e.file) for e in kept], flip=cfg.flip)
+            return self.embed_images(cfg.embedder, [(e.id, task.path / e.file) for e in kept], errors, flip=cfg.flip)
         return None
 
     def _texts(self, cfg: TaskConfig, labelled: set[int]) -> tuple[dict[int, Vectors], dict[int, Vectors]]:
@@ -365,49 +393,84 @@ class Pipeline:
     def fit(self, task: Task, cfg: TaskConfig | None = None) -> tuple[Classifier, TaskConfig]:
         """``fitted``'s classifier and the config it was fitted on: ``cfg`` (default the task's)
         less any example whose file can't be read, which is logged as a warning (see ``readable``).
-        A fit that left examples out isn't kept, so the next one tries their files again."""
+
+        A fit is kept until the task changes. One that left examples out is kept only while their
+        files stay as they were (each is looked at again on every call, so a repaired file is used
+        at once) and for ``PARTIAL_FIT_KEPT`` seconds at most. Requests for a fit another request is
+        making wait for it, for ``LOAD_WAIT`` seconds in all (counting a wait for the model), then
+        raise ``ModelLoading`` (as long as it takes in a ``cancellable`` block, see ``embedders``)."""
         cfg = cfg or task.config  # one snapshot: another thread may swap in a reloaded config
         # The model's namespace is part of the key, so re-registering a spec's embedder refits.
-        stamp = (cfg.uid, cfg.revision, cache_namespace(cfg.embedder))
+        stamp = _stamp(cfg)
+        if hit := self._kept_fit(cfg.name, stamp):
+            return hit.clf, hit.kept or cfg
         key = (cfg.name, stamp)
         with self._lock:
-            hit = self._fitted.get(cfg.name)
-            if hit and hit[0] == stamp:
-                return hit[1], cfg
             gate = self._fitting.setdefault(key, _Gate())
             gate.users += 1
         try:
-            with gate.lock:
-                with self._lock:  # fitted by another request while this one waited?
-                    hit = self._fitted.get(cfg.name)
-                    if hit and hit[0] == stamp:
-                        return hit[1], cfg
-                kept, data, skipped = self.readable_data(task, cfg)
-                self._report(cfg.name, skipped)
-                clf = new_classifier(cfg).fit(data)
-                if skipped:
-                    return clf, kept
-                with self._lock:
-                    # A slow fit of an older revision mustn't replace a newer one fitted meanwhile.
-                    cur = self._fitted.get(cfg.name)
-                    if cur is None or cur[0][0] != stamp[0] or cur[0][1] <= stamp[1]:
-                        self._fitted[cfg.name] = (stamp, clf)
-                return clf, cfg
+            with wait_budget():
+                wait_for_other(lambda timeout: gate.lock.acquire(timeout=timeout),
+                               f"Task {cfg.name!r} is being fitted for another request; try again shortly")
+                try:
+                    if hit := self._kept_fit(cfg.name, stamp):  # fitted by another request while this one waited
+                        return hit.clf, hit.kept or cfg
+                    return self._fit(task, cfg, stamp)
+                finally:
+                    gate.lock.release()
         finally:
             with self._lock:
                 gate.users -= 1
                 if not gate.users:
                     del self._fitting[key]
 
-    def _report(self, name: str, skipped: list[str]) -> None:
-        """Log ``skipped``, the warnings of examples task ``name``'s fit left out, unless they are
-        the ones logged last for it (a fit that leaves examples out isn't kept, so each prediction
-        fits again)."""
+    def _fit(self, task: Task, cfg: TaskConfig, stamp: tuple[str, int, str]) -> tuple[Classifier, TaskConfig]:
+        """``fit`` itself, holding its gate: fit ``cfg`` and keep the fit."""
+        kept, data, skipped = self.readable_data(task, cfg)
+        self._report(cfg.name, "fit", skipped)
+        clf = new_classifier(cfg).fit(data)
+        ids = {e.id for e in kept.examples}
+        probe = {p: _signature(p) for p in (task.path / e.file for e in cfg.examples if e.id not in ids)}
+        fit = _Fit(stamp, clf, kept if skipped else None, probe, time.monotonic())
         with self._lock:
-            if self._skipped.get(name, []) == skipped:
+            # A slow fit of an older revision mustn't replace a newer one fitted meanwhile.
+            cur = self._fitted.get(cfg.name)
+            if cur is None or cur.stamp[0] != stamp[0] or cur.stamp[1] <= stamp[1]:
+                self._fitted[cfg.name] = fit
+        return clf, kept
+
+    def _kept_fit(self, name: str, stamp: tuple[str, int, str]) -> _Fit | None:
+        """The fit kept for task ``name`` at ``stamp``, if it still holds (see ``fit``)."""
+        with self._lock:
+            hit = self._fitted.get(name)
+        return hit if hit is not None and hit.stamp == stamp and hit.current() else None
+
+    def fit_current(self, cfg: TaskConfig) -> Callable[[], bool] | None:
+        """How to tell whether the fit kept for ``cfg`` (the one its predictions came from) still
+        holds, or None if none is kept (the task couldn't be fitted, say): something computed
+        from it stays right while it holds (see ``fit``)."""
+        with self._lock:
+            hit = self._fitted.get(cfg.name)
+        return hit.current if hit is not None and hit.stamp == _stamp(cfg) else None
+
+    def _report(self, name: str, what: str, skipped: list[str]) -> None:
+        """Log ``skipped``, the warnings of examples task ``name``'s ``what`` (a fit, or the
+        duplicate check) left out, unless they are the ones logged last for it; at most
+        ``WARNINGS_SHOWN`` of them (see ``capped``). The last warnings of ``SKIPPED_KEPT`` tasks
+        are remembered."""
+        key = name, what
+        with self._lock:
+            if not skipped:
+                self._skipped.pop(key, None)
                 return
-            self._skipped[name] = skipped
-        for w in skipped:
+            if self._skipped.get(key) == skipped:
+                self._skipped.move_to_end(key)
+                return
+            self._skipped[key] = skipped
+            self._skipped.move_to_end(key)
+            while len(self._skipped) > SKIPPED_KEPT:
+                self._skipped.popitem(last=False)
+        for w in capped(skipped):
             log.warning("Task %r: %s", name, w)
 
     # ---- prediction --------------------------------------------------
@@ -481,7 +544,7 @@ class Pipeline:
         if not items or not _predictable(cfg):
             return items
         try:
-            preds = self.predict(task, [task.path / x.file for x in cfg.inbox], top_k=3)
+            preds = self.predict(task, [task.path / x.file for x in cfg.inbox], top_k=3, cfg=cfg)
         except NotReady:  # the only examples' files can't be read (see ``readable``)
             return items
         for item, p in zip(items, preds, strict=True):
@@ -502,7 +565,7 @@ class Pipeline:
         mistakes; identical files are already stored once, so these are re-encodes, crops and the like.
         """
         cfg, X, skipped = self.readable(task, whole=True)  # those that can't be read are left out
-        self._report(cfg.name, skipped)
+        self._report(cfg.name, "duplicates", skipped)
         exs = cfg.examples
         pairs: list[tuple[float, int, int]] = []
         floor = threshold - 1e-5  # float32 rounding: identical images can score 0.99999976
@@ -519,6 +582,54 @@ class Pipeline:
                  "labels": [exs[i].label, exs[j].label], "sources": [exs[i].source, exs[j].source],
                  "same_label": exs[i].label == exs[j].label}
                 for sim, i, j in pairs[:limit]]
+
+
+@dataclass(frozen=True)
+class _Fit:
+    """A task's fitted classifier, kept (see ``Pipeline.fit``)."""
+
+    stamp: tuple[str, int, str]  # of the config fitted: (task uid, revision, cache namespace)
+    clf: Classifier
+    kept: TaskConfig | None  # the config fitted on, if examples were left out of it
+    probe: dict[Path, tuple[int, int] | None]  # the file of each example left out: its ``_signature``
+    at: float  # when it was fitted (time.monotonic)
+
+    def current(self) -> bool:
+        """Whether the fit still holds: it left nothing out, or it is recent and the files of the
+        examples it left out are as they were."""
+        return self.kept is None or (time.monotonic() - self.at < PARTIAL_FIT_KEPT
+                                     and all(_signature(p) == sig for p, sig in self.probe.items()))
+
+
+PARTIAL_FIT_KEPT = 60.0  # seconds a fit that left examples out is kept at most (see ``Pipeline.fit``)
+SKIPPED_KEPT = 256  # tasks whose last warnings ``Pipeline._report`` remembers
+WARNINGS_SHOWN = 20  # warnings about examples left out given in full (see ``capped``)
+
+
+def capped(warnings: list[str], limit: int | None = None) -> list[str]:
+    """The first ``limit`` (default ``WARNINGS_SHOWN``) of ``warnings``, then one saying how many more there are."""
+    limit = WARNINGS_SHOWN if limit is None else limit
+    more = len(warnings) - limit
+    return warnings if more <= 0 else [*warnings[:limit], f"... and {more} more left out"]
+
+
+def _stamp(cfg: TaskConfig) -> tuple[str, int, str]:
+    """What a fit of ``cfg`` is kept by: the task's uid, revision and model's cache namespace."""
+    return cfg.uid, cfg.revision, cache_namespace(cfg.embedder)
+
+
+def _signature(path: Path) -> tuple[int, int] | None:
+    """``path``'s modification time (ns) and size, or None if it can't be looked at (gone)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _left_out(e: Example, why: str) -> str:
+    """The warning for example ``e``, left out as its file can't be read (``why``)."""
+    return f"Example {e.id} of class {e.label!r} ({e.file}) is left out: {why}"
 
 
 class _Gate:  # pylint: disable=too-few-public-methods
@@ -686,7 +797,10 @@ def _decode(todo: list[tuple[int, str | None, Embeddable]], errors: dict[int, st
             ) -> list[tuple[int, str | None, Any]]:
     """Decode each ``(index, key, image)`` for ``emb``: to an RGB image, or for an audio embedder
     to samples at its rate; a ``Crop`` to its part of that, its source decoded once however many
-    crops of it there are. Failures raise, or go to ``errors`` when it is given.
+    crops of it there are. Failures raise, or go to ``errors`` when it is given; but a file (a
+    stored example's: files to predict come as their bytes) that is there and can't be read now
+    (EIO, EACCES, too many open files...) always raises, as it may well be read later: it isn't
+    taken for a damaged or deleted file.
 
     Items already in ``errors`` are skipped. Files are decoded on ``DECODE_THREADS`` threads
     (Pillow and FFmpeg release the GIL while decoding), so the model isn't left waiting on one CPU core.
@@ -695,11 +809,21 @@ def _decode(todo: list[tuple[int, str | None, Embeddable]], errors: dict[int, st
     what = "image" if emb.media == "image" else "audio file"
 
     def one(im: ImageInput) -> Any:
+        if isinstance(im, (str, Path)):
+            try:
+                if emb.media == "audio":  # PyAV reads it (and reports failures as damage); only open it here
+                    with Path(im).open("rb"):
+                        pass
+                else:
+                    im = Path(im).read_bytes()
+            except FileNotFoundError as e:
+                return e
         try:
             if emb.media == "audio":
                 if isinstance(im, Image.Image):
                     raise ValueError("Not a readable audio file: an image")
                 return decode_audio(im if isinstance(im, bytes) else Path(im), emb.sample_rate)  # type: ignore[attr-defined]
+            assert not isinstance(im, (str, Path))  # read above
             return _to_pil(im)
         except (ValueError, OSError) as e:
             return e
@@ -750,12 +874,10 @@ AUDIO_CHUNK = 8  # audio clips decoded at a time: up to MAX_SECONDS each, so a b
 EMBED_MAX_SIDE = 2048  # images are shrunk to this before embedding, so a batch stays small in memory
 
 
-def _to_pil(im: ImageInput) -> Image.Image:
+def _to_pil(im: bytes | Image.Image) -> Image.Image:
     if isinstance(im, Image.Image):
         im = to_rgb(ImageOps.exif_transpose(im), white_level(im))
         if max(im.size) > EMBED_MAX_SIDE:
             im.thumbnail((EMBED_MAX_SIDE, EMBED_MAX_SIDE), Image.Resampling.LANCZOS)
         return im
-    if isinstance(im, (str, Path)):
-        im = Path(im).read_bytes()
     return load_image(im, draft=EMBED_MAX_SIDE, max_side=EMBED_MAX_SIDE)

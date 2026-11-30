@@ -315,6 +315,7 @@ def test_an_idle_model_is_unloaded_before_another_loads(monkeypatch):
     the next one is built, so a GPU that fits one model can switch; one held by an operation is
     kept, and goes when it is let go."""
     monkeypatch.setenv("FEWSHOT_MAX_MODELS", "1")
+    monkeypatch.setattr(embedders, "_device", lambda: "cuda")
     freed, loaded_during_build = [], []
     monkeypatch.setattr(embedders, "_free_gpu_memory", lambda: freed.append(1))
 
@@ -343,3 +344,34 @@ def test_an_idle_model_is_unloaded_before_another_loads(monkeypatch):
     embedders.get_embedder("m:d")  # c, let go while d loaded, goes once d is in
     assert embedders.loaded_embedders() == ["m:d"]
     assert len(freed) == 3
+
+
+def test_an_idle_model_stays_while_another_loads_on_the_cpu_or_after_a_failure(monkeypatch):
+    """On the CPU, and for a spec whose load failed before, nothing is unloaded before the build
+    (it may take minutes, or fail): the idle model goes only once the new one is in."""
+    monkeypatch.setenv("FEWSHOT_MAX_MODELS", "1")
+    monkeypatch.setattr(embedders, "_free_gpu_memory", lambda: None)
+    monkeypatch.setattr(embedders, "_loaded", {})
+    monkeypatch.setattr(embedders, "_failed", {})
+    during = []
+
+    def build(spec):
+        during.append([s for s in embedders.loaded_embedders() if s.startswith("m:")])
+        if spec == "m:bad" and len(during) == 3:  # its first load
+            raise RuntimeError("no network")
+        return ColorEmbedder()
+
+    monkeypatch.setattr(embedders, "_build", build)
+    monkeypatch.setattr(embedders, "_device", lambda: "cpu")
+    embedders.get_embedder("m:a")
+    embedders.get_embedder("m:b")
+    assert during[-1] == ["m:a"]
+    assert embedders.loaded_embedders() == ["m:b"]
+    with pytest.raises(ValueError, match="no network"):
+        embedders.get_embedder("m:bad")
+    assert embedders.loaded_embedders() == ["m:b"]  # a failed load unloads nothing
+    monkeypatch.setattr(embedders, "_device", lambda: "cuda")
+    embedders._failed["m:bad"] = (0.0, "long ago")  # pylint: disable=protected-access  # failed, but expired
+    embedders.get_embedder("m:bad")
+    assert during[-1] == ["m:b"]
+    assert embedders.loaded_embedders() == ["m:bad"]

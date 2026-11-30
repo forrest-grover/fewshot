@@ -902,7 +902,8 @@ def test_vectors_of_an_old_conversion_are_not_reused(ws, make, suffix):
 def test_an_example_that_cant_be_read_is_left_out_and_named(ws, caplog):
     """A damaged or deleted example's file doesn't stop the task: its fit leaves those examples out
     (a class left with none is one without examples), warns once naming each, and predicts with the
-    rest; evidence names only examples fitted on. The fit isn't kept, so a file put right is used again."""
+    rest; evidence names only examples fitted on. The fit is kept only while their files stay as they
+    were, so a file put right is used again."""
     t = make_task(ws)
     red0, _, green0, green1 = t.config.examples[:4]
     good = (t.path / red0.file).read_bytes()
@@ -925,9 +926,12 @@ def test_an_example_that_cant_be_read_is_left_out_and_named(ws, caplog):
         "No such file or directory"]  # logged once, not per fit
     assert pipe.near_duplicates(t, threshold=-1.0)  # the dupes check leaves them out too
     assert all(red0.id not in (d["a"], d["b"]) for d in pipe.near_duplicates(t, threshold=-1.0))
+    assert len(caplog.records) == 6  # the duplicate check's own, logged once
+    pipe.fitted(t)
+    assert len(caplog.records) == 6  # the fit's aren't logged again after the duplicate check's
     (t.path / red0.file).write_bytes(good)
     assert pipe.fitted(t).n_images == 4  # put right: used again
-    assert len(caplog.records) == 5  # the new set of warnings, without red0's
+    assert len(caplog.records) == 8  # the new set of warnings, without red0's
 
 
 def test_a_described_class_whose_examples_cant_be_read_keeps_its_text(ws, text_spec):

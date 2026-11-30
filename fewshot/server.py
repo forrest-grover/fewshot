@@ -13,6 +13,7 @@ import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from typing import Annotated, Any, TypeVar
 
 from fastapi import Depends, Request
@@ -20,7 +21,7 @@ from fastapi.responses import Response
 
 from . import errors
 from .auth import Sessions, WrongTokens
-from .embedders import DEFAULT_SPEC, PRESETS, check_embedder, get_embedder, is_registered, max_models
+from .embedders import DEFAULT_SPEC, PRESETS, check_embedder, get_embedder, is_registered, max_models, wait_for_other
 from .errors import ApiProblem, from_error
 from .exceptions import TaskNotFound, message
 from .jobs import Jobs
@@ -55,7 +56,9 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
         self._heavy: ThreadPoolExecutor | None = None  # made when first needed, after each shutdown too
         self._heavy_lock = threading.Lock()
         self._heavy_threads: set[threading.Thread] = set()  # those of the pools stopped (see ``stuck``)
-        self._inbox: OrderedDict[tuple[str, str, int, str, str], list[dict[str, Any]]] = OrderedDict()
+        # listing key -> (items, whether they still hold: see ``inbox_suggestions``)
+        self._inbox: OrderedDict[tuple[str, str, int, str, str], tuple[list[dict[str, Any]], Callable[[], bool]]] = (
+            OrderedDict())
         self._inbox_pending: dict[tuple[str, str, int, str, str], Future[list[dict[str, Any]]]] = {}
         self._inbox_lock = threading.Lock()
 
@@ -118,20 +121,28 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
         one listing come from one computation. Any change to the task is a new revision (a
         re-created task a new uid), so a kept listing is never stale (one computed as the task
         changed may be of the newer version, which is no worse). They are kept by folder too: a
-        task folder copied by hand has the same uid, and maybe revision, as its original. Requests
-        for a listing being computed wait for that computation (and its error) instead of
-        starting their own."""
+        task folder copied by hand has the same uid, and maybe revision, as its original. A
+        listing whose fit left examples out is kept only while that fit is (while the files of
+        those examples stay as they were, see ``Pipeline.fit``), and one made without a fit (none
+        of the examples could be read, say) isn't kept. Requests for a listing being computed
+        wait for that computation (and its error) instead of starting their own, for
+        ``embedders.LOAD_WAIT`` seconds at most (then ``ModelLoading``)."""
         cfg = task.config
         key = str(task.path), cfg.uid, cfg.revision, cfg.embedder, sort
         with self._inbox_lock:
             if (kept := self._inbox.get(key)) is not None:
-                self._inbox.move_to_end(key)
-                return kept
+                if kept[1]():
+                    self._inbox.move_to_end(key)
+                    return kept[0]
+                del self._inbox[key]
             pending = self._inbox_pending.get(key)
             mine = pending is None
             if pending is None:
                 pending = self._inbox_pending[key] = Future()
         if not mine:
+            wait_for_other(lambda timeout: bool(wait_futures([pending], timeout).done),
+                           f"Inbox suggestions of task {cfg.name!r} are being computed for another request; "
+                           "try again shortly")
             return pending.result()
         try:
             items = self.pipe.inbox_suggestions(task, sort)
@@ -140,11 +151,13 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
                 del self._inbox_pending[key]
             pending.set_exception(e)
             raise
+        current = self.pipe.fit_current(cfg)
         with self._inbox_lock:
             del self._inbox_pending[key]
-            self._inbox[key] = items
+            if current is not None:
+                self._inbox[key] = items, current
             while len(self._inbox) > INBOX_LISTINGS or (
-                    len(self._inbox) > 1 and sum(map(len, self._inbox.values())) > INBOX_ITEMS):
+                    len(self._inbox) > 1 and sum(len(v[0]) for v in self._inbox.values()) > INBOX_ITEMS):
                 self._inbox.popitem(last=False)
         pending.set_result(items)
         return items

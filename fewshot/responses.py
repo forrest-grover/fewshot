@@ -117,6 +117,8 @@ ERRORS: dict[int | str, dict[str, Any]] = {
     422: _problem("The request doesn't validate: errors lists every problem"),
     429: _problem("Too many wrong tokens from this address, or too many jobs running; see Retry-After"),
     500: _problem("Internal error"),
+    503: _problem("The model the request needs is still loading for another request, or the task is being "
+                  "fitted for one: try again after Retry-After"),
 }
 PRECONDITION: dict[int | str, dict[str, Any]] = {412: _problem("If-Match doesn't name the task's revision")}
 UPLOAD: dict[int | str, dict[str, Any]] = {415: _problem("Not a multipart/form-data body")}

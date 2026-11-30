@@ -51,7 +51,7 @@ Each of the main settings has an environment variable, and `fewshot serve -h` li
 
 Request bodies other than uploads are limited to 1 MB, or 16 MB for those that list ids, such as a bulk edit or an inbox accept.
 
-While a model loads, or downloads on first use, requests for other models go on. A request that needs the loading model waits up to 5 seconds and is then answered 503 `MODEL_LOADING` with `Retry-After`, so a slow download doesn't occupy every worker thread. A failed load is remembered for 30 seconds, and requests for that model fail at once with the same error. On SIGTERM or Ctrl-C, `fewshot serve` waits up to 30 seconds for requests in progress, then exits even if work such as a stalled download is still running.
+While a model loads, or downloads on first use, requests for other models go on. A request that needs the loading model waits up to 5 seconds and is then answered 503 `MODEL_LOADING` with `Retry-After`, so a slow download doesn't occupy every worker thread. The same goes for a request waiting for another to fit the task or compute its inbox suggestions: 5 seconds of waiting in all, for the fit and the model together. A failed load is remembered for 30 seconds, and requests for that model fail at once with the same error. On SIGTERM or Ctrl-C, `fewshot serve` waits up to 30 seconds for requests in progress, then exits even if work such as a stalled download is still running.
 
 ## Behind a reverse proxy
 
