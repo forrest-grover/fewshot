@@ -556,13 +556,13 @@ def test_inbox_listings_are_kept_while_the_task_is_unchanged(client, monkeypatch
     files = [("files", (f"b{i}.png", png(RED, noise=10, seed=90 + i), "image/png")) for i in range(3)]
     assert client.post(f"/api/tasks/{task}/inbox", files=files).status_code == 201
     calls = []
-    real = client.srv.pipe.inbox_suggestions
+    real = client.srv.pipe.inbox_listing
 
     def spy(t, sort="uncertain"):
         calls.append(sort)
         return real(t, sort)
 
-    monkeypatch.setattr(client.srv.pipe, "inbox_suggestions", spy)
+    monkeypatch.setattr(client.srv.pipe, "inbox_listing", spy)
     pages = [client.get(f"/api/tasks/{task}/inbox?limit=1&offset={i}").json() for i in range(3)]
     assert calls == ["uncertain"]
     assert len({p["items"][0]["id"] for p in pages}) == 3
@@ -737,9 +737,9 @@ def test_concurrent_requests_for_one_inbox_listing_compute_it_once(client, monke
         assert release.wait(5)
         if isinstance(result := outcome["result"], Exception):
             raise result
-        return result
+        return result, None
 
-    monkeypatch.setattr(client.srv.pipe, "inbox_suggestions", slow)
+    monkeypatch.setattr(client.srv.pipe, "inbox_listing", slow)
     for sort, expected in (("added", [{"id": "x"}]), ("novel", RuntimeError("boom"))):
         outcome["result"] = expected
         results: list[Any] = []

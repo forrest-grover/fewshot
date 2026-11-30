@@ -110,6 +110,15 @@ describe("a model still loading", () => {
     }
   });
 
+  it("stops waiting as soon as the request is aborted", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(loading());
+    const ctl = new AbortController();
+    const out = api.inbox("pets", "uncertain", 0, 10, ctl.signal).catch((e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 5));
+    ctl.abort();
+    expect(((await out) as Error).name).toBe("AbortError");
+  });
+
   it("fails after LOADING_TRIES, and another 503 at once", async () => {
     vi.useFakeTimers();
     try {

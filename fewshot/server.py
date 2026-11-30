@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import functools
 import logging
 import threading
 import time
@@ -21,7 +20,16 @@ from fastapi.responses import Response
 
 from . import errors
 from .auth import Sessions, WrongTokens
-from .embedders import DEFAULT_SPEC, PRESETS, check_embedder, get_embedder, is_registered, max_models, wait_for_other
+from .embedders import (
+    DEFAULT_SPEC,
+    PRESETS,
+    bounded_waits,
+    check_embedder,
+    get_embedder,
+    is_registered,
+    max_models,
+    wait_for_other,
+)
 from .errors import ApiProblem, from_error
 from .exceptions import TaskNotFound, message
 from .jobs import Jobs
@@ -95,9 +103,16 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
             pool.shutdown(wait=False, cancel_futures=True)
 
     async def run(self, fn: Callable[..., T], *args: Any) -> T:
-        """``fn(*args)`` on the heavy-work threads, so it waits there, not in Starlette's pool."""
+        """``fn(*args)`` on the heavy-work threads, so it waits there, not in Starlette's pool. Its
+        waits for other requests' work (a model they are loading, a fit or inbox listing they are
+        making) last ``embedders.LOAD_WAIT`` seconds in all, then raise ``ModelLoading`` (a 503 the
+        client tries again after; see ``bounded_waits``)."""
+        def bounded() -> T:
+            with bounded_waits():
+                return fn(*args)
+
         ctx = contextvars.copy_context()  # the request's (see ``preconditions``), as Starlette's pool does
-        return await asyncio.get_running_loop().run_in_executor(self.heavy, ctx.run, functools.partial(fn, *args))
+        return await asyncio.get_running_loop().run_in_executor(self.heavy, ctx.run, bounded)
 
     async def render(self, model: Any, fn: Callable[..., Any], *args: Any, status: int = 200) -> Response:
         """``fn(*args)`` on the heavy-work threads, as JSON validated as ``model`` (see ``_json``)."""
@@ -123,10 +138,11 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
         changed may be of the newer version, which is no worse). They are kept by folder too: a
         task folder copied by hand has the same uid, and maybe revision, as its original. A
         listing whose fit left examples out is kept only while that fit is (while the files of
-        those examples stay as they were, see ``Pipeline.fit``), and one made without a fit (none
-        of the examples could be read, say) isn't kept. Requests for a listing being computed
-        wait for that computation (and its error) instead of starting their own, for
-        ``embedders.LOAD_WAIT`` seconds at most (then ``ModelLoading``)."""
+        those examples stay as they were, see ``Pipeline.fit``): the fit it was predicted with,
+        whatever fit is kept by the time it is done. One made without a fit (none of the examples
+        could be read, say) isn't kept. Requests for a listing being computed wait for that
+        computation (and its error) instead of starting their own (as ``wait_for_other`` does: in
+        a request, for ``embedders.LOAD_WAIT`` seconds at most, then ``ModelLoading``)."""
         cfg = task.config
         key = str(task.path), cfg.uid, cfg.revision, cfg.embedder, sort
         with self._inbox_lock:
@@ -145,13 +161,12 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
                            "try again shortly")
             return pending.result()
         try:
-            items = self.pipe.inbox_suggestions(task, sort)
+            items, current = self.pipe.inbox_listing(task, sort)
         except BaseException as e:
             with self._inbox_lock:
                 del self._inbox_pending[key]
             pending.set_exception(e)
             raise
-        current = self.pipe.fit_current(cfg)
         with self._inbox_lock:
             del self._inbox_pending[key]
             if current is not None:

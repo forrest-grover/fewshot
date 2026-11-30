@@ -394,7 +394,7 @@ class TimmEmbedder(Embedder):
 
 
 _loaded: dict[str, Embedder] = {}  # in least- to most-recently used order
-LOAD_WAIT = 5.0  # seconds a request waits for another's load of the same model before giving up
+LOAD_WAIT = 5.0  # seconds a server request waits for other requests' work (see ``bounded_waits``) before giving up
 FAILED_LOAD_KEPT = 30.0  # seconds a failed load is remembered, so requests for it fail at once
 _load_lock = threading.Lock()  # guards the dicts here; never held while a model loads
 _spec_locks: dict[str, _Loading] = {}  # spec -> its load, while one is under way or awaited
@@ -465,9 +465,10 @@ class _Loading:
 
 @contextlib.contextmanager
 def cancellable(check: Callable[[], None]) -> Iterator[None]:
-    """While the block runs, a wait in this thread for a model another thread is loading calls
-    ``check()`` every tenth of a second, and lasts until the load ends (instead of ``LOAD_WAIT``)
-    unless ``check`` raises: a background job, which nobody waits on, gives up when cancelled."""
+    """While the block runs, a wait in this thread for another thread's work (a model it is
+    loading, say) calls ``check()`` every tenth of a second, and lasts until that work ends (even
+    in a ``bounded_waits`` block) unless ``check`` raises: a background job, which nobody waits
+    on, gives up when cancelled."""
     before = getattr(_waiting, "check", None)
     _waiting.check = check
     try:
@@ -484,10 +485,13 @@ def _failure(spec: str) -> ValueError | None:
 
 
 @contextlib.contextmanager
-def wait_budget() -> Iterator[None]:
-    """Within the block, this thread's waits for other requests (see ``wait_for_other``) last
-    ``LOAD_WAIT`` seconds in all, not each: a request queued behind another that is waiting for a
-    model gives up when the model would have made it give up. A block inside another shares its budget."""
+def bounded_waits() -> Iterator[None]:
+    """Within the block (a server request's work, see ``Server.run``), this thread's waits for
+    other requests' work (see ``wait_for_other``) last ``LOAD_WAIT`` seconds in all, not each, then
+    raise ``ModelLoading``: a slow download doesn't take every worker thread with it, and a request
+    queued behind another that is waiting for a model gives up when the model would have made it
+    give up. Outside any (the Python library, the CLI, ``watch``), they last until the work ends. A
+    block inside another shares its budget."""
     if getattr(_waiting, "left", None) is not None:
         yield
         return
@@ -499,20 +503,23 @@ def wait_budget() -> Iterator[None]:
 
 
 def wait_for_other(ready: Callable[[float], bool], busy: str) -> None:
-    """Wait for another request's work: ``ready(timeout)`` waits up to ``timeout`` seconds and says
-    whether it ended (a lock taken, say). Waits at most ``LOAD_WAIT`` seconds (what is left of them
-    in a ``wait_budget`` block), then raises ``ModelLoading(busy)``; in a ``cancellable`` block, as
-    long as it takes, unless the check raises."""
+    """Wait for another thread's work: ``ready(timeout)`` waits up to ``timeout`` seconds and says
+    whether it ended (a lock taken, say). In a ``bounded_waits`` block (a server request), waits
+    at most what is left of its ``LOAD_WAIT`` seconds, then raises ``ModelLoading(busy)``; in a
+    ``cancellable`` block, until the work ends unless the check raises; otherwise until it ends."""
     check: Callable[[], None] | None = getattr(_waiting, "check", None)
     if check is not None:
         while not ready(0.1):
             check()
         return
     left: float | None = getattr(_waiting, "left", None)
+    if left is None:  # not a server request: nothing would try again, so wait as long as it takes
+        while not ready(LOAD_WAIT):
+            pass
+        return
     start = time.monotonic()
-    done = ready(LOAD_WAIT if left is None else max(0.0, left))
-    if left is not None:
-        _waiting.left = max(0.0, left - (time.monotonic() - start))
+    done = ready(max(0.0, left))
+    _waiting.left = max(0.0, left - (time.monotonic() - start))
     if not done:
         raise ModelLoading(busy)
 
@@ -527,12 +534,13 @@ def get_embedder(spec: str = DEFAULT_SPEC) -> Embedder:
     """Load (once per process) and return the embedder for ``spec``.
 
     Loading one model (which may mean downloading it) doesn't block requests for other models. A
-    request for a model another thread is loading waits for that load, for up to ``LOAD_WAIT``
-    seconds, then raises ``ModelLoading``: a slow download doesn't take every worker thread with
-    it (a ``cancellable`` block waits as long as it takes). Raises ``ValueError`` with a short
-    reason if the model can't be loaded (a bad spec, no network, a model that doesn't exist); that
-    is remembered for ``FAILED_LOAD_KEPT`` seconds, so the requests queued behind a failing load,
-    and those right after, fail with it at once instead of each trying again.
+    request for a model another thread is loading waits for that load as ``wait_for_other`` does:
+    until it ends, but in a server request for ``LOAD_WAIT`` seconds at most (then
+    ``ModelLoading``), so a slow download doesn't take every worker thread with it. Raises
+    ``ValueError`` with a short reason if the model can't be loaded (a bad spec, no network, a
+    model that doesn't exist); that is remembered for ``FAILED_LOAD_KEPT`` seconds, so the
+    requests queued behind a failing load, and those right after, fail with it at once instead
+    of each trying again.
     """
     with _load_lock:
         if spec in _loaded:
@@ -566,10 +574,11 @@ def _load(spec: str) -> Embedder:
             raise failed
     gpu = _device() != "cpu"  # a bad FEWSHOT_DEVICE is reported as such, not as a model that couldn't load
     # Room for it first (idle models only), so a GPU that fits one model can switch models; on the
-    # CPU memory is rarely what runs out, and a spec that failed lately may well fail again, so
-    # neither unloads a model that may be wanted while this load takes minutes or fails.
+    # CPU memory is rarely what runs out, so no model that may be wanted is unloaded there while
+    # this load takes minutes or fails. (A spec that failed lately was refused above; one that
+    # failed longer ago, say for want of memory while another model was busy, gets its room.)
     with _load_lock:
-        evicted = _evict_locked(room=1) if gpu and spec not in _failed else []
+        evicted = _evict_locked(room=1) if gpu else []
     if evicted:
         _free_gpu_memory()
     try:

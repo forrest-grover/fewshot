@@ -46,9 +46,6 @@ def test_a_fit_that_left_examples_out_is_kept_while_their_files_stay_as_they_wer
     assert len(fits) == 1
     clf, kept = pipe.fit(t)
     assert [e.id for e in kept.examples] == [e.id for e in t.config.examples[2:]]  # the config fitted on
-    current = pipe.fit_current(t.config)
-    assert current is not None
-    assert current()
     (t.path / damaged.file).write_bytes(b"still junk")  # changed: tried again
     assert pipe.fitted(t) is not clf
     assert len(fits) == 2
@@ -62,6 +59,30 @@ def test_a_fit_that_left_examples_out_is_kept_while_their_files_stay_as_they_wer
     assert pipe.fitted(t).n_images == 4
     pipe.fitted(t)
     assert len(fits) == 5  # a whole fit is kept however old
+
+
+def test_a_file_put_right_while_the_fit_is_made_is_seen(ws, monkeypatch):
+    """An example's file is looked at as it is read, not after the fit: one deleted or damaged
+    when read and put right before the fit ends is used by the next call, not left out for
+    PARTIAL_FIT_KEPT seconds."""
+    t = red_blue_task(ws)
+    gone, damaged = t.config.examples[0], t.config.examples[1]
+    good = {e.file: (t.path / e.file).read_bytes() for e in (gone, damaged)}
+    (t.path / gone.file).unlink()
+    (t.path / damaged.file).write_bytes(b"junk")
+    pipe = Pipeline(ws)
+    real = pipe.readable_data
+
+    def repaired_meanwhile(*a, **k):
+        out = real(*a, **k)
+        for name, data in good.items():
+            (t.path / name).write_bytes(data)
+        return out
+
+    monkeypatch.setattr(pipe, "readable_data", repaired_meanwhile)
+    assert pipe.fitted(t).n_images == 2
+    monkeypatch.setattr(pipe, "readable_data", real)
+    assert pipe.fitted(t).n_images == 4
 
 
 def test_requests_waiting_for_a_partial_fit_use_it(ws, monkeypatch):
@@ -91,8 +112,9 @@ def test_requests_waiting_for_a_partial_fit_use_it(ws, monkeypatch):
 
 
 def test_waiting_for_another_requests_fit_gives_up_after_load_wait(ws, monkeypatch):
-    """A request waiting for a fit another request is making raises ModelLoading after LOAD_WAIT,
-    not when the fit ends; a job (``cancellable``) waits on, until it is cancelled."""
+    """A server request (``bounded_waits``) waiting for a fit another request is making raises
+    ModelLoading after LOAD_WAIT, not when the fit ends; a job (``cancellable``) waits on, until it
+    is cancelled; a library call (neither) waits until the fit is made, and uses it."""
     monkeypatch.setattr(embedders, "LOAD_WAIT", 0.1)
     t = red_blue_task(ws)
     pipe = Pipeline(ws)
@@ -108,7 +130,7 @@ def test_waiting_for_another_requests_fit_gives_up_after_load_wait(ws, monkeypat
     holder.start()
     assert entered.wait(5)
     start = time.monotonic()
-    with pytest.raises(ModelLoading, match="'t' is being fitted for another request"):
+    with embedders.bounded_waits(), pytest.raises(ModelLoading, match="'t' is being fitted for another request"):
         pipe.fitted(t)
     assert time.monotonic() - start < 2
     checks = []
@@ -120,8 +142,15 @@ def test_waiting_for_another_requests_fit_gives_up_after_load_wait(ws, monkeypat
 
     with embedders.cancellable(check), pytest.raises(InterruptedError):
         pipe.fitted(t)
+    library: list[object] = []
+    waiter = threading.Thread(target=lambda: library.append(pipe.fitted(t)))
+    waiter.start()
+    time.sleep(0.4)  # several LOAD_WAITs
+    assert waiter.is_alive()
     release.set()
     holder.join(5)
+    waiter.join(5)
+    assert library == [pipe.fitted(t)]  # the holder's fit
     assert pipe.fitted(t).n_images == 4
 
 
@@ -143,7 +172,7 @@ def test_requests_queued_behind_a_model_load_wait_load_wait_in_all(ws, monkeypat
 
     def one():
         start = time.monotonic()
-        with pytest.raises(ModelLoading):
+        with embedders.bounded_waits(), pytest.raises(ModelLoading):
             pipe.fitted(t, cfg)
         took.append(time.monotonic() - start)
 
@@ -165,12 +194,12 @@ def _never(timeout):
 
 
 def test_a_wait_budget_is_shared_by_blocks_inside_it(monkeypatch):
-    """An inner wait_budget shares the outer one's seconds."""
+    """An inner bounded_waits block shares the outer one's seconds."""
     monkeypatch.setattr(embedders, "LOAD_WAIT", 0.1)
-    with embedders.wait_budget():
+    with embedders.bounded_waits():
         with pytest.raises(ModelLoading, match="busy"):
             embedders.wait_for_other(_never, "busy")
-        with embedders.wait_budget():
+        with embedders.bounded_waits():
             start = time.monotonic()
             with pytest.raises(ModelLoading):
                 embedders.wait_for_other(_never, "busy")
@@ -283,13 +312,13 @@ def test_inbox_listings_from_a_partial_fit_are_kept_only_while_it_holds(client, 
     good = (t.path / ex.file).read_bytes()
     (t.path / ex.file).unlink()
     calls = []
-    real = srv.pipe.inbox_suggestions
+    real = srv.pipe.inbox_listing
 
     def spy(task, sort="uncertain"):
         calls.append(sort)
         return real(task, sort)
 
-    monkeypatch.setattr(srv.pipe, "inbox_suggestions", spy)
+    monkeypatch.setattr(srv.pipe, "inbox_listing", spy)
     srv.inbox_suggestions(t, "uncertain")
     srv.inbox_suggestions(t, "uncertain")
     assert len(calls) == 1  # kept while the file stays gone
@@ -308,8 +337,50 @@ def test_inbox_listings_from_a_partial_fit_are_kept_only_while_it_holds(client, 
     assert len(calls) == 4  # not kept
 
 
+def test_an_inbox_listing_is_kept_by_the_fit_it_was_made_with(client, monkeypatch):
+    """A listing predicted with a partial fit that a whole fit replaces before the listing is done
+    is kept only while the partial fit holds (here: not at all, its example is back), not while
+    the whole fit does."""
+    srv = client.srv
+    t = red_blue_task(srv.ws)
+    t.add_to_inbox([(png(RED, seed=20), "q.png")])
+    ex = t.config.examples[0]
+    good = (t.path / ex.file).read_bytes()
+    (t.path / ex.file).unlink()
+    real_queries = srv.pipe._embed_queries  # pylint: disable=protected-access
+    fitted, go_on = threading.Event(), threading.Event()
+
+    def slow_queries(*a, **k):  # after the listing's (partial) fit
+        if threading.current_thread().name == "listing":
+            fitted.set()
+            assert go_on.wait(5)
+        return real_queries(*a, **k)
+
+    monkeypatch.setattr(srv.pipe, "_embed_queries", slow_queries)
+    lister = threading.Thread(target=srv.inbox_suggestions, args=(t, "uncertain"), name="listing")
+    lister.start()
+    assert fitted.wait(5)
+    (t.path / ex.file).write_bytes(good)
+    assert len(srv.pipe.fit(t)[1].examples) == 4  # another request's whole fit, now the one kept
+    go_on.set()
+    lister.join(5)
+    calls = []
+    real = srv.pipe.inbox_listing
+
+    def spy(task, sort="uncertain"):
+        calls.append(sort)
+        return real(task, sort)
+
+    monkeypatch.setattr(srv.pipe, "inbox_listing", spy)
+    srv.inbox_suggestions(t, "uncertain")
+    assert calls == ["uncertain"]  # made again, with the whole fit
+    srv.inbox_suggestions(t, "uncertain")
+    assert calls == ["uncertain"]  # and that one is kept
+
+
 def test_a_request_waiting_for_an_inbox_listing_gives_up_after_load_wait(client, monkeypatch):
-    """A request for a listing another request is computing waits LOAD_WAIT, then ModelLoading."""
+    """A request (``bounded_waits``) for a listing another request is computing waits LOAD_WAIT,
+    then ModelLoading."""
     monkeypatch.setattr(embedders, "LOAD_WAIT", 0.1)
     srv = client.srv
     t = red_blue_task(srv.ws)
@@ -318,13 +389,13 @@ def test_a_request_waiting_for_an_inbox_listing_gives_up_after_load_wait(client,
     def slow(_task, _sort="uncertain"):
         entered.set()
         assert release.wait(5)
-        return []
+        return [], None
 
-    monkeypatch.setattr(srv.pipe, "inbox_suggestions", slow)
+    monkeypatch.setattr(srv.pipe, "inbox_listing", slow)
     first = threading.Thread(target=srv.inbox_suggestions, args=(t, "added"))
     first.start()
     assert entered.wait(5)
-    with pytest.raises(ModelLoading, match="being computed for another request"):
+    with embedders.bounded_waits(), pytest.raises(ModelLoading, match="being computed for another request"):
         srv.inbox_suggestions(t, "added")
     release.set()
     first.join(5)

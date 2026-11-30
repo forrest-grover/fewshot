@@ -753,15 +753,15 @@ def _start_load(spec):
 
 
 def test_a_request_waiting_for_a_hung_load_gives_up(monkeypatch):
-    """A request for a model another thread is loading waits only LOAD_WAIT seconds, then raises
-    ModelLoading (a 503): a stalled download doesn't hold every worker thread; the load itself
-    goes on, and its model is then served."""
+    """A server request (a ``bounded_waits`` block) for a model another thread is loading waits
+    only LOAD_WAIT seconds, then raises ModelLoading (a 503): a stalled download doesn't hold every
+    worker thread; the load itself goes on, and its model is then served."""
     monkeypatch.setattr(embedders, "LOAD_WAIT", 0.1)
     release, started, builds = _blocking_build(monkeypatch)
     loader, loaded = _start_load("slow:hung")
     assert started.wait(5)
     try:
-        with pytest.raises(ModelLoading, match="'slow:hung' is still loading"):
+        with embedders.bounded_waits(), pytest.raises(ModelLoading, match="'slow:hung' is still loading"):
             get_embedder("slow:hung")
     finally:
         release.set()
@@ -770,6 +770,26 @@ def test_a_request_waiting_for_a_hung_load_gives_up(monkeypatch):
     assert builds == ["slow:hung"]
     assert "slow:hung" not in embedders._spec_locks  # pylint: disable=protected-access
     embedders._loaded.pop("slow:hung")  # pylint: disable=protected-access
+
+
+def test_outside_a_server_request_a_wait_for_a_load_lasts_until_it_ends(monkeypatch):
+    """The Python library, the CLI and ``watch`` (no ``bounded_waits`` block) wait for another
+    thread's load of a model however long it takes: nothing there would try again after a
+    ModelLoading."""
+    monkeypatch.setattr(embedders, "LOAD_WAIT", 0.05)
+    release, started, builds = _blocking_build(monkeypatch)
+    loader, loaded = _start_load("slow:lib")
+    assert started.wait(5)
+    waiter, waited = _start_load("slow:lib")
+    threading.Event().wait(0.3)  # several LOAD_WAITs
+    assert waiter.is_alive()
+    assert not waited
+    release.set()
+    for t in (loader, waiter):
+        t.join(5)
+    assert waited == loaded
+    assert builds == ["slow:lib"]
+    embedders._loaded.pop("slow:lib")  # pylint: disable=protected-access
 
 
 def test_a_failed_load_fails_its_waiters_and_is_remembered_briefly(monkeypatch):

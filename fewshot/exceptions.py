@@ -115,8 +115,9 @@ class NoExamples(Refused):
 
 
 class ModelLoading(Exception):
-    """A model another request is loading that didn't finish loading within the wait allowed
-    (``embedders.LOAD_WAIT``): try again shortly. Not a ``ValueError``, so nothing that reports
+    """A model another request is loading (or a fit or listing another request is making) that
+    didn't finish within the wait a server request allows (``embedders.LOAD_WAIT``, see
+    ``bounded_waits``): try again shortly. Not a ``ValueError``, so nothing that reports
     refused items swallows it."""
 
     code = "MODEL_LOADING"

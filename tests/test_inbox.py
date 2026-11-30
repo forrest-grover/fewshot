@@ -167,7 +167,7 @@ def test_api(client, monkeypatch):
     def broken(*_args):
         raise ValueError("Could not load embedder")
 
-    monkeypatch.setattr(client.srv.pipe, "inbox_suggestions", broken)
+    monkeypatch.setattr(client.srv.pipe, "inbox_listing", broken)
     assert client.get("/api/tasks/t/inbox").status_code == 400
 
 

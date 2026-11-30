@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import heapq
 import logging
 import os
@@ -28,7 +29,6 @@ from .embedders import (
     hold,
     spec_media,
     spec_supports_text,
-    wait_budget,
     wait_for_other,
 )
 from .images import conversion_key, image_id, load_image, to_rgb, white_level
@@ -397,61 +397,60 @@ class Pipeline:
         A fit is kept until the task changes. One that left examples out is kept only while their
         files stay as they were (each is looked at again on every call, so a repaired file is used
         at once) and for ``PARTIAL_FIT_KEPT`` seconds at most. Requests for a fit another request is
-        making wait for it, for ``LOAD_WAIT`` seconds in all (counting a wait for the model), then
-        raise ``ModelLoading`` (as long as it takes in a ``cancellable`` block, see ``embedders``)."""
+        making wait for it (as ``wait_for_other`` does: until it is made, but in a server request
+        for ``LOAD_WAIT`` seconds in all, counting a wait for the model, then ``ModelLoading``)."""
         cfg = cfg or task.config  # one snapshot: another thread may swap in a reloaded config
+        fit = self._fitting_of(task, cfg)
+        return fit.clf, fit.kept or cfg
+
+    def _fitting_of(self, task: Task, cfg: TaskConfig) -> _Fit:
+        """``fit``'s fit of ``cfg``: the one kept, or a new one."""
         # The model's namespace is part of the key, so re-registering a spec's embedder refits.
         stamp = _stamp(cfg)
         if hit := self._kept_fit(cfg.name, stamp):
-            return hit.clf, hit.kept or cfg
+            return hit
         key = (cfg.name, stamp)
         with self._lock:
             gate = self._fitting.setdefault(key, _Gate())
             gate.users += 1
         try:
-            with wait_budget():
-                wait_for_other(lambda timeout: gate.lock.acquire(timeout=timeout),
-                               f"Task {cfg.name!r} is being fitted for another request; try again shortly")
-                try:
-                    if hit := self._kept_fit(cfg.name, stamp):  # fitted by another request while this one waited
-                        return hit.clf, hit.kept or cfg
-                    return self._fit(task, cfg, stamp)
-                finally:
-                    gate.lock.release()
+            wait_for_other(lambda timeout: gate.lock.acquire(timeout=timeout),
+                           f"Task {cfg.name!r} is being fitted for another request; try again shortly")
+            try:
+                if hit := self._kept_fit(cfg.name, stamp):  # fitted by another request while this one waited
+                    return hit
+                return self._fit(task, cfg, stamp)
+            finally:
+                gate.lock.release()
         finally:
             with self._lock:
                 gate.users -= 1
                 if not gate.users:
                     del self._fitting[key]
 
-    def _fit(self, task: Task, cfg: TaskConfig, stamp: tuple[str, int, str]) -> tuple[Classifier, TaskConfig]:
-        """``fit`` itself, holding its gate: fit ``cfg`` and keep the fit."""
-        kept, data, skipped = self.readable_data(task, cfg)
+    def _fit(self, task: Task, cfg: TaskConfig, stamp: tuple[str, int, str]) -> _Fit:
+        """``fit`` itself, holding its gate: fit ``cfg`` and keep the fit. The files of the
+        examples left out are looked at as they are read (see ``_decode``), so a change to one
+        while the fit is made is seen afterwards."""
+        with _failed_reads() as seen:
+            kept, data, skipped = self.readable_data(task, cfg)
         self._report(cfg.name, "fit", skipped)
         clf = new_classifier(cfg).fit(data)
         ids = {e.id for e in kept.examples}
-        probe = {p: _signature(p) for p in (task.path / e.file for e in cfg.examples if e.id not in ids)}
+        probe = {p: seen.get(p, _signature(p)) for p in (task.path / e.file for e in cfg.examples if e.id not in ids)}
         fit = _Fit(stamp, clf, kept if skipped else None, probe, time.monotonic())
         with self._lock:
             # A slow fit of an older revision mustn't replace a newer one fitted meanwhile.
             cur = self._fitted.get(cfg.name)
             if cur is None or cur.stamp[0] != stamp[0] or cur.stamp[1] <= stamp[1]:
                 self._fitted[cfg.name] = fit
-        return clf, kept
+        return fit
 
     def _kept_fit(self, name: str, stamp: tuple[str, int, str]) -> _Fit | None:
         """The fit kept for task ``name`` at ``stamp``, if it still holds (see ``fit``)."""
         with self._lock:
             hit = self._fitted.get(name)
         return hit if hit is not None and hit.stamp == stamp and hit.current() else None
-
-    def fit_current(self, cfg: TaskConfig) -> Callable[[], bool] | None:
-        """How to tell whether the fit kept for ``cfg`` (the one its predictions came from) still
-        holds, or None if none is kept (the task couldn't be fitted, say): something computed
-        from it stays right while it holds (see ``fit``)."""
-        with self._lock:
-            hit = self._fitted.get(cfg.name)
-        return hit.current if hit is not None and hit.stamp == _stamp(cfg) else None
 
     def _report(self, name: str, what: str, skipped: list[str]) -> None:
         """Log ``skipped``, the warnings of examples task ``name``'s ``what`` (a fit, or the
@@ -488,12 +487,17 @@ class Pipeline:
         if top_k is not None and top_k < 1:
             raise ValueError(f"top_k must be at least 1, got {top_k}")
         task = self.ws.get(task) if isinstance(task, str) else task
-        cfg = cfg or task.config
+        return self._predict(task, images, top_k, progress, evidence, cfg or task.config)[0]
+
+    def _predict(self, task: Task, images: Sequence[ImageInput], top_k: int | None,  # pylint: disable=too-many-arguments,too-many-positional-arguments
+                 progress: Progress | None, evidence: int, cfg: TaskConfig) -> tuple[list[Prediction], _Fit]:
+        """``predict``, and the fit it predicted with."""
         errors: dict[int, str] = {}
         with hold(cfg.embedder):  # one model for the fit and every chunk of images
-            clf, fitted_on = self.fit(task, cfg)
+            fit = self._fitting_of(task, cfg)
+            clf, fitted_on = fit.clf, fit.kept or cfg
             if not images:
-                return []
+                return [], fit
             Q = self._embed_queries(cfg, images, errors, progress)
         scored = predict_views(clf, Q, crop_search(cfg) == "best") if Q.ndim == 3 else clf.predict_full(Q)
         thr = threshold_for(cfg, clf)
@@ -501,7 +505,7 @@ class Pipeline:
                  for i, row in enumerate(zip(*scored, strict=True))]
         if evidence > 0:
             _attach_evidence(clf, fitted_on, Q[:, 0] if Q.ndim == 3 else Q, preds, evidence)
-        return [replace(p, revision=cfg.revision) for p in preds]
+        return [replace(p, revision=cfg.revision) for p in preds], fit
 
     def _embed_queries(self, cfg: TaskConfig, images: Sequence[ImageInput], errors: dict[int, str],
                        progress: Progress | None) -> Vectors:
@@ -536,17 +540,24 @@ class Pipeline:
         ``margin``; with no class to predict yet (none with examples or a usable description),
         there is no prediction.
         """
+        return self.inbox_listing(task, sort)[0]
+
+    def inbox_listing(self, task: Task, sort: str = "uncertain"
+                      ) -> tuple[list[dict[str, Any]], Callable[[], bool] | None]:
+        """``inbox_suggestions``, and how to tell whether they still hold: while the fit they were
+        predicted with does (see ``fit``; a newer fit kept meanwhile doesn't make them right), or
+        None if no fit was used (no class to predict yet, or no example could be read)."""
         orders = {"uncertain", "confident", "novel", "added"}
         if sort not in orders:
             raise ValueError(f"sort must be one of {sorted(orders)}, got {sort!r}")
         cfg = task.config
         items = [x.model_dump() for x in cfg.inbox]
         if not items or not _predictable(cfg):
-            return items
+            return items, None
         try:
-            preds = self.predict(task, [task.path / x.file for x in cfg.inbox], top_k=3, cfg=cfg)
+            preds, fit = self._predict(task, [task.path / x.file for x in cfg.inbox], 3, None, 0, cfg)
         except NotReady:  # the only examples' files can't be read (see ``readable``)
-            return items
+            return items, None
         for item, p in zip(items, preds, strict=True):
             top = list(p.scores.values())
             item["prediction"] = p.to_dict()
@@ -556,7 +567,7 @@ class Pipeline:
                 "confident": lambda i: (i["prediction"]["confidence"] is None, -(i["prediction"]["confidence"] or 0)),
                 "novel": lambda i: (i["prediction"]["similarity"] is None, i["prediction"]["similarity"] or 0),
                 "added": lambda i: ()}
-        return sorted(items, key=keys[sort])
+        return sorted(items, key=keys[sort]), fit.current
 
     # ---- data checks -------------------------------------------------
     def near_duplicates(self, task: Task, threshold: float = 0.95, limit: int = 500) -> list[dict[str, Any]]:
@@ -625,6 +636,23 @@ def _signature(path: Path) -> tuple[int, int] | None:
     except OSError:
         return None
     return st.st_mtime_ns, st.st_size
+
+
+_reads = threading.local()  # .failed: see ``_failed_reads``
+
+
+@contextlib.contextmanager
+def _failed_reads() -> Iterator[dict[Path, tuple[int, int] | None]]:
+    """Within the block, ``_decode`` notes in the dict yielded each file this thread couldn't read
+    or decode, with its ``_signature`` from just before it was read: a change to the file after
+    that read then always shows (see ``_Fit.current``)."""
+    before = getattr(_reads, "failed", None)
+    seen: dict[Path, tuple[int, int] | None] = {}
+    _reads.failed = seen
+    try:
+        yield seen
+    finally:
+        _reads.failed = before
 
 
 def _left_out(e: Example, why: str) -> str:
@@ -832,12 +860,7 @@ def _decode(todo: list[tuple[int, str | None, Embeddable]], errors: dict[int, st
     for _, _, im in todo:
         src = im.source if isinstance(im, Crop) else im
         sources.setdefault(id(src), src)
-    # PIL images are converted here, one at a time: the same lazily loaded image can come more
-    # than once, and Pillow reads its file without a lock, so threads would garble its pixels.
-    done = {j: one(src) for j, src in sources.items() if isinstance(src, Image.Image)}
-    rest = [j for j in sources if j not in done]
-    with ThreadPoolExecutor(max_workers=max(1, min(DECODE_THREADS, len(rest)))) as pool:
-        done.update(zip(rest, pool.map(one, [sources[j] for j in rest]), strict=True))
+    done = _decode_sources(sources, one)
     decoded = []
     for i, k, im in todo:
         r = done[id(im.source if isinstance(im, Crop) else im)]
@@ -849,6 +872,26 @@ def _decode(todo: list[tuple[int, str | None, Embeddable]], errors: dict[int, st
         # An OSError by its description, not its path on the server (an example's warning names its file).
         errors[i] = f"Not a readable {what}: {r.strerror or r}" if isinstance(r, OSError) else str(r)
     return decoded
+
+
+def _decode_sources(sources: dict[int, ImageInput], one: Callable[[ImageInput], Any]) -> dict[int, Any]:
+    """``one(source)`` (a decoded image or clip, or the exception) of each of ``sources``, by id,
+    for ``_decode``. In a ``_failed_reads`` block, each file that fails is noted there with its
+    signature from before it was read."""
+    failed = getattr(_reads, "failed", None)
+    sigs = {} if failed is None else {j: (Path(src), _signature(Path(src)))
+                                      for j, src in sources.items() if isinstance(src, (str, Path))}
+    # PIL images are converted here, one at a time: the same lazily loaded image can come more
+    # than once, and Pillow reads its file without a lock, so threads would garble its pixels.
+    done = {j: one(src) for j, src in sources.items() if isinstance(src, Image.Image)}
+    rest = [j for j in sources if j not in done]
+    with ThreadPoolExecutor(max_workers=max(1, min(DECODE_THREADS, len(rest)))) as pool:
+        done.update(zip(rest, pool.map(one, [sources[j] for j in rest]), strict=True))
+    if failed is not None:
+        for j, (path, sig) in sigs.items():
+            if isinstance(done[j], Exception):
+                failed.setdefault(path, sig)
+    return done
 
 
 def _cut(decoded: Any, box: Region, emb: Embedder) -> Any:

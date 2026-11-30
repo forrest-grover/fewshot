@@ -346,9 +346,10 @@ def test_an_idle_model_is_unloaded_before_another_loads(monkeypatch):
     assert len(freed) == 3
 
 
-def test_an_idle_model_stays_while_another_loads_on_the_cpu_or_after_a_failure(monkeypatch):
-    """On the CPU, and for a spec whose load failed before, nothing is unloaded before the build
-    (it may take minutes, or fail): the idle model goes only once the new one is in."""
+def test_an_idle_model_stays_while_another_loads_on_the_cpu(monkeypatch):
+    """On the CPU nothing is unloaded before the build (it may take minutes, or fail): the idle
+    model goes only once the new one is in. On a GPU, a spec whose load failed longer ago than
+    FAILED_LOAD_KEPT (for want of memory while another model was busy, say) gets its room first."""
     monkeypatch.setenv("FEWSHOT_MAX_MODELS", "1")
     monkeypatch.setattr(embedders, "_free_gpu_memory", lambda: None)
     monkeypatch.setattr(embedders, "_loaded", {})
@@ -373,5 +374,5 @@ def test_an_idle_model_stays_while_another_loads_on_the_cpu_or_after_a_failure(m
     monkeypatch.setattr(embedders, "_device", lambda: "cuda")
     embedders._failed["m:bad"] = (0.0, "long ago")  # pylint: disable=protected-access  # failed, but expired
     embedders.get_embedder("m:bad")
-    assert during[-1] == ["m:b"]
+    assert during[-1] == []  # m:b was unloaded to make room
     assert embedders.loaded_embedders() == ["m:bad"]

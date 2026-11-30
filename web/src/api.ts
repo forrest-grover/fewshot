@@ -103,7 +103,17 @@ function req<T>(method: string, url: string, body?: unknown, signal?: AbortSigna
 }
 
 /** How many times a request answered 503 MODEL_LOADING is sent again. */
-export const LOADING_TRIES = 12;
+export const LOADING_TRIES = 60; // some ten minutes, for a first download or a big first fit
+
+/** Waits ``ms``, or throws as soon as ``signal`` aborts (as ``fetch`` would). */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason as Error); return; }
+    const stop = () => { clearTimeout(timer); reject(signal?.reason as Error); };
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(); }, ms);
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+}
 
 async function send<T>(method: string, url: string, body: unknown, signal: AbortSignal | undefined, headers: Record<string, string>): Promise<T> {
   const init: RequestInit = { method, signal };
@@ -120,8 +130,7 @@ async function send<T>(method: string, url: string, body: unknown, signal: Abort
     const code = ((await r.clone().json().catch(() => null)) as { code?: unknown } | null)?.code;
     if (code !== "MODEL_LOADING") break;
     const wait = Number(r.headers.get("Retry-After") ?? "5");
-    await new Promise((res) => setTimeout(res, 1000 * (Number.isFinite(wait) ? Math.min(Math.max(wait, 1), 30) : 5)));
-    if (signal?.aborted) throw signal.reason;
+    await pause(1000 * (Number.isFinite(wait) ? Math.min(Math.max(wait, 1), 30) : 5), signal);
     r = await fetch(url, init);
   }
   if (r.status === 401 && url !== "/api/login") {
