@@ -1317,9 +1317,11 @@ main:focus {
   user-select: none;
 }
 
-/* Label mode: a drag draws a box. */
+/* Highlight mode: a drag draws a box, and the outline shows the mode is on. */
 .region-frame.drawing {
   cursor: crosshair;
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
 }
 
 /* A spectrogram as a seek bar. */
@@ -1558,10 +1560,15 @@ main:focus {
   background: var(--bg);
 }
 
-/* Under the picture: the clip's play button and time, the hint for what a drag does, and label mode. */
+/* Under the picture: the clip's play button and time, then the highlight controls. */
 .lightbox-tools {
   gap: 10px;
   min-height: 32px;
+}
+
+.highlight-tools {
+  display: flex;
+  gap: 4px;
 }
 
 .player-toggle {
