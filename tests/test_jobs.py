@@ -504,7 +504,8 @@ def test_a_comparison_after_a_rename_runs_again_only_what_failed(client, monkeyp
 
 @pytest.mark.parametrize("kind", ["evaluate", "compare"])
 def test_a_damaged_task_still_fails_as_internal(client, monkeypatch, kind):
-    """Image files missing from a task that is still there are a fault, not a task gone away."""
+    """Image files missing from a task that is still there are not a task gone away: with none of
+    its examples readable, it has none to evaluate, and the error names one of them."""
     task = api_task(client, n=2)
     started, release = stall_embedding(client, monkeypatch)
     jid = start_job(client, task, kind)
@@ -513,11 +514,13 @@ def test_a_damaged_task_still_fails_as_internal(client, monkeypatch, kind):
         f.unlink()
     release.set()
     job = wait_for_job(client, jid)
+    said = "None of the task's examples can be read: Example "
     if kind == "evaluate":
-        assert (job["status"], job["problem"]["code"]) == ("failed", "INTERNAL")
+        assert (job["status"], job["problem"]["code"]) == ("failed", "NO_EXAMPLES")
+        assert job["problem"]["detail"].startswith(said)
     else:  # each embedder's error is in the result
         assert job["status"] == "done"
-        assert job["result"]["results"][0]["error"] == "FileNotFoundError (see the server log)"
+        assert job["result"]["results"][0]["error"].startswith(said)
 
 
 def test_the_synchronous_evaluation_of_a_task_deleted_meanwhile(client, monkeypatch):
@@ -532,3 +535,39 @@ def test_the_synchronous_evaluation_of_a_task_deleted_meanwhile(client, monkeypa
     monkeypatch.setattr(client.srv.pipe, "embed_images", deleting)
     r = client.post(f"/api/tasks/{task}/evaluate")
     assert (r.status_code, r.json()["code"]) == (404, "TASK_NOT_FOUND")
+
+
+def test_a_job_waiting_for_a_model_load_stops_when_cancelled(monkeypatch):
+    """A job waiting for a model another thread is loading (which may take minutes) stops when
+    cancelled, so it no longer counts towards the job limit; the load goes on."""
+    from fewshot import embedders  # pylint: disable=import-outside-toplevel
+
+    release, started = threading.Event(), threading.Event()
+
+    def build(_spec):
+        started.set()
+        assert release.wait(5)
+        return ColorEmbedder()
+
+    monkeypatch.setattr(embedders, "_build", build)
+    loader = threading.Thread(target=embedders.get_embedder, args=("slow:jobwait",))
+    loader.start()
+    try:
+        assert started.wait(5)
+        jobs = Jobs()
+        job = jobs.start(Job(task="t", kind="evaluate"), lambda progress: embedders.get_embedder("slow:jobwait"),
+                         limit=1)
+        deadline = time.monotonic() + 5
+        while embedders._spec_locks["slow:jobwait"].users < 2:  # pylint: disable=protected-access
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        job.request_cancel()
+        while job.finished is None:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert job.status == "cancelled"
+        jobs.start(Job(task="t", kind="other"), lambda progress: None, limit=1)  # room for another
+    finally:
+        release.set()
+        loader.join(5)
+        embedders.unregister_embedder("slow:jobwait")

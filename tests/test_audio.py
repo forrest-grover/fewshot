@@ -18,6 +18,7 @@ from fewshot import audio as audio_module
 from fewshot import embedders
 from fewshot.audio import ClapEmbedder, WhisperEmbedder, audio_ext, decode_audio, probe_audio, windows
 from fewshot.embedders import register_embedder, spec_media, spec_supports_text, unregister_embedder
+from fewshot.evaluate import evaluate_task
 from fewshot.media import media_ext
 from fewshot.pipeline import Pipeline, name_template
 from tests.conftest import HIGH, LOW, MID, RED, TONE_RATE, TextTone, ToneEmbedder, encoded, png, tone, wav
@@ -607,17 +608,23 @@ def test_an_audio_task_stores_predicts_and_evaluates(ws):
         pipe.embed_images("fake:tone", [(None, Image.new("RGB", (4, 4)))])
 
 
-def test_a_clip_with_nan_samples_is_refused_and_predicted_around(ws):
+def test_a_clip_with_nan_samples_is_refused_and_predicted_around(ws, caplog):
     """A clip with a NaN sample isn't added as an example, and as a file to predict gets an error
-    while the rest are classified. One stored before samples were checked fails the task's fit with
-    the file's problem, as a damaged stored image does, not with the embedder returning NaN."""
+    while the rest are classified. One stored before samples were checked is left out of the task's
+    fit and evaluation with a warning naming it, as a damaged stored image is, and the rest predict."""
     x = tone(LOW)
     x[100] = np.nan
     old = tone_task(ws, "old")
-    (old.path / old.config.examples[0].file).write_bytes(_float_wav(x))  # as if stored before the check
+    ex = old.config.examples[0]
+    (old.path / ex.file).write_bytes(_float_wav(x))  # as if stored before the check
     pipe = Pipeline(ws)
-    with pytest.raises(ValueError, match="Not a readable audio file: some of its samples"):
-        pipe.fitted(old)
+    assert [p.label for p in pipe.predict(old, [wav(LOW, seed=9), wav(HIGH, seed=9)])] == ["low", "high"]
+    assert f"Example {ex.id} of class 'low' ({ex.file}) is left out: Not a readable audio file: some of its" \
+        in caplog.text
+    r = evaluate_task(pipe, old)
+    assert r["n_examples"] == 8
+    assert ex.id not in {p["id"] for p in r["predictions"]}
+    assert r["warnings"][0].startswith(f"Example {ex.id} of class 'low'")
     t = tone_task(ws)
     bad = t.add_examples([(_float_wav(x), "low", "bad.wav")])
     assert "some of its samples are NaN or infinite" in str(bad[0])

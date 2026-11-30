@@ -43,7 +43,7 @@ from .cli_common import FLAGS as _FLAGS
 from .cli_common import add_files as _add_files
 from .folders import class_folders
 from .store import Task
-from .text import check_class_name, near_miss
+from .text import check_class_name, existing, near_miss
 
 commands = App()  # the top-level commands defined here
 cls_app = command_group("Manage a task's classes: list, add, describe, rename, delete, set thresholds.")
@@ -231,7 +231,7 @@ def class_add(
     SigLIP), it is then predicted zero-shot from its description.
     """
     t = get_task(root, name)
-    existed = label.strip() in t.class_names()
+    existed = existing(label.strip(), t.class_names()) in t.class_names()
     try:
         t.upsert_class(label, description)
     except (KeyError, ValueError) as e:  # KeyError: the task was deleted meanwhile
@@ -282,7 +282,7 @@ def class_threshold(
     if (value is None) == (not clear):
         usage("Give either a threshold or --clear")
     t = get_task(root, name)
-    check_class(t, label)
+    label = check_class(t, label)
     try:
         t.set_class_thresholds({label: value})
     except KeyError as e:
@@ -299,7 +299,7 @@ def class_rename(
 ) -> None:
     """Rename a class, relabelling its examples (one undo step)."""
     t = get_task(root, name)
-    check_class(t, label)
+    label = check_class(t, label)
     n = sum(e.label == label for e in t.config.examples)
     try:
         t.rename_class(label, new_label)
@@ -312,7 +312,7 @@ def class_rename(
 def class_rm(name: str = TASK_ARG, label: str = CLASS_ARG, root: Path | None = ROOT_OPT) -> None:
     """Delete a class and its examples (alias: delete; undo brings them back)."""
     t = get_task(root, name)
-    check_class(t, label)
+    label = check_class(t, label)
     try:
         n = t.delete_class(label)
     except KeyError as e:

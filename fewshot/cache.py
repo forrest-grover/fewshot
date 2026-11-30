@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 BUSY_TIMEOUT = 30.0  # seconds to wait for another process's write to finish
+WRITE_TRY = 0.05  # seconds one try of a write waits for the write lock, holding up this process's reads
 # Suffix of the key a flip-averaged image embedding is cached under (as pipeline.FLIP_KEY, which
 # writes them); pruning keeps every key of each image in use (see ``image_keys``).
 FLIP_KEY = ":flip"
@@ -228,27 +229,40 @@ class EmbeddingCache:
         if not items or self.read_only:
             return
         rows = [(spec, k, np.asarray(v, dtype=np.float32).tobytes()) for k, v in items.items()]
-        with self._lock:
-            try:
+        deadline = time.monotonic() + BUSY_TIMEOUT
+        while True:
+            # Each try waits for the write lock only WRITE_TRY seconds, holding ``_lock``: between
+            # tries this process's reads (which never wait for a writer) go on.
+            with self._lock:
                 try:
-                    self._insert(rows)
-                except sqlite3.DatabaseError as e:
-                    self._recover(e)
-                    self._insert(rows)
-            except sqlite3.OperationalError as e:
-                if not _busy(e):
-                    raise
-                # Another process (a vacuum, a long prune) has held the write lock past
-                # BUSY_TIMEOUT: the vectors are only a cache, so the request goes on without them.
-                log.warning("Embedding cache %s is busy (%s); %d vector(s) not cached", self.path, e, len(rows))
+                    try:
+                        self._insert(rows)
+                    except sqlite3.DatabaseError as e:
+                        self._recover(e)
+                        self._insert(rows)
+                    return
+                except sqlite3.OperationalError as e:
+                    if not _busy(e):
+                        raise
+                    if time.monotonic() >= deadline:
+                        # Another process (a vacuum, a long prune) has held the write lock past
+                        # BUSY_TIMEOUT: the vectors are only a cache, so the request goes on without them.
+                        log.warning("Embedding cache %s is busy (%s); %d vector(s) not cached",
+                                    self.path, e, len(rows))
+                        return
+            time.sleep(WRITE_TRY)
 
     def _insert(self, rows: list[tuple[str, str, bytes]]) -> None:
+        conn = self._conn
+        conn.execute(f"PRAGMA busy_timeout = {int(WRITE_TRY * 1000)}")
         try:
-            self._conn.executemany("INSERT OR REPLACE INTO emb VALUES (?, ?, ?)", rows)
-            self._conn.commit()
+            conn.executemany("INSERT OR REPLACE INTO emb VALUES (?, ?, ?)", rows)
+            conn.commit()
         except sqlite3.DatabaseError:
-            self._conn.rollback()
+            conn.rollback()
             raise
+        finally:
+            conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT * 1000)}")  # other uses wait as long as before
 
     def stats(self) -> list[tuple[str, int, int]]:
         """``(namespace, rows, bytes of vectors)`` per namespace, largest first."""

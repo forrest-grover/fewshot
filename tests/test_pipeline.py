@@ -16,7 +16,7 @@ from fewshot.classifiers import KNNClassifier, binomial_tail, names_match, names
 from fewshot.embedders import Embedder, cache_namespace, get_embedder, register_embedder, unregister_embedder
 from fewshot.images import ALPHA_KEY, CONVERSION_KEY, image_id
 from fewshot.pipeline import Pipeline, Prediction
-from tests.conftest import BLUE, GREEN, RED, ColorEmbedder, png, red_blue_task
+from tests.conftest import BLUE, GREEN, RED, ColorEmbedder, png, red_blue_task, red_task
 
 TEXT_SPEC = "openclip:fake-color"
 
@@ -896,3 +896,68 @@ def test_vectors_of_an_old_conversion_are_not_reused(ws, make, suffix):
     assert pipe.predict(t, [deep])[0].label == "gray"
     prune_unused(ws)
     assert set(pipe.cache.get_many(ns, new)) == set(new)
+
+
+# ---- examples whose files can't be read ----------------------------------------------------------
+def test_an_example_that_cant_be_read_is_left_out_and_named(ws, caplog):
+    """A damaged or deleted example's file doesn't stop the task: its fit leaves those examples out
+    (a class left with none is one without examples), warns once naming each, and predicts with the
+    rest; evidence names only examples fitted on. The fit isn't kept, so a file put right is used again."""
+    t = make_task(ws)
+    red0, _, green0, green1 = t.config.examples[:4]
+    good = (t.path / red0.file).read_bytes()
+    (t.path / red0.file).write_bytes(b"junk")
+    (t.path / green0.file).write_bytes(b"junk")
+    (t.path / green1.file).unlink()
+    pipe = Pipeline(ws)
+    clf = pipe.fitted(t)
+    assert (clf.classes, clf.n_images) == (["red", "blue"], 3)
+    pred = pipe.predict(t, [png(RED, seed=9)], evidence=3)[0]
+    assert pred.label == "red"
+    assert red0.id not in {e["id"] for e in pred.evidence}
+    warned = [r.getMessage() for r in caplog.records if r.name == "fewshot.pipeline"]
+    assert warned == [
+        f"Task 't': Example {red0.id} of class 'red' ({red0.file}) is left out: Not a readable image: "
+        "unrecognised file format",
+        f"Task 't': Example {green0.id} of class 'green' ({green0.file}) is left out: Not a readable image: "
+        "unrecognised file format",
+        f"Task 't': Example {green1.id} of class 'green' ({green1.file}) is left out: Not a readable image: "
+        "No such file or directory"]  # logged once, not per fit
+    assert pipe.near_duplicates(t, threshold=-1.0)  # the dupes check leaves them out too
+    assert all(red0.id not in (d["a"], d["b"]) for d in pipe.near_duplicates(t, threshold=-1.0))
+    (t.path / red0.file).write_bytes(good)
+    assert pipe.fitted(t).n_images == 4  # put right: used again
+    assert len(caplog.records) == 5  # the new set of warnings, without red0's
+
+
+def test_a_described_class_whose_examples_cant_be_read_keeps_its_text(ws, text_spec):
+    """With a text model, a class whose examples are all left out still has its description."""
+    t = make_task(ws, embedder=text_spec)
+    t.edit_class("green", description="green")
+    for e in t.config.examples[2:4]:
+        (t.path / e.file).write_bytes(b"junk")
+    pipe = Pipeline(ws)
+    assert pipe.fitted(t).classes == ["red", "green", "blue"]
+    assert pipe.predict(t, [png(GREEN, seed=9)])[0].label == "green"
+
+
+def test_a_task_whose_examples_all_cant_be_read_has_nothing_to_fit(ws):
+    """With every example's file unreadable, fitting is refused as for a task without examples;
+    the inbox is listed without suggestions and evaluation says why."""
+    t = red_blue_task(ws)
+    t.add_to_inbox([(png(RED, seed=9), "q.png")])
+    for e in t.config.examples:
+        (t.path / e.file).write_bytes(b"junk")
+    pipe = Pipeline(ws)
+    with pytest.raises(ValueError, match="Need at least 1 class with examples or a description"):
+        pipe.predict(t, [png(RED)])
+    assert "prediction" not in pipe.inbox_suggestions(t)[0]
+    with pytest.raises(ValueError, match=r"None of the task's examples can be read: Example \w+ of class 'red' "
+                                         r".* \(and 3 more\)$"):
+        ev.evaluate_task(pipe, t)
+    one = red_task(ws, "one", n=1)
+    (one.path / one.config.examples[0].file).write_bytes(b"junk")
+    with pytest.raises(ValueError, match=r"None of the task's examples can be read: Example \w+ of class 'red' "
+                                         r"\(images/\w+\.png\) is left out: Not a readable image: unrecognised "
+                                         r"file format$"):
+        ev.evaluate_task(pipe, one)

@@ -1,6 +1,8 @@
 """Devices and GPU memory: device choice, out-of-memory batch halving and growing back, and which
 models stay loaded."""
 
+import contextlib
+
 import numpy as np
 import pytest
 import torch
@@ -306,3 +308,38 @@ def test_use_count_follows_embedding():
         emb.embed_images([Image.new("RGB", (2, 2))] * 2)
     assert seen == [1, 1]
     assert emb.users == 0
+
+
+def test_an_idle_model_is_unloaded_before_another_loads(monkeypatch):
+    """At the FEWSHOT_MAX_MODELS limit, idle models are unloaded (and their memory freed) before
+    the next one is built, so a GPU that fits one model can switch; one held by an operation is
+    kept, and goes when it is let go."""
+    monkeypatch.setenv("FEWSHOT_MAX_MODELS", "1")
+    freed, loaded_during_build = [], []
+    monkeypatch.setattr(embedders, "_free_gpu_memory", lambda: freed.append(1))
+
+    def build(spec):
+        loaded_during_build.append((spec, [s for s in embedders.loaded_embedders() if s.startswith("m:")], len(freed)))
+        return ColorEmbedder()
+
+    monkeypatch.setattr(embedders, "_build", build)
+    monkeypatch.setattr(embedders, "_loaded", {})
+    embedders.get_embedder("m:a")
+    embedders.get_embedder("m:b")
+    assert loaded_during_build[-1] == ("m:b", [], 1)  # a went, and was freed, first
+    with embedders.hold("m:b"):
+        embedders.get_embedder("m:c")
+        assert loaded_during_build[-1] == ("m:c", ["m:b"], 1)  # b is held
+        assert embedders.loaded_embedders() == ["m:b", "m:c"]
+    assert embedders.loaded_embedders() == ["m:c"]
+    held = contextlib.ExitStack()
+    held.enter_context(embedders.hold("m:c"))
+
+    def let_go_and_build(_spec):
+        held.close()
+        return ColorEmbedder()
+
+    monkeypatch.setattr(embedders, "_build", let_go_and_build)
+    embedders.get_embedder("m:d")  # c, let go while d loaded, goes once d is in
+    assert embedders.loaded_embedders() == ["m:d"]
+    assert len(freed) == 3

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .images import image_id
 from .media import MEDIA_EXTS, media_ext
-from .text import check_class_name
+from .text import check_class_name, nfc
 
 if TYPE_CHECKING:
     from .models import Example
@@ -445,7 +445,7 @@ def add_from_dir(add: Callable[..., Sequence[Any]], folder: Path, shots: int | N
     # (``was`` is the task as last read, when the files are given their classes)
     results = list(zip(files, add(items(), was=was), strict=True))
     _report(results, left, changed)
-    return sum(not isinstance(r, ValueError) and r.label == label and was.get(r.id) != r.label
+    return sum(not isinstance(r, ValueError) and nfc(r.label) == nfc(label) and was.get(r.id) != r.label
                for (_, label), r in results)
 
 
@@ -461,7 +461,7 @@ def _report(results: list[tuple[tuple[Path, str], Any]], left: list[Duplicate], 
     for (f, label), r in results:
         if isinstance(r, DeletedMeanwhile):
             warnings.warn(deleted_meanwhile(str(f), r.label), stacklevel=4)
-        elif not isinstance(r, ValueError) and r.label != label:
+        elif not isinstance(r, ValueError) and nfc(r.label) != nfc(label):
             warnings.warn(moved_meanwhile(str(f), r.label, label), stacklevel=4)
     if errors := [f"{f}: {r}" for f, r in bad.items()] + [str(c) for c in changed]:
         raise ValueError(errors[0])

@@ -10,9 +10,13 @@ The server, the CLI and your own code can use one workspace at the same time. A 
 
 Every change to a task can be undone and redone until the next change. The task's `history/` folder keeps the last 20 versions of `task.json`, and `fewshot predict --revision N` can predict with any of them, with a version undone and not yet redone, or with a revision a rename, undo or redo replaced by the same version under a new number (a rename doesn't count as a change to undo, and keeps the evaluation current). A whole upload or import counts as one change.
 
+## Examples whose files can't be read
+
+If an example's file is deleted from a task's `images/` folder or damaged, or is an audio file with NaN samples stored before those were refused, the task leaves that example out instead of failing. Predictions, inbox suggestions, evaluation and the duplicate check use the other examples. A class whose examples are all left out is treated like a class with none: its description still counts, if it has one and the model reads text, and otherwise the class is left out. Each left-out example is named with its id, class and file: in the warnings of an evaluation (the Evaluate tab and `fewshot eval`), and in the log, which `fewshot predict` prints on stderr and the server writes once per change to the set of left-out examples. Put the file back, or delete the example with `fewshot example rm`. An example whose embedding is already in the cache doesn't need its file, so it is still used. A fit that left examples out isn't kept, so each prediction tries their files again and a repaired file is used at once.
+
 ## Devices and models
 
-Models run on CUDA when it is available, then on Apple's GPU, then on the CPU. `FEWSHOT_DEVICE` or `--device` picks one. Two built-in models stay loaded at once, and `FEWSHOT_MAX_MODELS` changes that number. When the GPU runs out of memory, batches are halved until they fit.
+Models run on CUDA when it is available, then on Apple's GPU, then on the CPU. `FEWSHOT_DEVICE` or `--device` picks one. Two built-in models stay loaded at once, and `FEWSHOT_MAX_MODELS` changes that number. The least recently used idle model is unloaded before another loads, so a GPU that holds only one model can still switch between them. When the GPU runs out of memory, batches are halved until they fit.
 
 Model weights download from Hugging Face into `$HF_HOME` the first time a model is used. With `HF_HUB_OFFLINE=1`, fewshot uses only the models already downloaded.
 

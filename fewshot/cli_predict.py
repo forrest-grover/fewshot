@@ -256,7 +256,7 @@ def watch(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
         while True:
             sizes = _sizes(folder, media)
             ready = [f for f, n in sizes.items() if f not in done and n[0] > 0 and not retry.waiting(f)
-                     and (once or (last.get(f) == n and time.time() - n[1] / 1e9 >= interval))]
+                     and (once or (last.get(f) == n and _settled(n[1] / 1e9, interval)))]
             last, done = sizes, done & sizes.keys()  # forget files that went away
             retry.keep(sizes.keys())
             try:
@@ -339,7 +339,7 @@ def _sort_files(ws: Workspace, pipe: Pipeline, name: str, files: list[Path], out
     with open(out / "predictions.jsonl", "a", encoding="utf-8") as log:
         for f, p in zip(files, preds, strict=True):
             try:
-                if p.error and time.time() - f.stat().st_mtime < settle:
+                if p.error and not _settled(f.stat().st_mtime, settle):
                     continue
                 dest = _place(f, out / _folder_for(p, min_confidence), copy)
             except OSError as e:  # removed meanwhile, or the destination can't be written
@@ -387,6 +387,14 @@ def class_folder(name: str) -> str:
     return raw[:MAX_FOLDER_BYTES - HASH_LEN - 1].decode("utf-8", "ignore") + "~" + digest
 
 
+def _settled(mtime: float, seconds: float) -> bool:
+    """Whether a file last changed at ``mtime`` (epoch seconds) has been left alone ``seconds``. A
+    time in the future (a camera's or file server's clock ahead, a zip's local times) counts as
+    settled, else the file would wait until the clock caught up."""
+    age = time.time() - mtime
+    return age >= seconds or age < 0
+
+
 def _place(f: Path, folder: Path, copy: bool) -> Path:
     """Move (or copy) ``f`` into ``folder`` under a free name; returns where it went."""
     dest = _free_name(folder / f.name)
@@ -409,7 +417,7 @@ def _move_across(f: Path, dest: Path) -> None:
     be at it) rename the copy into place and delete ``f``. Otherwise the copy is removed and
     ``OSError`` raised, leaving ``f`` for a later look."""
     before = f.stat()
-    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp = dest.with_name(f".fewshot-{uuid.uuid4().hex[:12]}.tmp")  # short: dest's own name may be at the limit
     try:
         shutil.copy2(f, tmp)
         after = f.stat()

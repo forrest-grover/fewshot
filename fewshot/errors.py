@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .exceptions import ClassNameNearMiss, RevisionChanged, error_code, http_status, message
+from .exceptions import ClassNameNearMiss, ModelLoading, RevisionChanged, error_code, http_status, message
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +59,7 @@ CROSS_SITE = "CROSS_SITE"
 UNKNOWN_HOST = "UNKNOWN_HOST"
 NO_SERVER_TOKEN = "NO_SERVER_TOKEN"
 TOO_MANY_JOBS = "TOO_MANY_JOBS"
+MODEL_LOADING = "MODEL_LOADING"
 ROUTE_NOT_FOUND = "ROUTE_NOT_FOUND"
 METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
 PRECONDITION_FAILED = "PRECONDITION_FAILED"
@@ -99,6 +100,7 @@ CODES: dict[str, tuple[int, str]] = {
     TOO_MANY_WRONG_TOKENS: (429, "Too many wrong tokens"),
     TOO_MANY_JOBS: (429, "Too many jobs running"),
     INTERNAL: (500, "Internal Server Error"),
+    MODEL_LOADING: (503, "A model is still loading"),
 }
 # Codes that mean no more than their HTTP status: their type is about:blank (RFC 9457 4.2.1).
 PLAIN = {ROUTE_NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL}
@@ -106,6 +108,7 @@ PLAIN = {ROUTE_NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL}
 BY_STATUS = {400: INVALID_REQUEST, 401: NOT_SIGNED_IN, 404: ROUTE_NOT_FOUND, 405: METHOD_NOT_ALLOWED,
              413: PAYLOAD_TOO_LARGE, 415: UNSUPPORTED_MEDIA_TYPE, 422: VALIDATION_FAILED, 500: INTERNAL}
 NEW_CLASS_HINT = "Send new_class=true to create it"
+LOADING_RETRY = 5  # seconds a client is asked to wait before asking again for a model still loading
 OWN_TYPES = {"unknown_parameter", "null_not_allowed"}  # 422 problems the server finds itself, their msg whole
 
 
@@ -249,6 +252,13 @@ async def precondition_problem(request: Request, exc: Exception) -> JSONResponse
     return problem_response(412, PRECONDITION_FAILED, message(exc), request.url.path, **exc.fields)
 
 
+async def loading_problem(request: Request, exc: Exception) -> JSONResponse:
+    """503 for a request that waited too long for a model another request is loading, with
+    ``Retry-After``."""
+    assert isinstance(exc, ModelLoading)
+    return problem_response(503, MODEL_LOADING, message(exc), request.url.path, {"Retry-After": str(LOADING_RETRY)})
+
+
 async def internal_problem(request: Request, exc: Exception) -> JSONResponse:
     """500 for an unexpected error, noted in the log (the server then logs its traceback, as
     Starlette raises it on), while the body says only that it happened: the details can hold
@@ -262,4 +272,5 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, http_problem)
     app.add_exception_handler(RequestValidationError, validation_problem)
     app.add_exception_handler(RevisionChanged, precondition_problem)
+    app.add_exception_handler(ModelLoading, loading_problem)
     app.add_exception_handler(Exception, internal_problem)

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import unicodedata
+import warnings
 from pathlib import Path
 
 import pytest
@@ -844,3 +845,31 @@ def test_near_miss_and_closest_compare_normalised_and_case_folded():
     assert near_miss(_nfc("café"), names) is None  # the same class (see text.existing)
     assert near_miss("STRASSE", names) == "Straße"
     assert closest(_nfc("CAFÉ"), names) == [_nfd("café")]
+
+
+def test_adding_to_a_decomposed_class_by_its_composed_name_isnt_a_move(ws, tmp_path):
+    """Images added (or imported from a folder) by the composed name go into the decomposed class
+    as new, not as left where another process put them."""
+    t = _stored_as(red_green_task(ws), "red", _nfd("café"))
+    out = services.add_examples(t, _nfc("café"), [services.Blob("a.png", png(RED, noise=10, seed=11))])
+    assert (len(out.new), out.left) == (1, [])
+    src = tmp_path / "imp" / _nfc("café")
+    src.mkdir(parents=True)
+    (src / "b.png").write_bytes(png(RED, noise=10, seed=12))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert t.add_examples_from_dir(src.parent) == 1
+    assert t.class_names() == [_nfd("café"), "green"]
+
+
+def test_the_cli_reaches_a_decomposed_class_by_its_composed_name(ws, run):
+    """`class threshold`, `class rename`, `class add` and `class rm` find the class either way."""
+    _stored_as(red_green_task(ws), "red", _nfd("café"))
+    assert run("class", "threshold", "t", _nfc("café"), "0.5").exit_code == 0
+    r = run("class", "add", "t", _nfc("café"))
+    assert r.exit_code == 0
+    assert "Added" not in r.output
+    r = run("class", "rename", "t", _nfc("café"), "coffee")
+    assert r.exit_code == 0, r.output
+    assert "(2 examples)" in r.output
+    assert run("class", "rm", "t", "coffee").exit_code == 0

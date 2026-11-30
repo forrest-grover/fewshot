@@ -496,3 +496,20 @@ def test_an_unknown_parameter_lists_only_classifier_parameters():
     with pytest.raises(ValueError, match="choose from") as e:
         check_params("knn", {"bogus": 1})
     assert ("text_weight" in str(e.value), "'k'" in str(e.value)) == (False, True)
+
+
+def test_an_example_that_cant_be_read_is_warned_of_and_left_out(run, task, root, tmp_path, caplog):
+    """A stored example whose file is damaged doesn't stop predict or eval: both use the rest, and
+    each warns naming the example, its class and its file (predict through the log, on stderr)."""
+    t = Workspace(root).get(task)
+    ex = t.config.examples[0]
+    (t.path / ex.file).write_bytes(b"junk")
+    warning = f"Example {ex.id} of class {ex.label!r} ({ex.file}) is left out: Not a readable image"
+    q = tmp_path / "q.png"
+    q.write_bytes(png(RED, seed=5))
+    r = run("predict", task, q)
+    assert (r.exit_code, f"{q}: red" in r.output, warning in caplog.text) == (0, True, True)
+    r = run("eval", task)
+    assert r.exit_code == 0
+    assert f"Warning: {warning}" in r.output
+    assert "on 5/5 examples" in r.output

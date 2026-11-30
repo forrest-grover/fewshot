@@ -38,7 +38,7 @@ curl -s -i -X POST $B/tasks/pets/evaluate/jobs   # 202, Location: /api/jobs/JOB_
 curl -s $B/jobs/JOB_ID                          # poll until status is done; result is the report
 ```
 
-The server runs four jobs at a time, and a fifth is refused with 429 and `Retry-After`. The last 10 finished jobs keep their results. A job follows its task through a rename made over this API, and keeps its report under the new name. A comparison then runs again only the models that failed. If the task is deleted while the job runs, or renamed by another process such as the CLI, the job fails with `TASK_NOT_FOUND`. A task deleted and made again under the same name doesn't receive the old task's report. Jobs live in the server's memory, and the server must [run as one process](deploying.md#one-process).
+The server runs four jobs at a time, and a fifth is refused with 429 and `Retry-After`. A job that needs a model another request is loading waits for the load, and stops waiting when it is cancelled. The last 10 finished jobs keep their results. A job follows its task through a rename made over this API, and keeps its report under the new name. A comparison then runs again only the models that failed. If the task is deleted while the job runs, or renamed by another process such as the CLI, the job fails with `TASK_NOT_FOUND`. A task deleted and made again under the same name doesn't receive the old task's report. Jobs live in the server's memory, and the server must [run as one process](deploying.md#one-process).
 
 ## Errors
 
@@ -69,6 +69,7 @@ A 422 lists every problem in the request at once under `errors`, each with a JSO
 | 422 | a field's type, range or choice is invalid | `VALIDATION_FAILED`, `CLASS_NAME_NEAR_MISS` |
 | 429 | too many wrong tokens or jobs, with `Retry-After` | `TOO_MANY_WRONG_TOKENS`, `TOO_MANY_JOBS` |
 | 500 | a bug, which the server logs | `INTERNAL` |
+| 503 | the model the request needs is still loading for another request (a first download can take minutes), with `Retry-After`: try again | `MODEL_LOADING` |
 
 ## Concurrent edits
 

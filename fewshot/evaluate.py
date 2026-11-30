@@ -24,7 +24,7 @@ from .classifiers import (
     top_k,
 )
 from .embedders import preset_label, spec_media, spec_supports_text
-from .exceptions import http_status, message
+from .exceptions import NoExamples, http_status, message
 from .folders import class_folders
 from .models import TaskConfig, _now, check_evaluable
 from .pipeline import Pipeline, name_template, new_classifier
@@ -397,7 +397,11 @@ def evaluate_task(pipe: Pipeline, task: Task, folds: int | None = None, seed: in
     if folds is not None and folds < 2:
         raise ValueError(f"folds must be at least 2, got {folds}")
     check_evaluable(cfg)
-    data = pipe.class_data(task, cfg=cfg, progress=_stage(progress, "embedding"))
+    # Examples whose files can't be read are left out, as predicting leaves them out, and warned of.
+    cfg, data, skipped = pipe.readable_data(task, cfg, _stage(progress, "embedding"))
+    if not cfg.examples:
+        raise NoExamples(f"None of the task's examples can be read: {skipped[0]}"
+                         + (f" (and {len(skipped) - 1} more)" if len(skipped) > 1 else ""), task=cfg.name)
     n, C = len(data.y), len(data.classes)
     k = folds or (n if n <= (300 if cfg.classifier in {"prototype", "knn"} else 100) else 10 if n <= 300 else 5)
     h = _cross_val_predict(data, cfg, k, seed, _stage(progress, "evaluating"))
@@ -421,9 +425,9 @@ def evaluate_task(pipe: Pipeline, task: Task, folds: int | None = None, seed: in
         "suggested_reject_below": _suggest_threshold(h, data.y),
         "suggested_class_thresholds": _suggest_class_thresholds(h, data.y, data.classes),
         "calibration": _calibration(h, data.y, cfg.temperature or 1.0),
-        "warnings": [f"Only one class ({data.classes[0]}): every example is predicted as it, so accuracy is "
-                     "always 1.0; what this tells is how far its images reach (suggested_reject_below, for "
-                     "one-class detection)"] if C == 1 else [],
+        "warnings": skipped + ([f"Only one class ({data.classes[0]}): every example is predicted as it, so accuracy "
+                                "is always 1.0; what this tells is how far its images reach (suggested_reject_below, "
+                                "for one-class detection)"] if C == 1 else []),
         # How it was made, to compare or reproduce it.
         "embedder": cfg.embedder,
         "embedder_label": preset_label(cfg.embedder),

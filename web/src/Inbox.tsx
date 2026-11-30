@@ -151,7 +151,10 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
     setGone((g) => new Map([...g, ...ids.map((id) => [id, null] as const)]));
     setSaving((n) => n + 1);
     setSent((n) => n + 1);
-    const done = queue.current.then(() => run(send())).then((t) => {
+    const sent = queue.current.then(() => run(send()));
+    // Queued, it is an edit an undo pressed now waits for, and a refused one counts as failed.
+    trackEdit(task.name, sent.then((t) => { if (!t) throw new Error("not saved"); }));
+    const done = sent.then((t) => {
       setSaving((n) => n - 1);
       if (t) {
         setGone((g) => new Map([...g].map(([id, r]) => [id, ids.includes(id) ? t.revision : r])));
@@ -162,7 +165,6 @@ export default function Inbox({ task, setTask, run, uploads }: Props) {
       }
     });
     queue.current = done;
-    trackEdit(task.name, done); // queued, it is an edit an undo pressed now waits for
     return next;
   };
   const label = (labels: Record<string, string>) => save(Object.keys(labels), () => api.acceptInbox(task.name, labels));

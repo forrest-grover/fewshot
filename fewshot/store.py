@@ -380,6 +380,9 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
             raise ValueError(f"Unknown settings: {sorted(bad)}")
         if kw.get("temperature") == 1:
             kw["temperature"] = None
+        checked = None  # a new embedder is checked (maybe loaded, which takes a while) before the write lock
+        if isinstance(spec := kw.get("embedder"), str) and spec != self.config.embedder:
+            self.embedder_ok(checked := spec)
         with self._writing():
             if "classifier_params" not in kw and kw.get("classifier", self.config.classifier) != self.config.classifier:
                 kw["classifier_params"] = {}
@@ -393,7 +396,8 @@ class Task(TaskEvaluations, TaskHistory, TaskInbox, TaskRegions):  # pylint: dis
                 raise ValueError(f"{'.'.join(map(str, err['loc']))}: {err['msg']}") from None
             check_settings(new)
             if new.embedder != self.config.embedder:
-                self.embedder_ok(new.embedder)
+                if new.embedder != checked:  # the task had that embedder before the lock
+                    self.embedder_ok(new.embedder)
                 check_media_switch(self.config, new)
             if all(getattr(new, k) == getattr(self.config, k) for k in kw):
                 return []

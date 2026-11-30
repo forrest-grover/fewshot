@@ -22,7 +22,7 @@ os.environ.setdefault("FEWSHOT_ALLOWED_HOSTS", "*")
 from fastapi.testclient import TestClient  # pylint: disable=wrong-import-position
 from typer.testing import CliRunner  # pylint: disable=wrong-import-position
 
-from fewshot import Workspace, cli  # pylint: disable=wrong-import-position
+from fewshot import Workspace, cli, embedders  # pylint: disable=wrong-import-position
 from fewshot.api import create_app  # pylint: disable=wrong-import-position
 from fewshot.audio import AudioEmbedder  # pylint: disable=wrong-import-position
 from fewshot.embedders import Embedder, register_embedder, unregister_embedder  # pylint: disable=wrong-import-position
@@ -203,12 +203,13 @@ def restore_environment():
 
 @pytest.fixture(autouse=True)
 def fake_embedder():
-    """Register the "fake:color" spec so no real model is ever loaded."""
+    """Register the "fake:color" spec so no real model is ever loaded; forget failed loads after."""
     register_embedder("fake:color", ColorEmbedder())
     register_embedder("fake:tone", ToneEmbedder())
     yield
     unregister_embedder("fake:color")
     unregister_embedder("fake:tone")
+    embedders._failed.clear()  # pylint: disable=protected-access  # each test's loads are its own
 
 
 @pytest.fixture(name="ws")

@@ -489,3 +489,24 @@ def test_the_workspace_lock_in_a_folder_that_cant_be_opened(tmp_path):
             pass  # pragma: no cover
     finally:
         tasks.chmod(0o755)
+
+
+def test_a_new_embedder_is_loaded_before_the_task_is_locked(tmp_path):
+    """Changing a task's embedder loads the model (which can take minutes) before taking the
+    task's write lock, so other changes to the task don't wait for it; once."""
+    seen, tasks = [], list[store.Task]()
+
+    def embedder_ok(spec):
+        seen.append((spec, tasks[0]._depth if tasks else None))  # pylint: disable=protected-access
+
+    ws = Workspace(tmp_path, embedder_ok=embedder_ok)
+    tasks.append(ws.create("t", embedder="fake:color"))
+    seen.clear()
+    tasks[0].update_settings(embedder="fake:tone")
+    assert seen == [("fake:tone", 0)]
+    stale = Workspace(tmp_path, embedder_ok=embedder_ok).get("t")
+    tasks[0].update_settings(embedder="fake:color")
+    seen.clear()
+    tasks[0] = stale
+    stale.update_settings(embedder="fake:tone")  # its own copy had that one: checked under the lock
+    assert seen == [("fake:tone", 1)]

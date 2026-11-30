@@ -30,7 +30,7 @@ from .folders import deleted_meanwhile, image_files, moved_meanwhile, readable_n
 from .inbox import ALREADY_LABELLED
 from .services import Added, Blob
 from .store import Task, Workspace
-from .text import closest
+from .text import closest, existing
 
 if TYPE_CHECKING:
     from .pipeline import Pipeline
@@ -287,10 +287,12 @@ def check_new_class(t: Task, label: str, new_class: bool) -> bool:
         fail(f"{e} Pass --new-class to create it")
 
 
-def check_class(t: Task, label: str) -> None:
-    """Exit with an error (and the closest names) unless ``t`` has class ``label``."""
-    if label not in t.class_names():
+def check_class(t: Task, label: str) -> str:
+    """Exit with an error (and the closest names) unless ``t`` has class ``label``; else its name
+    as stored (which may be another Unicode normalisation of ``label``)."""
+    if (stored := existing(label, t.class_names())) not in t.class_names():
         fail(f"No class {label!r} in {t.name}{did_you_mean(label, t.class_names())}; see `fewshot class ls {t.name}`")
+    return stored
 
 
 def stdin_is_terminal() -> bool:

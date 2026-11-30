@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .embedders import cancellable
 from .exceptions import error_code, http_status, message
 
 if TYPE_CHECKING:
@@ -56,9 +57,13 @@ class Job:  # pylint: disable=too-many-instance-attributes  # a record of a job'
 
     def progress(self, stage: str, done: int, total: int) -> None:
         """Progress callback for the work; raises ``Cancelled`` once cancellation was asked for."""
+        self.stop_if_cancelled()
+        self.stage, self.done, self.total = stage, done, total
+
+    def stop_if_cancelled(self) -> None:
+        """Raise ``Cancelled`` once cancellation was asked for."""
         if self.cancel.is_set():
             raise Cancelled
-        self.stage, self.done, self.total = stage, done, total
 
     def request_cancel(self) -> None:
         """Ask the job to stop at its next progress step; until then its status is "cancelling"."""
@@ -94,14 +99,16 @@ class Jobs:
         again under its name from the old one; the name, a task folder copied by hand (which keeps its
         uid, and maybe revision) from its original. Otherwise, if ``limit`` jobs
         are running already, raises ``TooManyJobs``. Jobs being cancelled count too: their threads
-        run until the work's next progress step, which may be a while (loading a model has none),
+        run until the work's next progress step, which may be a while (loading a model has none,
+        though waiting for another thread's load of one stops when cancelled),
         so not counting them would let start-and-cancel pile up threads without bound. Both are
         decided under one lock, so concurrent starts can't pass the limit or duplicate a job.
         A ``ValueError`` or ``KeyError`` fails the job with its message; anything else with
         "Internal error" (details go to the log only: they can hold server paths)."""
         def run() -> None:
             try:
-                job.result = work(job.progress)
+                with cancellable(job.stop_if_cancelled):  # a wait for another's model load stops too
+                    job.result = work(job.progress)
                 job.end("done")
             except Cancelled:
                 job.end("cancelled")

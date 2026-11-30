@@ -426,6 +426,31 @@ def test_watch_waits_for_a_file_changed_within_an_interval(run, task, tmp_path, 
     assert fresh.exists()  # too new until the third look, and changed then
 
 
+
+def test_watch_handles_a_file_dated_in_the_future(run, task, tmp_path, monkeypatch):
+    """A file whose time is ahead of the clock (a camera's clock ahead, a zip's local times) is
+    handled once it stays unchanged for a look, instead of waiting for the clock to catch up."""
+    inbox, out = tmp_path / "in", tmp_path / "out"
+    inbox.mkdir()
+    ahead = inbox / "ahead.png"
+    ahead.write_bytes(png(RED, seed=9))
+    _age(ahead, -3600)
+    _watch_looks(monkeypatch, 3, lambda n: None)
+    assert run("watch", task, inbox, "--out", out, "--interval", "10").exit_code == 0
+    assert [p.name for p in out.rglob("*.png")] == ["ahead.png"]
+
+
+def test_watch_moves_a_long_named_file_across_filesystems(run, task, tmp_path, monkeypatch):
+    """A file name at the length limit still moves onto another filesystem: the hidden copy's
+    name doesn't grow from it."""
+    inbox, out = tmp_path / "in", tmp_path / "out"
+    inbox.mkdir()
+    name = "猫" * 83 + ".png"  # 253 bytes
+    (inbox / name).write_bytes(png(RED, seed=9))
+    _across_filesystems(monkeypatch, inbox)
+    assert run("watch", task, inbox, "--out", out, "--once").exit_code == 0
+    assert [p.name for p in (out / "red").iterdir()] == [name]
+
 def test_class_folder_cuts_long_names_short(run, root, tmp_path):
     """A class name over 255 bytes (100 Chinese characters are 300) gets a folder name cut to fit,
     between characters, and ended by a hash, so two long names that start alike stay apart."""

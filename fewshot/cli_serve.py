@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,9 @@ from .cli_common import FLAGS as _FLAGS
 from .cli_common import ROOT_OPT
 from .cli_common import fail as _fail
 from .cli_common import workspace as _ws
+
+SHUTDOWN_WAIT = 30  # seconds a stopping server waits for the requests in progress
+STUCK_WAIT = 5.0  # and then for the work they left running
 
 
 def _from_env(var: str, default: str) -> str:
@@ -102,4 +106,14 @@ def serve(  # pylint: disable=too-many-arguments,too-many-positional-arguments,t
                     "there, and a wheel built after it carries it.", fg="yellow", err=True)
     report_loading(None)  # the server loads models on several threads: no load reporting (see report_loading)
     server = create_app(settings, _ws(root, create=True), allow_no_token=settings.allow_no_token)
-    uvicorn.run(server, host=host, port=port, proxy_headers=True, forwarded_allow_ips=settings.forwarded_allow_ips)
+    uvicorn.run(server, host=host, port=port, proxy_headers=True, forwarded_allow_ips=settings.forwarded_allow_ips,
+                timeout_graceful_shutdown=SHUTDOWN_WAIT)
+    state = server.state.server
+    state.stop_heavy()  # done already, unless the server never started
+    if stuck := state.stuck(STUCK_WAIT):
+        # Its threads (a model download that hangs, say) would keep the process from ending.
+        typer.secho(f"Warning: {stuck} request(s) still running after shutdown; exiting without them.",
+                    fg="yellow", err=True)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)

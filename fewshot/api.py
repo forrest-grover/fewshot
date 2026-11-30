@@ -432,7 +432,7 @@ def add_class(srv: Srv, name: str, body: ClassBody) -> Response:
     CLASS_NAME_NEAR_MISS unless ``new_class`` is true, as on every route that labels images."""
     t = srv.task(name)
     label = body.name.strip()
-    if label in t.class_names():
+    if existing(label, t.class_names()) in t.class_names():
         if body.description is None:
             return task_json(t, 200)
         with refusals():

@@ -217,10 +217,34 @@ def test_a_cache_that_cant_be_opened_for_another_reason_is_raised(tmp_path, monk
         EmbeddingCache(path)
 
 
+def test_a_write_waiting_for_the_lock_does_not_hold_up_reads(tmp_path, monkeypatch):
+    """While a write waits for another process's write lock, this process's lookups go on (they
+    don't wait for it behind the cache's own lock); the write is made once the lock is free."""
+    monkeypatch.setattr(fewshot.cache, "BUSY_TIMEOUT", 5.0)
+    path = tmp_path / "cache.sqlite"
+    cache = EmbeddingCache(path)
+    cache.put_many("s", {"old": np.ones(3, np.float32)})
+    other = sqlite3.connect(str(path))
+    other.execute("BEGIN IMMEDIATE")
+    writer = threading.Thread(target=cache.put_many, args=("s", {"k": np.ones(3, np.float32)}))
+    writer.start()
+    try:
+        time.sleep(0.2)  # the write is waiting
+        assert writer.is_alive()
+        start = time.monotonic()
+        assert set(cache.get_many("s", ["old", "k"])) == {"old"}
+        assert time.monotonic() - start < 1.0
+    finally:
+        other.rollback()
+        writer.join(5)
+    assert set(cache.get_many("s", ["old", "k"])) == {"old", "k"}
+
+
 def test_a_cache_recovery_that_cant_reopen_tries_again_next_time(tmp_path, monkeypatch, caplog):
     """If the new cache can't be opened after damage was moved aside (another process holds it
     past BUSY_TIMEOUT), that write isn't cached or that lookup fails, and the next use opens it:
     never a closed connection."""
+    monkeypatch.setattr(fewshot.cache, "BUSY_TIMEOUT", 0)  # the write isn't tried again
     path = tmp_path / "cache.sqlite"
     cache = EmbeddingCache(path)
     opened = EmbeddingCache._open  # pylint: disable=protected-access

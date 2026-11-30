@@ -634,7 +634,8 @@ def test_bench_refuses_flip_for_audio_before_any_run(run, bench_data):
 def test_serve(monkeypatch, tmp_path):
     """`serve` starts uvicorn with an app for its settings, on the given host/port and --root."""
     _, srv, kw = served(monkeypatch, "--port", "9001")
-    assert kw == {"host": "127.0.0.1", "port": 9001, "proxy_headers": True, "forwarded_allow_ips": "127.0.0.1"}
+    assert kw == {"host": "127.0.0.1", "port": 9001, "proxy_headers": True, "forwarded_allow_ips": "127.0.0.1",
+                  "timeout_graceful_shutdown": 30}
     assert srv.ws.root == Path(os.environ["FEWSHOT_HOME"]).resolve()
     _, srv, kw = served(monkeypatch, "--host", "0.0.0.0", "--root", str(tmp_path), "--forwarded-allow-ips", "10.0.0.2",
                          "--no-token")

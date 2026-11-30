@@ -9,9 +9,10 @@ import contextvars
 import functools
 import logging
 import threading
+import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Annotated, Any, TypeVar
 
 from fastapi import Depends, Request
@@ -53,7 +54,9 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
         self.warned_exposed = False  # see access.guard
         self._heavy: ThreadPoolExecutor | None = None  # made when first needed, after each shutdown too
         self._heavy_lock = threading.Lock()
+        self._heavy_threads: set[threading.Thread] = set()  # those of the pools stopped (see ``stuck``)
         self._inbox: OrderedDict[tuple[str, str, int, str, str], list[dict[str, Any]]] = OrderedDict()
+        self._inbox_pending: dict[tuple[str, str, int, str, str], Future[list[dict[str, Any]]]] = {}
         self._inbox_lock = threading.Lock()
 
     @property
@@ -64,12 +67,28 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
                 self._heavy = ThreadPoolExecutor(self.settings.workers, thread_name_prefix="fewshot-work")
             return self._heavy
 
+    def stuck(self, wait: float) -> int:
+        """How many heavy-work threads still run after waiting up to ``wait`` seconds for them,
+        once ``stop_heavy`` was called: work that outlived the server's shutdown (a model download
+        that hangs, say), which would keep the process from ending."""
+        deadline = time.monotonic() + wait
+        with self._heavy_lock:
+            threads = list(self._heavy_threads)
+        for t in threads:
+            t.join(max(0.0, deadline - time.monotonic()))
+        return sum(t.is_alive() for t in threads)
+
     def stop_heavy(self) -> None:
         """Stop the heavy-work threads, dropping work not started yet (the app is shutting down); the
         next heavy request, if the app is started again, gets new ones."""
         with self._heavy_lock:
             pool, self._heavy = self._heavy, None
         if pool is not None:
+            # Its threads, for ``stuck``: the pool's own record, which has every thread it started
+            # (an initializer recording them could run after this).
+            threads = set(pool._threads)  # pylint: disable=protected-access
+            with self._heavy_lock:
+                self._heavy_threads = {t for t in self._heavy_threads if t.is_alive()} | threads
             pool.shutdown(wait=False, cancel_futures=True)
 
     async def run(self, fn: Callable[..., T], *args: Any) -> T:
@@ -99,19 +118,35 @@ class Server:  # pylint: disable=too-many-instance-attributes  # the server's pa
         one listing come from one computation. Any change to the task is a new revision (a
         re-created task a new uid), so a kept listing is never stale (one computed as the task
         changed may be of the newer version, which is no worse). They are kept by folder too: a
-        task folder copied by hand has the same uid, and maybe revision, as its original."""
+        task folder copied by hand has the same uid, and maybe revision, as its original. Requests
+        for a listing being computed wait for that computation (and its error) instead of
+        starting their own."""
         cfg = task.config
         key = str(task.path), cfg.uid, cfg.revision, cfg.embedder, sort
         with self._inbox_lock:
             if (kept := self._inbox.get(key)) is not None:
                 self._inbox.move_to_end(key)
                 return kept
-        items = self.pipe.inbox_suggestions(task, sort)
+            pending = self._inbox_pending.get(key)
+            mine = pending is None
+            if pending is None:
+                pending = self._inbox_pending[key] = Future()
+        if not mine:
+            return pending.result()
+        try:
+            items = self.pipe.inbox_suggestions(task, sort)
+        except BaseException as e:
+            with self._inbox_lock:
+                del self._inbox_pending[key]
+            pending.set_exception(e)
+            raise
         with self._inbox_lock:
+            del self._inbox_pending[key]
             self._inbox[key] = items
             while len(self._inbox) > INBOX_LISTINGS or (
                     len(self._inbox) > 1 and sum(map(len, self._inbox.values())) > INBOX_ITEMS):
                 self._inbox.popitem(last=False)
+        pending.set_result(items)
         return items
 
     def warm_models(self) -> list[str]:

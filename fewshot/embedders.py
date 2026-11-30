@@ -16,6 +16,7 @@ import hashlib
 import importlib
 import os
 import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager
@@ -25,6 +26,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 from PIL import Image
+
+from .exceptions import ModelLoading
 
 # torch is imported inside functions so that importing this module (for PRESETS)
 # stays fast for the CLI.
@@ -391,8 +394,12 @@ class TimmEmbedder(Embedder):
 
 
 _loaded: dict[str, Embedder] = {}  # in least- to most-recently used order
+LOAD_WAIT = 5.0  # seconds a request waits for another's load of the same model before giving up
+FAILED_LOAD_KEPT = 30.0  # seconds a failed load is remembered, so requests for it fail at once
 _load_lock = threading.Lock()  # guards the dicts here; never held while a model loads
-_spec_locks: dict[str, threading.Lock] = {}  # one per spec: two loads of one model wait for each other
+_spec_locks: dict[str, _Loading] = {}  # spec -> its load, while one is under way or awaited
+_failed: dict[str, tuple[float, str]] = {}  # spec -> when its load last failed, and why (see get_embedder)
+_waiting = threading.local()  # .check: see ``cancellable``
 _registered: set[str] = set()  # specs whose embedder came from register_embedder
 _held: dict[str, int] = {}  # spec -> operations in progress that may embed with it (see ``hold``)
 _namespaces: dict[str, str] = {}  # registered spec -> its cache namespace, once computed
@@ -448,34 +455,110 @@ def cache_namespace(spec: str) -> str:
     return ns
 
 
+@dataclass(eq=False)
+class _Loading:
+    """A load of one model: the lock its loader holds, and how many threads want it."""
+
+    lock: threading.Lock
+    users: int = 0
+
+
+@contextlib.contextmanager
+def cancellable(check: Callable[[], None]) -> Iterator[None]:
+    """While the block runs, a wait in this thread for a model another thread is loading calls
+    ``check()`` every tenth of a second, and lasts until the load ends (instead of ``LOAD_WAIT``)
+    unless ``check`` raises: a background job, which nobody waits on, gives up when cancelled."""
+    before = getattr(_waiting, "check", None)
+    _waiting.check = check
+    try:
+        yield
+    finally:
+        _waiting.check = before
+
+
+def _failure(spec: str) -> ValueError | None:
+    """The error of a load of ``spec`` that failed less than ``FAILED_LOAD_KEPT`` seconds ago, if
+    any (call holding ``_load_lock``)."""
+    failed = _failed.get(spec)
+    return ValueError(failed[1]) if failed and time.monotonic() - failed[0] < FAILED_LOAD_KEPT else None
+
+
+def _wait_for(load: _Loading, spec: str) -> None:
+    """Take ``load.lock``, waiting at most ``LOAD_WAIT`` seconds for the thread loading ``spec``
+    (raising ``ModelLoading`` after), or as long as it takes in a ``cancellable`` block."""
+    check: Callable[[], None] | None = getattr(_waiting, "check", None)
+    if check is None:
+        if not load.lock.acquire(timeout=LOAD_WAIT):
+            raise ModelLoading(f"Model {spec!r} is still loading (for another request); try again shortly")
+        return
+    while not load.lock.acquire(timeout=0.1):
+        check()
+
+
 def get_embedder(spec: str = DEFAULT_SPEC) -> Embedder:
     """Load (once per process) and return the embedder for ``spec``.
 
-    Loading one model (which may mean downloading it) doesn't block requests for other models.
-    Raises ``ValueError`` with a short reason if the model can't be loaded (a bad spec, no network,
-    a model that doesn't exist).
+    Loading one model (which may mean downloading it) doesn't block requests for other models. A
+    request for a model another thread is loading waits for that load, for up to ``LOAD_WAIT``
+    seconds, then raises ``ModelLoading``: a slow download doesn't take every worker thread with
+    it (a ``cancellable`` block waits as long as it takes). Raises ``ValueError`` with a short
+    reason if the model can't be loaded (a bad spec, no network, a model that doesn't exist); that
+    is remembered for ``FAILED_LOAD_KEPT`` seconds, so the requests queued behind a failing load,
+    and those right after, fail with it at once instead of each trying again.
     """
     with _load_lock:
         if spec in _loaded:
             _loaded[spec] = emb = _loaded.pop(spec)  # now most recently used
             return emb
-        spec_lock = _spec_locks.setdefault(spec, threading.Lock())
-    with spec_lock:
-        with _load_lock:
-            if spec in _loaded:  # another thread loaded it while we waited
-                return _loaded[spec]
-        _device()  # a bad FEWSHOT_DEVICE is reported as such, not as a model that couldn't load
+        if failed := _failure(spec):
+            raise failed
+        load = _spec_locks.setdefault(spec, _Loading(threading.Lock()))
+        load.users += 1
+    try:
+        if not load.lock.acquire(blocking=False):
+            _wait_for(load, spec)
         try:
-            emb = _build(spec)
-        # Model loaders (open_clip, timm, hub downloads) raise many unrelated exception types.
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            msg = str(e).split(". Available:", maxsplit=1)[0]  # open_clip appends every known model name
-            raise ValueError(f"Could not load embedder {spec!r}: {msg[:300]}") from e
+            return _load(spec)
+        finally:
+            load.lock.release()
+    finally:
         with _load_lock:
-            if spec in _loaded:  # registered while we were loading: the registration wins
-                return _loaded[spec]
-            _loaded[spec] = emb
-            evicted = _evict_locked(keep=spec)
+            load.users -= 1
+            if not load.users:  # loaded (later requests don't come here), or failed: forget it
+                del _spec_locks[spec]
+
+
+def _load(spec: str) -> Embedder:
+    """Load ``spec``'s model for ``get_embedder``, holding its load's lock: unless another thread
+    did meanwhile, or failed to lately."""
+    with _load_lock:
+        if spec in _loaded:  # another thread loaded it while we waited
+            return _loaded[spec]
+        if failed := _failure(spec):  # ... or failed to
+            raise failed
+    _device()  # a bad FEWSHOT_DEVICE is reported as such, not as a model that couldn't load
+    with _load_lock:  # room for it first (idle models only): a GPU that fits one model can switch models
+        evicted = _evict_locked(room=1)
+    if evicted:
+        _free_gpu_memory()
+    try:
+        emb = _build(spec)
+    # Model loaders (open_clip, timm, hub downloads) raise many unrelated exception types.
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        msg = str(e).split(". Available:", maxsplit=1)[0]  # open_clip appends every known model name
+        error = f"Could not load embedder {spec!r}: {msg[:300]}"
+        with _load_lock:
+            now = time.monotonic()
+            for old in [s for s, (when, _) in _failed.items() if now - when >= FAILED_LOAD_KEPT]:
+                del _failed[old]
+            _failed[spec] = now, error
+        raise ValueError(error) from e
+    with _load_lock:
+        if spec in _loaded:  # registered while we were loading: the registration wins
+            return _loaded[spec]
+        _loaded[spec] = emb
+        _failed.pop(spec, None)
+        evicted = _evict_locked(keep=spec)
     if evicted:
         _free_gpu_memory()
     return emb
@@ -567,8 +650,9 @@ def _not_downloaded(e: BaseException | None) -> bool:
     return False
 
 
-def _evict_locked(keep: str | None = None) -> list[str]:
-    """Drop least recently used built-in models beyond ``max_models()``; returns their specs.
+def _evict_locked(keep: str | None = None, room: int = 0) -> list[str]:
+    """Drop least recently used built-in models beyond ``max_models()`` (less ``room``, kept for
+    models about to load); returns their specs.
 
     A model in use (embedding right now, or held by an operation, see ``hold``) is skipped, so a
     later request can't load a second copy of it while the first still holds its memory; the limit
@@ -577,7 +661,7 @@ def _evict_locked(keep: str | None = None) -> list[str]:
     built_in = [s for s in _loaded if s not in _registered]
     idle = [s for s in built_in  # never the model just loaded
             if _loaded[s].users == 0 and not _held.get(s) and s != keep]
-    gone = idle[: max(0, len(built_in) - max_models())]
+    gone = idle[: max(0, len(built_in) + room - max_models())]
     for spec in gone:
         del _loaded[spec]
     return gone
@@ -625,6 +709,7 @@ def register_embedder(spec: str, embedder: Embedder) -> None:
         _loaded[spec] = embedder
         _registered.add(spec)
         _namespaces.pop(spec, None)
+        _failed.pop(spec, None)
 
 
 def unregister_embedder(spec: str) -> None:

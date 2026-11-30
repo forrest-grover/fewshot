@@ -114,6 +114,14 @@ class NoExamples(Refused):
     code = "NO_EXAMPLES"
 
 
+class ModelLoading(Exception):
+    """A model another request is loading that didn't finish loading within the wait allowed
+    (``embedders.LOAD_WAIT``): try again shortly. Not a ``ValueError``, so nothing that reports
+    refused items swallows it."""
+
+    code = "MODEL_LOADING"
+
+
 class RevisionChanged(Exception):
     """A change asked for only at a revision the task has moved on from (the API's If-Match; see
     ``preconditions``). Not a ``ValueError``, so nothing that reports refused items swallows it."""
@@ -127,9 +135,12 @@ class RevisionChanged(Exception):
 
 def http_status(e: BaseException) -> int:
     """The HTTP status that answers ``e``: 404 for a missing thing, 409 for a conflict, 422 for a
-    likely typo of a class name, 412 for a revision moved on from, 400 for another refusal, else 500."""
+    likely typo of a class name, 412 for a revision moved on from, 400 for another refusal, 503 for a
+    model still loading, else 500."""
     if isinstance(e, RevisionChanged):
         return 412
+    if isinstance(e, ModelLoading):
+        return 503
     if isinstance(e, KeyError):
         return 404
     if isinstance(e, Conflict):

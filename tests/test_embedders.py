@@ -26,6 +26,7 @@ from fewshot.embedders import (
     spec_supports_text,
     unregister_embedder,
 )
+from fewshot.exceptions import ModelLoading
 from tests.conftest import ColorEmbedder
 
 CLIP_DIM = 4
@@ -733,3 +734,122 @@ def test_other_load_errors_are_not_taken_for_missing_weights(monkeypatch, report
     with pytest.raises(ValueError, match="Unknown model"):
         embedders.get_embedder("openclip:Nope@x")
     assert reported == ["Loading openclip:Nope@x on cpu..."]
+
+
+# ---- waiting for another thread's load ------------------------------------------
+def _start_load(spec):
+    """Load ``spec`` in a thread; returns (thread, its results or error)."""
+    out: list[object] = []
+
+    def load():
+        try:
+            out.append(get_embedder(spec))
+        except Exception as e:  # pylint: disable=broad-exception-caught  # handed to the test
+            out.append(e)
+
+    t = threading.Thread(target=load)
+    t.start()
+    return t, out
+
+
+def test_a_request_waiting_for_a_hung_load_gives_up(monkeypatch):
+    """A request for a model another thread is loading waits only LOAD_WAIT seconds, then raises
+    ModelLoading (a 503): a stalled download doesn't hold every worker thread; the load itself
+    goes on, and its model is then served."""
+    monkeypatch.setattr(embedders, "LOAD_WAIT", 0.1)
+    release, started, builds = _blocking_build(monkeypatch)
+    loader, loaded = _start_load("slow:hung")
+    assert started.wait(5)
+    try:
+        with pytest.raises(ModelLoading, match="'slow:hung' is still loading"):
+            get_embedder("slow:hung")
+    finally:
+        release.set()
+        loader.join(5)
+    assert get_embedder("slow:hung") is loaded[0]
+    assert builds == ["slow:hung"]
+    assert "slow:hung" not in embedders._spec_locks  # pylint: disable=protected-access
+    embedders._loaded.pop("slow:hung")  # pylint: disable=protected-access
+
+
+def test_a_failed_load_fails_its_waiters_and_is_remembered_briefly(monkeypatch):
+    """A load that fails fails the requests queued behind it with its error instead of each
+    trying again, and the requests in the next FAILED_LOAD_KEPT seconds too; then it is tried
+    again. Nothing about the spec is kept beyond that."""
+    release, started, builds = threading.Event(), threading.Event(), []
+
+    def build(spec):
+        builds.append(spec)
+        started.set()
+        assert release.wait(5)
+        raise RuntimeError("no network")
+
+    monkeypatch.setattr(embedders, "_build", build)
+    first, first_out = _start_load("bad:x")
+    assert started.wait(5)
+    second, second_out = _start_load("bad:x")
+    while embedders._spec_locks["bad:x"].users < 2:  # pylint: disable=protected-access
+        threading.Event().wait(0.01)
+    release.set()
+    first.join(5)
+    second.join(5)
+    message = "Could not load embedder 'bad:x': no network"
+    assert [str(e) for e in first_out + second_out] == [message] * 2
+    assert all(isinstance(e, ValueError) for e in first_out + second_out)
+    with pytest.raises(ValueError, match=message):
+        get_embedder("bad:x")
+    assert builds == ["bad:x"]
+    assert not embedders._spec_locks  # pylint: disable=protected-access
+    monkeypatch.setattr(embedders, "FAILED_LOAD_KEPT", 0.0)  # expired: tried again, and the old failure dropped
+    with pytest.raises(ValueError, match="'bad:y'"):
+        get_embedder("bad:y")
+    assert set(embedders._failed) == {"bad:y"}  # pylint: disable=protected-access
+    with pytest.raises(ValueError, match="'bad:x'"):
+        get_embedder("bad:x")
+    assert builds == ["bad:x", "bad:y", "bad:x"]
+    monkeypatch.setattr(embedders, "FAILED_LOAD_KEPT", 30.0)
+    register_embedder("bad:x", ColorEmbedder())  # a registration replaces the failed model
+    try:
+        assert isinstance(get_embedder("bad:x"), ColorEmbedder)
+        assert not embedders._failed  # pylint: disable=protected-access
+    finally:
+        unregister_embedder("bad:x")
+
+
+def test_a_cancellable_wait_lasts_until_the_load_or_the_cancel(monkeypatch):
+    """In a ``cancellable`` block (a background job) a wait for another's load outlasts LOAD_WAIT,
+    and ends when ``check`` raises."""
+    monkeypatch.setattr(embedders, "LOAD_WAIT", 0.0)
+    release, started, _ = _blocking_build(monkeypatch)
+    loader, loaded = _start_load("slow:job")
+    assert started.wait(5)
+    stop, checks = threading.Event(), []
+
+    def check():
+        checks.append(1)
+        if stop.is_set():
+            raise KeyboardInterrupt  # what a cancelled job raises, here one nothing else catches
+
+    def wait(out):
+        with embedders.cancellable(check):
+            try:
+                out.append(get_embedder("slow:job"))
+            except KeyboardInterrupt:
+                out.append("gave up")
+
+    cancelled, waited = list[object](), list[object]()
+    threads = [threading.Thread(target=wait, args=(out,)) for out in (cancelled, waited)]
+    threads[0].start()
+    while not checks:
+        threading.Event().wait(0.01)
+    stop.set()
+    threads[0].join(5)
+    assert cancelled == ["gave up"]
+    stop.clear()
+    threads[1].start()
+    threading.Event().wait(0.25)  # past LOAD_WAIT, still waiting
+    release.set()
+    for t in (loader, threads[1]):
+        t.join(5)
+    assert waited == loaded
+    embedders._loaded.pop("slow:job")  # pylint: disable=protected-access

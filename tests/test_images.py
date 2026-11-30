@@ -3,6 +3,7 @@ high bit depths."""
 
 import base64
 import io
+import struct
 import tracemalloc
 import zlib
 
@@ -370,23 +371,34 @@ def test_new_images_are_only_in_formats_browsers_show(fmt, tmp_path):
         assert key == images.ALPHA_KEY
 
 
-def test_an_eps_is_never_opened(tmp_path, monkeypatch):
+def _iptc_wrapping(data):
+    """An IPTC file whose image is ``data`` (Pillow opens it in any format it reads)."""
+    def field(record, dataset, value):
+        return bytes([0x1C, record, dataset]) + struct.pack(">H", len(value)) + value
+
+    return (field(3, 60, b"\x01\x00") + field(3, 20, struct.pack(">I", 8)) + field(3, 30, struct.pack(">I", 8))
+            + field(3, 120, b"\x05") + field(8, 10, data) + b"\x00" * 5)
+
+
+@pytest.mark.parametrize("data", [EPS, _iptc_wrapping(EPS)], ids=["eps", "eps-in-iptc"])
+def test_an_eps_is_never_opened(data, tmp_path, monkeypatch):
     """An EPS, which Pillow draws by running Ghostscript, is an unreadable image whether new or
-    stored: Ghostscript never runs."""
+    stored, and so is an IPTC file wrapping one: Ghostscript never runs."""
     from PIL import EpsImagePlugin  # pylint: disable=import-outside-toplevel
 
     def no(*_a, **_kw):
         raise AssertionError("Ghostscript ran")
 
     monkeypatch.setattr(EpsImagePlugin, "Ghostscript", no)
+    monkeypatch.setattr(EpsImagePlugin, "has_ghostscript", lambda: True)
     with pytest.raises(ValueError, match=r"^Not a readable image: unrecognised file format$"):
-        images.image_ext(EPS)
+        images.image_ext(data)
     with pytest.raises(ValueError, match=r"^Not a readable image: unrecognised file format$"):
-        load_image(EPS)
+        load_image(data)
     with pytest.raises(ValueError, match=r"^Not a readable image: unrecognised file format$"):
-        images.image_exts(EPS)
-    (tmp_path / "a.eps").write_bytes(EPS)
-    assert images.conversion_key(EPS) == images.conversion_key(tmp_path / "a.eps") == ""
+        images.image_exts(data)
+    (tmp_path / "a.eps").write_bytes(data)
+    assert images.conversion_key(data) == images.conversion_key(tmp_path / "a.eps") == ""
 
 
 def test_each_format_behind_the_extensions_is_read():

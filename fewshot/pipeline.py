@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import heapq
+import logging
 import os
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -16,7 +17,7 @@ from PIL import Image, ImageOps
 
 from .audio import AudioEmbedder, decode_audio
 from .cache import FLIP_KEY, EmbeddingCache, region_key
-from .classifiers import ClassData, Classifier, make_classifier
+from .classifiers import ClassData, Classifier, NotReady, make_classifier
 from .embedders import Embedder, Vectors, cache_namespace, get_embedder, hold, spec_media, spec_supports_text
 from .images import conversion_key, image_id, load_image, to_rgb, white_level
 from .models import Example, Region, TaskConfig
@@ -24,6 +25,8 @@ from .spectrogram import band_pass
 from .store import Task, Workspace
 from .text import fill_template, prompts
 from .views import WHOLE, crop_search, predict_views, views
+
+log = logging.getLogger(__name__)
 
 ImageInput = bytes | str | Path | Image.Image  # an image (or audio clip): its bytes, file or decoded image
 
@@ -94,6 +97,7 @@ class Pipeline:
         # fit a newcomer queues behind the waiters (which try again one at a time) instead of
         # fitting alongside them.
         self._fitting: dict[tuple[str, tuple[str, int, str]], _Gate] = {}
+        self._skipped: dict[str, list[str]] = {}  # task name -> the warnings last logged by ``_report``
 
     # ---- embeddings --------------------------------------------------
     def embed_images(self, spec: str, items: Sequence[tuple[str | None, Embeddable]],
@@ -240,18 +244,44 @@ class Pipeline:
             at += len(g)
         return np.stack(out).astype(np.float32) if out else np.zeros((0, 0), np.float32)
 
-    def example_embeddings(self, task: Task, cfg: TaskConfig | None = None,
-                           progress: Progress | None = None, whole: bool = False) -> Vectors:
+    def example_embeddings(self, task: Task, cfg: TaskConfig | None = None, progress: Progress | None = None,
+                           whole: bool = False, errors: dict[int, str] | None = None) -> Vectors:
         """Embeddings of the task's examples, in ``task.config.examples`` order (or ``cfg``'s).
 
         An example with a ``region`` is embedded as that part of its image (unless ``whole``), so
         its class is learnt from what the region shows. Images to predict are still embedded whole:
         on Oxford Pets with the pets' outlines as regions, this beat embedding them whole by
         1.7 points at 1 example per class (37 classes), 1.8 at 2 and 0.4 at 8, and searching
-        crops of each image to predict for the best match added nothing."""
+        crops of each image to predict for the best match added nothing.
+
+        An example whose file can't be read or decoded raises ``ValueError``, unless ``errors`` is
+        given (see ``embed_images``; ``readable`` leaves such examples out)."""
         cfg = cfg or task.config
         return self.embed_images(cfg.embedder, [_example_item(task, e, whole) for e in cfg.examples],
-                                 progress=progress, flip=cfg.flip)
+                                 errors, progress, cfg.flip)
+
+    def readable(self, task: Task, cfg: TaskConfig | None = None, progress: Progress | None = None,
+                 whole: bool = False) -> tuple[TaskConfig, Vectors, list[str]]:
+        """``cfg`` (default the task's config) without the examples whose file can't be read or
+        decoded (deleted, damaged, or audio with NaN samples stored before those were refused),
+        the embeddings of those kept (see ``example_embeddings``), and a warning naming each one
+        left out. Fitting, evaluation and the duplicate check use the rest, so one bad file doesn't
+        stop the task. An example whose vector is cached is kept, as its file isn't needed; a
+        failure is never cached, so a file put right is used again.
+
+        The config returned keeps how ``cfg`` resolves ``crop_search``, so leaving out the
+        examples with regions doesn't change how images are predicted."""
+        cfg = cfg or task.config
+        errors: dict[int, str] = {}
+        X = self.example_embeddings(task, cfg, progress, whole, errors)
+        if not errors:
+            return cfg, X, []
+        exs = cfg.examples
+        kept = cfg.model_copy(update={"examples": [e for i, e in enumerate(exs) if i not in errors],
+                                      "crop_search": crop_search(cfg)})
+        return (kept, X[[i not in errors for i in range(len(exs))]],
+                [f"Example {exs[i].id} of class {exs[i].label!r} ({exs[i].file}) is left out: {m}"
+                 for i, m in sorted(errors.items())])
 
     # ---- training data -----------------------------------------------
     def class_data(self, task: Task, exclude: set[int] | None = None, cfg: TaskConfig | None = None,
@@ -260,14 +290,22 @@ class Pipeline:
         example indices in ``exclude``. ``progress`` reports images embedded (see ``embed_images``)."""
         cfg = cfg or task.config  # one snapshot: another thread may swap in a reloaded config
         with hold(cfg.embedder):
-            return self._class_data(task, exclude, cfg, progress)
+            return self._class_data(task, exclude, cfg, self.example_embeddings(task, cfg, progress))
 
-    def _class_data(self, task: Task, exclude: set[int] | None, cfg: TaskConfig,
-                    progress: Progress | None) -> ClassData:
-        """``class_data`` with the model held."""
+    def readable_data(self, task: Task, cfg: TaskConfig | None = None, progress: Progress | None = None
+                      ) -> tuple[TaskConfig, ClassData, list[str]]:
+        """``class_data`` of the examples whose files can be read: the config it is of (``cfg``,
+        default the task's, less the others), the data, and a warning per example left out (see
+        ``readable``). A class whose examples are all left out is then one without examples."""
+        cfg = cfg or task.config
+        with hold(cfg.embedder):
+            kept, X, skipped = self.readable(task, cfg, progress)
+            return kept, self._class_data(task, None, kept, X), skipped
+
+    def _class_data(self, task: Task, exclude: set[int] | None, cfg: TaskConfig, X: Vectors) -> ClassData:
+        """``class_data`` with the model held, from ``X``, the embeddings of ``cfg.examples``."""
         classes = [c.name for c in cfg.classes]
         idx = {c: i for i, c in enumerate(classes)}
-        X = self.example_embeddings(task, cfg, progress)
         y = np.array([idx[e.label] for e in cfg.examples], int)
         if exclude:
             keep = np.array([i not in exclude for i in range(len(y))], bool)
@@ -321,7 +359,13 @@ class Pipeline:
 
     def fitted(self, task: Task, cfg: TaskConfig | None = None) -> Classifier:
         """The task's classifier (as of ``cfg``, default its current config), re-fitted only when
-        the task has changed."""
+        the task has changed (see ``fit``)."""
+        return self.fit(task, cfg)[0]
+
+    def fit(self, task: Task, cfg: TaskConfig | None = None) -> tuple[Classifier, TaskConfig]:
+        """``fitted``'s classifier and the config it was fitted on: ``cfg`` (default the task's)
+        less any example whose file can't be read, which is logged as a warning (see ``readable``).
+        A fit that left examples out isn't kept, so the next one tries their files again."""
         cfg = cfg or task.config  # one snapshot: another thread may swap in a reloaded config
         # The model's namespace is part of the key, so re-registering a spec's embedder refits.
         stamp = (cfg.uid, cfg.revision, cache_namespace(cfg.embedder))
@@ -329,7 +373,7 @@ class Pipeline:
         with self._lock:
             hit = self._fitted.get(cfg.name)
             if hit and hit[0] == stamp:
-                return hit[1]
+                return hit[1], cfg
             gate = self._fitting.setdefault(key, _Gate())
             gate.users += 1
         try:
@@ -337,19 +381,34 @@ class Pipeline:
                 with self._lock:  # fitted by another request while this one waited?
                     hit = self._fitted.get(cfg.name)
                     if hit and hit[0] == stamp:
-                        return hit[1]
-                clf = new_classifier(cfg).fit(self.class_data(task, cfg=cfg))
+                        return hit[1], cfg
+                kept, data, skipped = self.readable_data(task, cfg)
+                self._report(cfg.name, skipped)
+                clf = new_classifier(cfg).fit(data)
+                if skipped:
+                    return clf, kept
                 with self._lock:
                     # A slow fit of an older revision mustn't replace a newer one fitted meanwhile.
                     cur = self._fitted.get(cfg.name)
                     if cur is None or cur[0][0] != stamp[0] or cur[0][1] <= stamp[1]:
                         self._fitted[cfg.name] = (stamp, clf)
-                return clf
+                return clf, cfg
         finally:
             with self._lock:
                 gate.users -= 1
                 if not gate.users:
                     del self._fitting[key]
+
+    def _report(self, name: str, skipped: list[str]) -> None:
+        """Log ``skipped``, the warnings of examples task ``name``'s fit left out, unless they are
+        the ones logged last for it (a fit that leaves examples out isn't kept, so each prediction
+        fits again)."""
+        with self._lock:
+            if self._skipped.get(name, []) == skipped:
+                return
+            self._skipped[name] = skipped
+        for w in skipped:
+            log.warning("Task %r: %s", name, w)
 
     # ---- prediction --------------------------------------------------
     def predict(self, task: Task | str, images: Sequence[ImageInput], top_k: int | None = None,  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -369,17 +428,16 @@ class Pipeline:
         cfg = cfg or task.config
         errors: dict[int, str] = {}
         with hold(cfg.embedder):  # one model for the fit and every chunk of images
-            clf = self.fitted(task, cfg)
+            clf, fitted_on = self.fit(task, cfg)
             if not images:
                 return []
             Q = self._embed_queries(cfg, images, errors, progress)
-        probs, sims, per_class = (predict_views(clf, Q, crop_search(cfg) == "best") if Q.ndim == 3
-                                  else clf.predict_full(Q))
+        scored = predict_views(clf, Q, crop_search(cfg) == "best") if Q.ndim == 3 else clf.predict_full(Q)
         thr = threshold_for(cfg, clf)
         preds = [Prediction.failed(errors[i]) if i in errors else _to_pred(clf, thr, row, top_k)
-                 for i, row in enumerate(zip(probs, sims, per_class, strict=True))]
+                 for i, row in enumerate(zip(*scored, strict=True))]
         if evidence > 0:
-            _attach_evidence(clf, cfg, Q[:, 0] if Q.ndim == 3 else Q, preds, evidence)
+            _attach_evidence(clf, fitted_on, Q[:, 0] if Q.ndim == 3 else Q, preds, evidence)
         return [replace(p, revision=cfg.revision) for p in preds]
 
     def _embed_queries(self, cfg: TaskConfig, images: Sequence[ImageInput], errors: dict[int, str],
@@ -422,7 +480,10 @@ class Pipeline:
         items = [x.model_dump() for x in cfg.inbox]
         if not items or not _predictable(cfg):
             return items
-        preds = self.predict(task, [task.path / x.file for x in cfg.inbox], top_k=3)
+        try:
+            preds = self.predict(task, [task.path / x.file for x in cfg.inbox], top_k=3)
+        except NotReady:  # the only examples' files can't be read (see ``readable``)
+            return items
         for item, p in zip(items, preds, strict=True):
             top = list(p.scores.values())
             item["prediction"] = p.to_dict()
@@ -440,8 +501,8 @@ class Pipeline:
         most similar first (at most ``limit``). Pairs with different labels are often labelling
         mistakes; identical files are already stored once, so these are re-encodes, crops and the like.
         """
-        cfg = task.config
-        X = self.example_embeddings(task, cfg, whole=True)
+        cfg, X, skipped = self.readable(task, whole=True)  # those that can't be read are left out
+        self._report(cfg.name, skipped)
         exs = cfg.examples
         pairs: list[tuple[float, int, int]] = []
         floor = threshold - 1e-5  # float32 rounding: identical images can score 0.99999976
@@ -661,7 +722,8 @@ def _decode(todo: list[tuple[int, str | None, Embeddable]], errors: dict[int, st
             continue
         if errors is None:
             raise r
-        errors[i] = str(r) if isinstance(r, ValueError) else f"Not a readable {what}: {r}"
+        # An OSError by its description, not its path on the server (an example's warning names its file).
+        errors[i] = f"Not a readable {what}: {r.strerror or r}" if isinstance(r, OSError) else str(r)
     return decoded
 
 

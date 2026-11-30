@@ -38,7 +38,7 @@ from .folders import (
 )
 from .fsutil import abandoned, name_taken, os_reason
 from .store import NAME_RE, STALE_SECONDS
-from .text import check_class_name, existing, near_miss
+from .text import check_class_name, existing, near_miss, nfc
 
 if TYPE_CHECKING:
     from .models import Example
@@ -349,7 +349,7 @@ def _add_labelled(task: Task, blobs: Iterable[tuple[Blob, str | None]], undo_gro
         for (name, (_, label, _)), r in zip(batch, results, strict=True):
             if isinstance(r, DeletedMeanwhile):
                 gone.append((name, r.label))
-            elif not isinstance(r, ValueError) and r.label != label:
+            elif not isinstance(r, ValueError) and nfc(r.label) != nfc(label):
                 left.append((r, label, name))
         return results
 

@@ -11,24 +11,22 @@ import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif"}
-# Formats Pillow reads that are never opened: EPS (and PostScript) is drawn by running a Ghostscript
-# process on the file. No other format Pillow reads runs an outside program.
-UNSAFE_FORMATS = frozenset({"EPS"})
 # The formats of new images (uploads, imports, inbox): those behind ``IMAGE_EXTS``, which browsers
-# show. A JPEG with more pictures (MPO, from some cameras) opens as JPEG. Stored images may be in
-# any format Pillow reads but ``UNSAFE_FORMATS``: earlier versions took them all.
+# show. A JPEG with more pictures (MPO, from some cameras) opens as JPEG.
 IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "BMP", "GIF", "TIFF", "AVIF")
+# The formats images are read in: those, and the others earlier versions stored (they took any
+# format Pillow reads). Named one by one, so a format Pillow adds isn't taken unseen. Left out are
+# EPS, which Pillow draws by running Ghostscript on the file, and IPTC, which opens the image it
+# wraps in any format Pillow reads (EPS too), as well as scientific and stub formats.
+READ_FORMATS = (*IMAGE_FORMATS, "BLP", "CUR", "DCX", "DDS", "DIB", "FLI", "FTEX", "GBR", "ICNS", "ICO",
+                "IM", "JPEG2000", "MSP", "PCX", "PIXAR", "PPM", "PSD", "QOI", "SGI", "SUN", "TGA", "XBM", "XPM")
 _EXT = {"jpeg": "jpg", "mpo": "jpg"}  # file extension of each format whose name isn't one
 
 
-def open_image(source: bytes | str | Path, formats: tuple[str, ...] | None = None) -> Image.Image:
-    """``Image.open`` of image bytes or a file, in one of ``formats`` (default: any Pillow reads
-    but ``UNSAFE_FORMATS``), else ``UnidentifiedImageError``."""
-    im = Image.open(io.BytesIO(source) if isinstance(source, bytes) else source, formats=formats)
-    if im.format in UNSAFE_FORMATS:  # only its header was read: nothing has run yet
-        im.close()
-        raise UnidentifiedImageError(f"{im.format} images aren't opened")
-    return im
+def open_image(source: bytes | str | Path, formats: tuple[str, ...] = READ_FORMATS) -> Image.Image:
+    """``Image.open`` of image bytes or a file, in one of ``formats`` (default ``READ_FORMATS``),
+    else ``UnidentifiedImageError``."""
+    return Image.open(io.BytesIO(source) if isinstance(source, bytes) else source, formats=formats)
 
 
 def image_id(data: bytes) -> str:
@@ -45,7 +43,7 @@ MAX_PIXELS = 50_000_000  # largest image decoded (after any JPEG draft scaling):
 
 
 def load_image(data: bytes, draft: int | None = None, max_side: int | None = None,
-               formats: tuple[str, ...] | None = None) -> Image.Image:
+               formats: tuple[str, ...] = READ_FORMATS) -> Image.Image:
     """Decode image bytes to an upright RGB image; raises ``ValueError`` if unreadable (or in none
     of ``formats``: see ``open_image``) or over ``MAX_PIXELS`` (a small file can hold a huge,
     highly compressible image).
@@ -261,9 +259,9 @@ def image_ext(data: bytes) -> str:
     return image_exts(data, IMAGE_FORMATS)[0]
 
 
-def image_exts(data: bytes, formats: tuple[str, ...] | None = None) -> tuple[str, ...]:
+def image_exts(data: bytes, formats: tuple[str, ...] = READ_FORMATS) -> tuple[str, ...]:
     """The file extensions an image of these bytes may be stored under, after decoding them as
-    ``image_ext`` does but in any of ``formats`` (default: any but ``UNSAFE_FORMATS``): the one
+    ``image_ext`` does but in any of ``formats`` (default ``READ_FORMATS``): the one
     ``image_ext`` gives first, then the format's own name if that differs ("mpo" for a "jpg"), as
     earlier versions named stored images. ``ValueError`` if they aren't a readable image."""
     load_image(data, draft=VERIFY_SIDE, formats=formats)

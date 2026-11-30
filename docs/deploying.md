@@ -51,6 +51,8 @@ Each of the main settings has an environment variable, and `fewshot serve -h` li
 
 Request bodies other than uploads are limited to 1 MB, or 16 MB for those that list ids, such as a bulk edit or an inbox accept.
 
+While a model loads, or downloads on first use, requests for other models go on. A request that needs the loading model waits up to 5 seconds and is then answered 503 `MODEL_LOADING` with `Retry-After`, so a slow download doesn't occupy every worker thread. A failed load is remembered for 30 seconds, and requests for that model fail at once with the same error. On SIGTERM or Ctrl-C, `fewshot serve` waits up to 30 seconds for requests in progress, then exits even if work such as a stalled download is still running.
+
 ## Behind a reverse proxy
 
 The proxy must pass on the browser's `Host` header, port included, or send `X-Forwarded-Host`. Otherwise the server refuses writes whose `Origin` doesn't match. nginx's `proxy_pass` sends `Host: 127.0.0.1:8000` unless told otherwise, and its `$host` leaves out a port other than the default, so the sample sends `$http_host`, the browser's own header. Add the public name to `FEWSHOT_ALLOWED_HOSTS` as well.

@@ -10,22 +10,28 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import anyio.to_thread
 import pydantic
 import pytest
+from typer.testing import CliRunner
 
 import fewshot.api
+import fewshot.cli
+import fewshot.cli_serve
 import fewshot.guard
 import fewshot.responses
 import fewshot.server
 import fewshot.server_settings
 import fewshot.services
+from fewshot import embedders
 from fewshot.embedders import DEFAULT_SPEC, PRESETS
+from fewshot.exceptions import ModelLoading, http_status
 from fewshot.pipeline import Prediction
 from fewshot.server_settings import MAX_BULK_JSON_BYTES, MAX_JSON_BYTES, ServerSettings
 from fewshot.store import Task
-from tests.conftest import RED, api_client, api_task, png, query_files, set_settings
+from tests.conftest import RED, api_client, api_task, png, query_files, served, set_settings
 
 
 # ---- health -------------------------------------------------------------
@@ -715,3 +721,83 @@ def test_several_processes_are_noticed_and_warned_about(client, monkeypatch, cap
     with caplog.at_level("WARNING", logger="fewshot.api"), client:
         pass
     assert "started with 2 processes, which isn't supported" in caplog.text
+
+
+def test_concurrent_requests_for_one_inbox_listing_compute_it_once(client, monkeypatch):
+    """Requests for a listing being computed wait for that computation (or its error) instead of
+    each computing it on another worker thread."""
+    task = api_task(client, n=1)
+    t = client.srv.ws.get(task)
+    entered, release, calls = threading.Event(), threading.Event(), []
+    outcome: dict[str, Any] = {}
+
+    def slow(_t, sort="uncertain"):
+        calls.append(sort)
+        entered.set()
+        assert release.wait(5)
+        if isinstance(result := outcome["result"], Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(client.srv.pipe, "inbox_suggestions", slow)
+    for sort, expected in (("added", [{"id": "x"}]), ("novel", RuntimeError("boom"))):
+        outcome["result"] = expected
+        results: list[Any] = []
+        entered.clear()
+        release.clear()
+
+        def ask(out, sort=sort):
+            try:
+                out.append(client.srv.inbox_suggestions(t, sort))
+            except RuntimeError as e:
+                out.append(e)
+
+        threads = [threading.Thread(target=ask, args=(results,)) for _ in range(3)]
+        threads[0].start()
+        assert entered.wait(5)
+        for th in threads[1:]:
+            th.start()
+        time.sleep(0.2)  # the others are waiting for the first
+        release.set()
+        for th in threads:
+            th.join(5)
+        assert results == [expected] * 3
+    assert calls == ["added", "novel"]  # once each
+    assert not client.srv._inbox_pending  # pylint: disable=protected-access
+
+
+def test_a_request_for_a_model_still_loading_is_answered_503(client, monkeypatch):
+    """A request that waits too long for a model another request is loading is answered 503
+    MODEL_LOADING with Retry-After, not held on a worker thread until the load ends."""
+    monkeypatch.setattr(embedders, "LOAD_WAIT", 0.05)
+    spec = PRESETS[-1].spec
+    loading = embedders._Loading(threading.Lock(), users=1)  # pylint: disable=protected-access
+    loading.lock.acquire()  # pylint: disable=consider-using-with  # a load under way in another thread
+    monkeypatch.setitem(embedders._spec_locks, spec, loading)  # pylint: disable=protected-access
+    r = client.post("/api/tasks", json={"name": "x", "embedder": spec})
+    assert (r.status_code, r.json()["code"], r.headers["Retry-After"]) == (503, "MODEL_LOADING", "5")
+    assert "still loading" in r.json()["detail"]
+    assert http_status(ModelLoading("still loading")) == 503  # as a job's error would be reported
+    assert loading.users == 1
+
+
+def test_serve_stops_waiting_for_requests_and_leaves_stuck_work(monkeypatch):
+    """`fewshot serve` gives requests in progress SHUTDOWN_WAIT seconds when stopped, and then
+    exits even if heavy work is stuck (a hung download would keep the process alive)."""
+    _, srv, kw = served(monkeypatch, "--no-warm")
+    assert kw["timeout_graceful_shutdown"] == fewshot.cli_serve.SHUTDOWN_WAIT
+    assert srv.stuck(0.0) == 0
+    monkeypatch.setattr(fewshot.cli_serve, "STUCK_WAIT", 0.05)
+    release, exits = threading.Event(), list[int]()
+    monkeypatch.setattr("os._exit", exits.append)
+
+    def hang(app, **_kw):
+        app.state.server.heavy.submit(release.wait, 5)
+
+    monkeypatch.setattr("uvicorn.run", hang)
+    try:
+        r = CliRunner().invoke(fewshot.cli.app, ["serve", "--no-warm"])
+    finally:
+        release.set()
+    assert exits == [0]
+    assert "1 request(s) still running after shutdown" in r.output
