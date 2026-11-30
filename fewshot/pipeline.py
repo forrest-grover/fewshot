@@ -20,6 +20,7 @@ from .classifiers import ClassData, Classifier, make_classifier
 from .embedders import Embedder, Vectors, cache_namespace, get_embedder, hold, spec_media, spec_supports_text
 from .images import conversion_key, image_id, load_image, to_rgb, white_level
 from .models import Example, Region, TaskConfig
+from .spectrogram import band_pass
 from .store import Task, Workspace
 from .text import fill_template, prompts
 from .views import WHOLE, crop_search, predict_views, views
@@ -626,7 +627,7 @@ def _decode(todo: list[tuple[int, str | None, Embeddable]], errors: dict[int, st
     for i, k, im in todo:
         r = done[id(im.source if isinstance(im, Crop) else im)]
         if not isinstance(r, Exception):
-            decoded.append((i, k, _cut(r, im.box) if isinstance(im, Crop) else r))
+            decoded.append((i, k, _cut(r, im.box, emb) if isinstance(im, Crop) else r))
             continue
         if errors is None:
             raise r
@@ -634,9 +635,10 @@ def _decode(todo: list[tuple[int, str | None, Embeddable]], errors: dict[int, st
     return decoded
 
 
-def _cut(decoded: Any, box: Region) -> Any:
-    """The part ``box`` of a decoded image, or of a decoded clip the stretch from its left to its
-    right edge; at least a pixel (sample) of it."""
+def _cut(decoded: Any, box: Region, emb: Embedder) -> Any:
+    """The part ``box`` of a decoded image; at least a pixel of it. Of a decoded clip (samples at
+    ``emb``'s rate), the stretch from its left to its right edge (at least a sample), keeping only the
+    frequencies between its top and bottom edge as its spectrogram draws them (``band_pass``)."""
     if box == WHOLE:
         return decoded
     x0, y0, x1, y1 = box
@@ -646,7 +648,7 @@ def _cut(decoded: Any, box: Region) -> Any:
         return decoded.crop((left, top, max(round(x1 * w), left + 1), max(round(y1 * h), top + 1)))
     n = len(decoded)
     start = min(round(x0 * n), n - 1)
-    return decoded[start : max(round(x1 * n), start + 1)]
+    return band_pass(decoded[start : max(round(x1 * n), start + 1)], emb.sample_rate, y0, y1)  # type: ignore[attr-defined]
 
 
 DECODE_THREADS = min(8, os.cpu_count() or 1)

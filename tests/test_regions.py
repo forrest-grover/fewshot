@@ -12,12 +12,14 @@ from fewshot.embedders import cache_namespace
 from fewshot.evaluate import evaluate_task
 from fewshot.models import MIN_REGION, Example, check_region
 from fewshot.pipeline import Crop, Pipeline, _cut, new_classifier
-from fewshot.spectrogram import HEIGHT, WIDTH, spectrogram_png
+from fewshot.spectrogram import HEIGHT, WIDTH, _mel, band_pass, spectrogram_png
+from fewshot.spectrogram import RATE as SPECTROGRAM_RATE
 from fewshot.views import AUDIO_VIEWS, IMAGE_VIEWS, WHOLE, crop_search, predict_views, views
-from tests.conftest import BLUE, GREEN, HIGH, LOW, RED, TONE_RATE, png, tone, wav
+from tests.conftest import BLUE, GREEN, HIGH, LOW, RED, TONE_RATE, ToneEmbedder, png, tone, wav
 
 GREY = (128, 128, 128)
 LEFT = (0.0, 0.0, 0.5, 1.0)  # the left half
+TONE = ToneEmbedder()
 
 
 def halves(left, right, size=16):
@@ -52,9 +54,13 @@ def lit_task(ws, name="t"):
 
 def wav_with_gap(freq, rate=TONE_RATE):
     """WAV bytes: half a second of silence, then half a second of a tone at ``freq``."""
+    return wav_bytes(np.concatenate([np.zeros(rate // 2, np.float32), tone(freq, 0.5, 0, rate)]), rate)
+
+
+def wav_bytes(x, rate=TONE_RATE):
+    """WAV bytes (16-bit PCM, mono) of samples ``x`` in [-1, 1]."""
     import wave  # pylint: disable=import-outside-toplevel
 
-    x = np.concatenate([np.zeros(rate // 2, np.float32), tone(freq, 0.5, 0, rate)])
     buf = io.BytesIO()
     with wave.Wave_write(buf) as w:
         w.setnchannels(1)
@@ -104,12 +110,12 @@ def test_highlighting_an_example_is_saved_and_undone(ws):
     assert t.config.revision == rev
 
 
-def test_an_audio_region_is_a_stretch_of_the_clip(ws):
-    """In an audio task only the region's left and right count: its top and bottom are 0 and 1."""
+def test_an_audio_region_is_a_box_on_the_spectrogram(ws):
+    """An audio region keeps its top and bottom: the band of frequencies it covers."""
     t = ws.create("s", embedder="fake:tone")
     e = t.add_example(wav(LOW), "low")
     t.set_region(e.id, (0.25, 0.4, 0.75, 0.6))
-    assert t.example(e.id).region == (0.25, 0.0, 0.75, 1.0)
+    assert t.example(e.id).region == (0.25, 0.4, 0.75, 0.6)
 
 
 # ---- embedding ------------------------------------------------------------------------------------
@@ -166,11 +172,11 @@ def test_views_of_images_decode_each_once(ws, monkeypatch):
 def test_cutting_images_and_clips():
     """The whole box is the source itself; a part is at least a pixel or a sample."""
     im = Image.new("RGB", (10, 10))
-    assert _cut(im, WHOLE) is im
-    assert _cut(im, (0.0, 0.0, 0.01, 0.01)).size == (1, 1)
+    assert _cut(im, WHOLE, TONE) is im
+    assert _cut(im, (0.0, 0.0, 0.01, 0.01), TONE).size == (1, 1)
     x = np.arange(100, dtype=np.float32)
-    assert np.array_equal(_cut(x, (0.25, 0, 0.5, 1)), x[25:50])
-    assert len(_cut(x, (1.0, 0, 1.0, 1))) == 1
+    assert np.array_equal(_cut(x, (0.25, 0, 0.5, 1), TONE), x[25:50])
+    assert len(_cut(x, (1.0, 0, 1.0, 1), TONE)) == 1
     assert Crop(b"x", LEFT).box == LEFT
 
 
@@ -228,6 +234,33 @@ def test_audio_regions_and_window_search(ws):
     assert _q_shape(Pipeline(ws).class_data(t)) == (2, len(AUDIO_VIEWS), 3)
     pil = Pipeline(ws).predict(t, [Image.new("RGB", (4, 4))])
     assert pil[0].error
+
+
+def _share(hz):
+    """How far down the spectrogram (a share of its height from the top) ``hz`` is drawn."""
+    return 1 - float(_mel(hz) / _mel(SPECTROGRAM_RATE / 2))
+
+
+def test_an_audio_region_keeps_only_its_band_of_frequencies(ws):
+    """A clip of two tones highlighted around one of them is learnt as that tone alone; a box up to
+    the spectrogram's top keeps everything above it as well, and a full-height box keeps it all."""
+    t = ws.create("s", embedder="fake:tone")
+    pipe = Pipeline(ws)
+    mixed = (tone(LOW) + tone(HIGH)) / 2
+    e = t.add_example(wav_bytes(mixed), "mixed")
+    band = {LOW: 0, HIGH: 2}  # ToneEmbedder's vector: the energy around LOW, MID and HIGH
+    for box, kept in [((0, _share(HIGH * 1.2), 1, _share(HIGH / 1.2)), HIGH),
+                      ((0, _share(LOW * 1.2), 1, 1), LOW),
+                      ((0, 0, 1, _share(LOW * 2)), HIGH)]:
+        t.set_region(e.id, box)
+        (x,) = pipe.example_embeddings(t)
+        assert x[band[kept]] > 0.9, box
+        assert x[band[LOW + HIGH - kept]] < 0.05, box
+    t.set_region(e.id, (0, 0, 0.99, 1))
+    (x,) = pipe.example_embeddings(t)
+    assert min(x[0], x[2]) > 0.5
+    x = np.arange(10, dtype=np.float32)
+    assert band_pass(x, 8000, 0, 1) is x
 
 
 # ---- evaluation -----------------------------------------------------------------------------------

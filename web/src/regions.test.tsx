@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type Example, type TaskDetail } from "./api";
 import Examples from "./Examples";
+import Lightbox, { SPECTROGRAM_SECONDS } from "./Lightbox";
 import { formOf, settingsPatch } from "./settingsForm";
 import { idleUploads, taskDetail } from "./test-data";
 
@@ -76,14 +77,14 @@ describe("highlighting an example", () => {
     expect(set).toHaveBeenCalledWith("pets", "a", null);
   });
 
-  it("draws an audio example as a spectrogram, on which a drag picks a stretch of time", () => {
+  it("draws an audio example as a spectrogram, on which a drag picks a stretch of time and a band of pitches", () => {
     const set = vi.spyOn(api, "setRegion").mockResolvedValue(task({ media: "audio" }));
     render(<Examples task={task({ media: "audio" })} setTask={vi.fn()} run={(p) => p} uploads={idleUploads()} />);
     fireEvent.click(screen.getByRole("button", { name: "a.jpg" }));
     expect(screen.getByAltText(/Spectrogram of/).getAttribute("src")).toBe(api.spectrogramUrl("pets", "a"));
-    expect(screen.getByText(/Drag across the spectrogram/)).toBeTruthy();
+    expect(screen.getByText(/Drag a box on the spectrogram/)).toBeTruthy();
     drag(frameOf(), [40, 30], [120, 60]);
-    expect(set).toHaveBeenCalledWith("pets", "a", [0.2, 0, 0.6, 1]);
+    expect(set).toHaveBeenCalledWith("pets", "a", [0.2, 0.3, 0.6, 0.6]);
   });
 });
 
@@ -92,5 +93,86 @@ describe("crop search setting", () => {
     const t = task();
     expect(settingsPatch(t, formOf(t)).patch).toEqual({});
     expect(settingsPatch(t, { ...formOf(t), cropSearch: "best" }).patch).toEqual({ crop_search: "best" });
+  });
+});
+
+describe("spectrogram playhead", () => {
+  const clip = { url: "/a.wav", title: "cat: a.wav", audio: true, picture: "/a.png" };
+  /** The viewer's player, as long as ``seconds``, at ``at`` seconds in. */
+  function player(seconds: number, at: number, paused = true): HTMLAudioElement {
+    const el = audioOf();
+    Object.defineProperty(el, "duration", { configurable: true, value: seconds });
+    Object.defineProperty(el, "paused", { configurable: true, value: paused });
+    el.currentTime = at;
+    return el;
+  }
+  /** The viewer's audio player. */
+  function audioOf(): HTMLAudioElement {
+    const el = document.querySelector("audio");
+    if (!el) throw new Error("no player");
+    return el;
+  }
+  const line = () => screen.queryByTestId("playhead")?.style.left;
+
+  it("shows where the player is once the clip's length is known, and follows it as it plays", () => {
+    render(<Lightbox items={[clip]} index={0} onIndex={vi.fn()} onClose={vi.fn()} onRegion={vi.fn()} />);
+    expect(line()).toBeUndefined();
+    const el = player(10, 2.5);
+    fireEvent.loadedMetadata(el);
+    expect(line()).toBe("25%");
+    const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    el.currentTime = 5;
+    fireEvent.play(el);
+    expect(line()).toBe("50%");
+    expect(frames).toHaveBeenCalled();
+    el.currentTime = 6;
+    fireEvent.pause(el);
+    expect(line()).toBe("60%");
+    el.currentTime = 10;
+    fireEvent.ended(el);
+    expect(line()).toBe("100%");
+  });
+
+  it("spans only the first part of a long clip that the spectrogram draws", () => {
+    render(<Lightbox items={[clip]} index={0} onIndex={vi.fn()} onClose={vi.fn()} />);
+    const el = player(SPECTROGRAM_SECONDS * 2, SPECTROGRAM_SECONDS / 2);
+    fireEvent.timeUpdate(el);
+    expect(line()).toBe("50%");
+    el.currentTime = SPECTROGRAM_SECONDS * 1.5;
+    fireEvent.seeked(el);
+    expect(line()).toBe("100%");
+  });
+
+  it("plays from where the spectrogram is clicked, while a drag still highlights", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    const onRegion = vi.fn();
+    render(<Lightbox items={[clip]} index={0} onIndex={vi.fn()} onClose={vi.fn()} onRegion={onRegion} />);
+    const el = player(8, 0);
+    drag(frameOf(), [150, 50], [151, 50]);
+    expect(el.currentTime).toBe(6.04);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(onRegion).not.toHaveBeenCalled();
+    Object.defineProperty(el, "paused", { configurable: true, value: false });
+    drag(frameOf(), [50, 50], [50, 90]);
+    expect(el.currentTime).toBe(2);
+    expect(play).toHaveBeenCalledTimes(1); // already playing
+    drag(frameOf(), [40, 30], [120, 60]);
+    expect(onRegion).toHaveBeenCalledWith([0.2, 0.3, 0.6, 0.6], 0);
+    expect(el.currentTime).toBe(2);
+  });
+
+  it("seeks without highlighting where highlights can't be made, and not before the clip has loaded", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(new Error("blocked"));
+    render(<Lightbox items={[clip]} index={0} onIndex={vi.fn()} onClose={vi.fn()} />);
+    const el = audioOf();
+    drag(frameOf(), [100, 50], [100, 50]);
+    expect(play).not.toHaveBeenCalled(); // its length is unknown (NaN)
+    player(4, 0);
+    drag(frameOf(), [100, 50], [180, 50]); // a drag, but there is nothing to highlight with it
+    expect(el.currentTime).toBe(0);
+    expect(screen.queryByTestId("region-box")).toBeNull();
+    drag(frameOf(), [100, 50], [100, 50]);
+    expect(el.currentTime).toBe(2);
+    expect(play).toHaveBeenCalled();
   });
 });

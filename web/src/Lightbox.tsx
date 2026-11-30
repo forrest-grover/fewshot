@@ -10,6 +10,42 @@ export interface LightboxItem {
   picture?: string; // for audio, a spectrogram to show (and highlight a stretch on) above the player
 }
 
+/** Seconds of a clip its spectrogram spans at most (the server's ``audio.MAX_SECONDS``). */
+export const SPECTROGRAM_SECONDS = 300;
+
+/** Where ``player`` is, as a share of the spectrogram's width (which spans the clip's first
+ * ``SPECTROGRAM_SECONDS``), kept up to date each frame while it plays; null until its length is known. */
+function usePlayhead(player: React.RefObject<HTMLAudioElement | null>, url: string | undefined): number | null {
+  const [at, setAt] = useState<number | null>(null);
+  useEffect(() => {
+    const el = player.current;
+    setAt(null);
+    if (!el) return;
+    let frame = 0;
+    const read = () => {
+      const span = Math.min(el.duration, SPECTROGRAM_SECONDS);
+      setAt(Number.isFinite(span) && span > 0 ? Math.min(1, el.currentTime / span) : null);
+    };
+    const tick = () => { read(); frame = requestAnimationFrame(tick); };
+    const play = () => { cancelAnimationFrame(frame); tick(); };
+    const stop = () => { cancelAnimationFrame(frame); read(); };
+    const events = ["loadedmetadata", "durationchange", "timeupdate", "seeked"] as const;
+    for (const e of events) el.addEventListener(e, read);
+    el.addEventListener("play", play);
+    el.addEventListener("pause", stop);
+    el.addEventListener("ended", stop);
+    read();
+    return () => {
+      cancelAnimationFrame(frame);
+      for (const e of events) el.removeEventListener(e, read);
+      el.removeEventListener("play", play);
+      el.removeEventListener("pause", stop);
+      el.removeEventListener("ended", stop);
+    };
+  }, [player, url]);
+  return at;
+}
+
 interface Props {
   items: LightboxItem[];
   index: number;
@@ -22,14 +58,23 @@ interface Props {
   onRegion?: (region: number[], index: number) => void;
 }
 
+/** Plays ``player`` from ``share`` of the way across its spectrogram. */
+function seek(player: HTMLAudioElement | null, share: number) {
+  if (!player || !Number.isFinite(player.duration)) return;
+  player.currentTime = share * Math.min(player.duration, SPECTROGRAM_SECONDS);
+  if (player.paused) void player.play().catch(() => { /* blocked or unreadable: the controls show it */ });
+}
+
 /** A full-size image viewer (or player, for audio): ←/→ step through ``items``, Space plays or
- * pauses audio, Esc closes. */
+ * pauses audio, Esc closes. An audio clip's spectrogram shows where the player is, and a click on it
+ * plays from there. */
 export default function Lightbox({ items, index, onIndex, onClose, onKey, footer, onRegion }: Props) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const player = useRef<HTMLAudioElement>(null);
   useFocusTrap(box);
   const item = items[index] as LightboxItem | undefined;
+  const playhead = usePlayhead(player, item?.audio ? item.url : undefined);
   const latest = useRef({ index, items, onIndex, onClose, onKey });
   latest.current = { index, items, onIndex, onClose, onKey };
 
@@ -77,10 +122,11 @@ export default function Lightbox({ items, index, onIndex, onClose, onKey, footer
           <button className="ghost small" aria-label="Next" disabled={index === items.length - 1} onClick={() => { onIndex(index + 1); }}>→</button>
           <button className="ghost small" aria-label="Close" onClick={onClose}>×</button>
         </div>
-        {item.audio && item.picture && (onRegion
-          ? <RegionImage key={item.picture} src={item.picture} alt={`Spectrogram of ${item.title}`} region={item.region ?? null}
-            onRegion={(r) => { onRegion(r, index); }} timeOnly />
-          : <img className="lightbox-img spectrogram" src={item.picture} alt={`Spectrogram of ${item.title}`} />)}
+        {item.audio && item.picture && (
+          <RegionImage key={item.picture} src={item.picture} alt={`Spectrogram of ${item.title}`} region={item.region ?? null}
+            onRegion={onRegion && ((r) => { onRegion(r, index); })} spectrogram playhead={playhead}
+            onSeek={(share) => { seek(player.current, share); }} />
+        )}
         {item.audio
           ? <audio ref={player} key={item.url} className="lightbox-audio" src={item.url} controls autoPlay aria-label={item.title} />
           : onRegion
@@ -106,25 +152,24 @@ function boxOf(a: [number, number], b: [number, number]): number[] {
 }
 
 /** An image on which dragging draws a box, shown over it with ``region`` (the saved one) until
- * then; a box at least ``MIN_REGION`` across goes to ``onRegion`` when the drag ends. With
- * ``timeOnly`` (a spectrogram) the box always spans the full height: only a stretch of time is picked. */
-function RegionImage({ src, alt, region, onRegion, timeOnly = false }: {
-  src: string; alt: string; region: number[] | null; onRegion: (r: number[]) => void; timeOnly?: boolean;
+ * then; a box at least ``MIN_REGION`` across goes to ``onRegion`` when the drag ends. A
+ * ``spectrogram`` (a stretch of time over a band of pitches) is stretched to the viewer's width;
+ * ``playhead`` (a share of the width) is drawn as a line, and a click (a press that moves less than
+ * ``MIN_REGION`` across) goes to ``onSeek`` with the share of the width it was at. */
+function RegionImage({ src, alt, region, onRegion, spectrogram = false, playhead = null, onSeek }: {
+  src: string; alt: string; region: number[] | null; onRegion?: (r: number[]) => void; spectrogram?: boolean;
+  playhead?: number | null; onSeek?: (share: number) => void;
 }) {
   const [drag, setDrag] = useState<{ from: [number, number]; to: [number, number] } | null>(null);
   const at = (e: React.PointerEvent<HTMLDivElement>): [number, number] => {
     const r = e.currentTarget.getBoundingClientRect();
     return [clamp((e.clientX - r.left) / (r.width || 1)), clamp((e.clientY - r.top) / (r.height || 1))];
   };
-  const boxOf2 = (a: [number, number], b: [number, number]) => {
-    const box = boxOf(a, b);
-    return timeOnly ? [box[0], 0, box[2], 1] : box;
-  };
-  const shown = drag ? boxOf2(drag.from, drag.to) : region;
+  const shown = drag ? boxOf(drag.from, drag.to) : region;
   return (
     <div className="region-stage">
       <div
-        className={timeOnly ? "region-frame wide" : "region-frame"}
+        className={spectrogram ? "region-frame wide" : "region-frame"}
         data-testid="region-frame"
         onPointerDown={(e) => {
           if (e.button !== 0) return;
@@ -133,16 +178,21 @@ function RegionImage({ src, alt, region, onRegion, timeOnly = false }: {
           const p = at(e);
           setDrag({ from: p, to: p });
         }}
-        onPointerMove={(e) => { if (drag) setDrag({ ...drag, to: at(e) }); }}
+        onPointerMove={(e) => { if (drag && onRegion) setDrag({ ...drag, to: at(e) }); }}
         onPointerUp={(e) => {
           if (!drag) return;
-          const box = boxOf2(drag.from, at(e));
+          const to = at(e);
+          const box = boxOf(drag.from, to);
           setDrag(null);
-          if (box[2] - box[0] >= MIN_REGION && box[3] - box[1] >= MIN_REGION) onRegion(box);
+          if (onRegion && box[2] - box[0] >= MIN_REGION && box[3] - box[1] >= MIN_REGION) onRegion(box);
+          else if (onSeek && Math.abs(to[0] - drag.from[0]) < MIN_REGION) onSeek(to[0]);
         }}
         onPointerCancel={() => { setDrag(null); }}
       >
-        <img className={timeOnly ? "spectrogram" : "lightbox-img region-img"} src={src} alt={alt} draggable={false} />
+        <img className={spectrogram ? "spectrogram" : "lightbox-img region-img"} src={src} alt={alt} draggable={false} />
+        {playhead !== null && (
+          <div className="playhead" data-testid="playhead" style={{ left: `${String(playhead * 100)}%` }} />
+        )}
         {shown && (
           <div className="region-box" data-testid="region-box" style={{
             left: `${String(shown[0] * 100)}%`, top: `${String(shown[1] * 100)}%`,

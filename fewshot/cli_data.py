@@ -171,7 +171,9 @@ def example_region(  # pylint: disable=too-many-arguments,too-many-positional-ar
     """Highlight the part of an example's image that tells its class.
 
     The example is then learnt from that part only, say the bird and not the branch it sits on.
-    Images to predict are still seen whole. Give the region or --clear.
+    Images to predict are still seen whole. Give the region or --clear. For audio the box is on the
+    clip's spectrogram: LEFT and RIGHT are shares of its length, TOP and BOTTOM of its pitches (mel
+    scale, 8 kHz at 0 down to 0 Hz at 1; 0 and 1 keep them all).
     """
     if clear == bool(box) or (box and len(box) != 4):
         usage("Give the region's 4 edges, LEFT TOP RIGHT BOTTOM, or --clear")

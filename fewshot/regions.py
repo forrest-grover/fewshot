@@ -13,15 +13,10 @@ if TYPE_CHECKING:
     from .models import TaskConfig
 
 
-class TaskRegions:
+class TaskRegions:  # pylint: disable=too-few-public-methods  # one part of Task's API
     """The regions part of ``store.Task``, which provides the attributes and methods declared here."""
 
     config: TaskConfig
-
-    @property
-    def media(self) -> str:  # pragma: no cover  # TaskInbox's
-        """What the task holds, "image" or "audio"."""
-        raise NotImplementedError
 
     def _writing(self) -> contextlib.AbstractContextManager[None]:  # pragma: no cover  # Task's
         raise NotImplementedError
@@ -36,11 +31,10 @@ class TaskRegions:
     def set_region(self, eid: str, region: Region | None) -> None:
         """Highlight the part of example ``eid`` that tells its class, as ``(left, top, right,
         bottom)`` shares of the image's size, or with None, clear it: the example is then embedded
-        whole. In an audio task the region is a stretch of the clip, from ``left`` to ``right`` (shares
-        of its length); its top and bottom are stored as 0 and 1. One undo step. Raises ``KeyError``
-        for an unknown id (``ValueError`` for a bad box)."""
-        if region is not None and self.media == "audio":
-            region = (region[0], 0.0, region[2], 1.0)
+        whole. In an audio task the region is a box on the clip's spectrogram: the stretch from ``left``
+        to ``right`` (shares of its length), keeping the frequencies between ``top`` and ``bottom``
+        (shares of the spectrogram's height; 0 and 1 keep them all). One undo step. Raises
+        ``KeyError`` for an unknown id (``ValueError`` for a bad box)."""
         box = None if region is None else check_region(region)
         with self._writing():
             (ex,) = self._examples([eid])

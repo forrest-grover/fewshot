@@ -1330,9 +1330,23 @@ main:focus {
 
 /* A spectrogram is stretched to the viewer's width: time, not its pixels, is what it shows. */
 .spectrogram {
+  display: block; /* no gap under it: the frame's height is the picture's, so a box's shares are too */
   width: 100%;
   height: 200px;
   object-fit: fill;
+}
+
+/* Where the player is in the clip; above the highlight, and not in the way of a press. */
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 50%);
+  pointer-events: none;
+  z-index: 1;
 }
 
 .region-box {

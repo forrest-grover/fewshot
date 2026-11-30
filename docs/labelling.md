@@ -24,7 +24,7 @@ When an image shows more than its class, say a cup on a cluttered desk, you can 
 
 Images to predict are still seen whole, so they need no highlighting. Once a task has a highlighted example, each image to predict is also looked at as 9 crops, so a small object in a busy scene can match its highlighted examples; see [crop search](models.md#crop-search).
 
-In an audio task the viewer shows each clip as a spectrogram above its player: time runs left to right over the whole clip, and pitch bottom to top. Drag across it to highlight the stretch with the sound that tells the class, say one bark in a clip of street noise. Only the stretch's start and end count.
+In an audio task the viewer shows each clip as a spectrogram above its player: time runs left to right over the whole clip, and pitch bottom to top. Drag a box on it around the sound that tells the class, say one bark in a clip of street noise: the example is learnt from that stretch of the clip with only the pitches between the box's top and bottom, so a bird call over traffic rumble can be kept and the rumble cut. A box from the spectrogram's top to its bottom edge keeps every pitch, and one that reaches the top also keeps the pitches above 8 kHz, which the spectrogram doesn't draw. A white line shows where the player is, and a click on the spectrogram plays from there.
 
 ## The inbox
 

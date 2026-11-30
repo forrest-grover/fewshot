@@ -272,7 +272,7 @@ export default function Examples({ task, setTask, run, uploads }: Props) {
               {shownEx.region
                 ? <button className="small ghost" onClick={() => { void save(api.setRegion(task.name, shownEx.id, null)); }}>Clear highlight</button>
                 : <span className="muted region-hint">{task.media === "audio"
-                  ? "Drag across the spectrogram to highlight the sound that shows its class"
+                  ? "Drag a box on the spectrogram around the sound that shows its class; click to play from there"
                   : "Drag on the image to highlight what shows its class"}</span>}
               <button className="small ghost danger" onClick={() => { void save(api.deleteExample(task.name, shownEx.id)); }}>Delete</button>
             </div>

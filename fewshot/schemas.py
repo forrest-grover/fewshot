@@ -518,7 +518,8 @@ class RegionEdit(_Body):
     """Body of PUT .../examples/{eid}/region: the part of the image that tells its class."""
 
     region: list[float] = Field(min_length=4, max_length=4, description=(
-        "[left, top, right, bottom] as shares (0 to 1) of the image's width and height"))
+        "[left, top, right, bottom] as shares (0 to 1) of the image's width and height; for audio, "
+        "of its spectrogram's"))
 
 
 class ExampleIds(_Body):

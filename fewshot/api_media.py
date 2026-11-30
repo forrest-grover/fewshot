@@ -1,5 +1,5 @@
 """HTTP API: an example's media. Its image (or thumbnail) or audio file; the part of it highlighted
-as what tells its class; and an audio example drawn as a spectrogram, to highlight a stretch of it on."""
+as what tells its class; and an audio example drawn as a spectrogram, to highlight a box on."""
 
 from __future__ import annotations
 
@@ -67,7 +67,9 @@ async def example_image(srv: Srv, name: str, eid: str,
             responses=PRECONDITION)
 def set_region(srv: Srv, name: str, eid: str, body: RegionEdit) -> Response:
     """Learn the example from part of its image, ``region``, instead of all of it: say, the bird
-    and not the branch it sits on. Images to predict are still seen whole. One undo step."""
+    and not the branch it sits on. Images to predict are still seen whole. For audio the region is a
+    box on its spectrogram: the stretch from left to right, keeping the pitches from top to bottom
+    (0 and 1 keep them all). One undo step."""
     t = srv.task(name)
     with refusals():
         x0, y0, x1, y1 = body.region

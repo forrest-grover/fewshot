@@ -551,7 +551,9 @@ export interface paths {
         /**
          * Highlight the part of an example that tells its class
          * @description Learn the example from part of its image, ``region``, instead of all of it: say, the bird
-         *     and not the branch it sits on. Images to predict are still seen whole. One undo step.
+         *     and not the branch it sits on. Images to predict are still seen whole. For audio the region is a
+         *     box on its spectrogram: the stretch from left to right, keeping the pitches from top to bottom
+         *     (0 and 1 keep them all). One undo step.
          */
         put: operations["set_region"];
         post?: never;
@@ -1627,7 +1629,7 @@ export interface components {
         RegionEdit: {
             /**
              * Region
-             * @description [left, top, right, bottom] as shares (0 to 1) of the image's width and height
+             * @description [left, top, right, bottom] as shares (0 to 1) of the image's width and height; for audio, of its spectrogram's
              */
             region: number[];
         };
